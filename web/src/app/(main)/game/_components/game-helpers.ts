@@ -11,38 +11,38 @@ export function iceAccentMeta(level: GameICELevel): ICEVisualMeta {
     case "ABSOLUTE_ICE":
       return {
         label: "LEVEL 5 · ABSOLUTE ICE",
-        badgeClass: "bg-red-700 text-white hover:bg-red-700",
-        borderClass: "border-red-600/80 shadow-[0_0_24px_rgba(220,38,38,0.22)]",
+        badgeClass: "border-input border-l-2 border-l-[var(--ice-absolute)] bg-card text-[var(--ice-absolute)]",
+        borderClass: "border-[var(--ice-absolute)]",
       };
     case "BLACK_ICE":
       return {
         label: "LEVEL 4 · BLACK ICE",
-        badgeClass: "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950",
-        borderClass: "border-zinc-500/80",
+        badgeClass: "border-input border-l-2 border-l-[var(--ice-black)] bg-card text-[var(--ice-black)]",
+        borderClass: "border-[var(--ice-black)]",
       };
     case "RED_ICE":
       return {
         label: "LEVEL 3 · RED ICE",
-        badgeClass: "bg-red-600 text-white hover:bg-red-600",
-        borderClass: "border-red-500/70",
+        badgeClass: "border-input border-l-2 border-l-[var(--ice-red)] bg-card text-[var(--ice-red)]",
+        borderClass: "border-[var(--ice-red)]",
       };
     case "BLUE_ICE":
       return {
         label: "LEVEL 2 · BLUE ICE",
-        badgeClass: "bg-blue-600 text-white hover:bg-blue-600",
-        borderClass: "border-blue-500/70",
+        badgeClass: "border-input border-l-2 border-l-[var(--ice-blue)] bg-card text-[var(--ice-blue)]",
+        borderClass: "border-[var(--ice-blue)]",
       };
     case "WHITE_ICE":
       return {
         label: "LEVEL 1 · WHITE ICE",
-        badgeClass: "bg-amber-500 text-zinc-950 hover:bg-amber-500",
-        borderClass: "border-amber-500/60",
+        badgeClass: "border-input border-l-2 border-l-[var(--ice-white)] bg-card text-[var(--ice-white)]",
+        borderClass: "border-[var(--ice-white)]",
       };
     default:
       return {
         label: "NORMAL",
-        badgeClass: "bg-emerald-600 text-white hover:bg-emerald-600",
-        borderClass: "border-emerald-500/50",
+        badgeClass: "border-input border-l-2 border-l-[var(--tone-green)] bg-card text-[var(--tone-green)]",
+        borderClass: "border-[var(--tone-green)]",
       };
   }
 }
@@ -50,15 +50,15 @@ export function iceAccentMeta(level: GameICELevel): ICEVisualMeta {
 export function rankBadgeClass(rank: string): string {
   switch (rank) {
     case "S":
-      return "bg-amber-400 text-zinc-950 border-amber-300";
+      return "border-amber-700 bg-card text-amber-800 dark:border-amber-400 dark:text-amber-300";
     case "A":
-      return "bg-emerald-500 text-zinc-950 border-emerald-400";
+      return "border-emerald-700 bg-card text-emerald-800 dark:border-emerald-400 dark:text-emerald-300";
     case "B":
-      return "bg-sky-500 text-zinc-950 border-sky-400";
+      return "border-blue-700 bg-card text-blue-800 dark:border-blue-400 dark:text-blue-300";
     case "C":
-      return "bg-zinc-600 text-white border-zinc-500";
+      return "border-slate-600 bg-card text-slate-700 dark:border-slate-400 dark:text-slate-300";
     default:
-      return "bg-red-700 text-white border-red-600";
+      return "border-red-700 bg-card text-red-800 dark:border-red-400 dark:text-red-300";
   }
 }
 

@@ -6,26 +6,26 @@
 export type Tone = "neutral" | "blue" | "green" | "amber" | "red" | "rose" | "violet" | "slate";
 
 export const toneClasses: Record<Tone, string> = {
-  neutral: "bg-muted text-muted-foreground border-transparent",
-  blue: "bg-blue-500/15 text-blue-600 dark:text-blue-400 border-blue-500/20",
-  green: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/20",
-  amber: "bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/20",
-  red: "bg-red-500/15 text-red-600 dark:text-red-400 border-red-500/20",
-  // rose 用作「严重」——实心高强调,视觉上明显高于「高危」的软红描边。
-  rose: "bg-rose-600 text-white border-rose-600 dark:bg-rose-600 dark:text-white",
-  violet: "bg-violet-500/15 text-violet-600 dark:text-violet-400 border-violet-500/20",
-  slate: "bg-slate-500/15 text-slate-600 dark:text-slate-400 border-slate-500/20",
+  neutral: "bg-secondary text-muted-foreground border-border border-l-2 border-l-muted-foreground",
+  blue: "bg-card text-[var(--tone-blue)] border-input border-l-2 border-l-[var(--tone-blue)]",
+  green: "bg-card text-[var(--tone-green)] border-input border-l-2 border-l-[var(--tone-green)]",
+  amber: "bg-card text-[var(--tone-amber)] border-input border-l-2 border-l-[var(--tone-amber)]",
+  red: "bg-card text-[var(--tone-red)] border-input border-l-2 border-l-[var(--tone-red)]",
+  // rose は「緊急」——高コントラストのソリッド強調（Light #991b1b + white / Dark #f87171 + #090b0e）
+  rose: "bg-[var(--tone-rose)] text-[var(--accent-ink)] border-[var(--tone-rose)]",
+  violet: "bg-card text-[var(--tone-violet)] border-input border-l-2 border-l-[var(--tone-violet)]",
+  slate: "bg-card text-[var(--tone-slate)] border-input border-l-2 border-l-[var(--tone-slate)]",
 };
 
 export const toneDot: Record<Tone, string> = {
   neutral: "bg-muted-foreground",
-  blue: "bg-blue-500",
-  green: "bg-emerald-500",
-  amber: "bg-amber-500",
-  red: "bg-red-500",
-  rose: "bg-white",
-  violet: "bg-violet-500",
-  slate: "bg-slate-500",
+  blue: "bg-[var(--tone-blue)]",
+  green: "bg-[var(--tone-green)]",
+  amber: "bg-[var(--tone-amber)]",
+  red: "bg-[var(--tone-red)]",
+  rose: "bg-[var(--accent-ink)]",
+  violet: "bg-[var(--tone-violet)]",
+  slate: "bg-[var(--tone-slate)]",
 };
 
 interface StatusMeta {

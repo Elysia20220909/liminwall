@@ -75,23 +75,23 @@ const ASSET_COLORS: Record<string, string> = {
 };
 
 function statusColor(code: number): string {
-  if (code < 300) return "text-emerald-500";
-  if (code < 400) return "text-blue-400";
-  if (code < 500) return "text-amber-400";
-  return "text-red-400";
+  if (code < 300) return "text-[var(--tone-green)]";
+  if (code < 400) return "text-[var(--tone-blue)]";
+  if (code < 500) return "text-[var(--tone-amber)]";
+  return "text-[var(--tone-red)]";
 }
 
 function statusBg(code: number): string {
-  if (code < 300) return "bg-emerald-500";
-  if (code < 400) return "bg-blue-400";
-  if (code < 500) return "bg-amber-400";
-  return "bg-red-400";
+  if (code < 300) return "bg-[var(--tone-green)]";
+  if (code < 400) return "bg-[var(--tone-blue)]";
+  if (code < 500) return "bg-[var(--tone-amber)]";
+  return "bg-[var(--tone-red)]";
 }
 
 // ── sub-components ────────────────────────────────────────────────────────────
 
 function LiveDot({ className }: { className?: string }) {
-  return <span className={cn("inline-block size-1.5 shrink-0 animate-pulse rounded-full bg-blue-400", className)} />;
+  return <span className={cn("inline-block size-1.5 shrink-0 bg-[var(--accent-brand)]", className)} />;
 }
 
 function SectionTitle({
@@ -106,10 +106,10 @@ function SectionTitle({
   return (
     <div className="mb-3 flex items-center justify-between">
       <div className="flex items-center gap-1.5 text-xs font-semibold">
-        <Icon className="size-3.5 text-muted-foreground" />
+        <Icon className="text-muted-foreground size-3.5" />
         {children}
       </div>
-      {sub && <span className="text-[10px] text-muted-foreground">{sub}</span>}
+      {sub && <span className="text-muted-foreground text-[10px]">{sub}</span>}
     </div>
   );
 }
@@ -482,15 +482,15 @@ export default function OffensivePage() {
   }
 
   function workerColor(w: string): string {
-    if (w === "planner") return "text-violet-400";
-    if (w === "mainagent") return "text-cyan-400";
-    return "text-blue-400";
+    if (w === "planner") return "text-[var(--tone-purple)]";
+    if (w === "mainagent") return "text-[var(--tone-cyan)]";
+    return "text-[var(--tone-blue)]";
   }
 
   function workerBg(w: string): string {
-    if (w === "planner") return "bg-violet-500/10 text-violet-400 border-violet-500/20";
-    if (w === "mainagent") return "bg-cyan-500/10 text-cyan-400 border-cyan-500/20";
-    return "bg-blue-500/10 text-blue-400 border-blue-500/20";
+    if (w === "planner") return "bg-card text-[var(--tone-purple)] border-[var(--tone-purple)]/40";
+    if (w === "mainagent") return "bg-card text-[var(--tone-cyan)] border-[var(--tone-cyan)]/40";
+    return "bg-card text-[var(--tone-blue)] border-[var(--tone-blue)]/40";
   }
 
   // ── render ────────────────────────────────────────────────────────────────
@@ -501,7 +501,7 @@ export default function OffensivePage() {
       <div>
         <div>
           <h1 className="text-lg font-semibold tracking-tight">{ta("nav.offensive-overview")}</h1>
-          <p className="text-xs text-muted-foreground">{t("subtitle")}</p>
+          <p className="text-muted-foreground text-xs">{t("subtitle")}</p>
         </div>
       </div>
 
@@ -510,27 +510,27 @@ export default function OffensivePage() {
         {/* 活跃任务 */}
         <Card className="gap-1">
           <CardHeader className="pb-0">
-            <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
+            <div className="text-muted-foreground flex items-center gap-1.5 text-[10px]">
               <TargetIcon className="size-3" /> {t("activeTasks")}
             </div>
             <div className="flex items-baseline gap-1.5">
               <span className="text-2xl font-semibold tabular-nums">{tasksByStatus.running ?? 0}</span>
-              <span className="text-xs text-muted-foreground">/ {tasks.length}</span>
+              <span className="text-muted-foreground text-xs">/ {tasks.length}</span>
             </div>
           </CardHeader>
-          <CardContent className="flex flex-wrap gap-x-2.5 gap-y-0.5 text-[10px]">
+          <CardContent className="flex flex-wrap gap-x-2.5 gap-y-0.5 text-[10px] tabular-nums">
             {(tasksByStatus.running ?? 0) > 0 && (
-              <span className="text-blue-400">
+              <span className="font-medium text-[var(--tone-blue)]">
                 {t("statExplore")} {tasksByStatus.running}
               </span>
             )}
             {(tasksByStatus.paused ?? 0) > 0 && (
-              <span className="text-amber-400">
+              <span className="font-medium text-[var(--tone-amber)]">
                 {t("statPaused")} {tasksByStatus.paused}
               </span>
             )}
             {(tasksByStatus.done ?? 0) > 0 && (
-              <span className="text-emerald-400">
+              <span className="font-medium text-[var(--tone-green)]">
                 {t("statDone")} {tasksByStatus.done}
               </span>
             )}
@@ -541,22 +541,22 @@ export default function OffensivePage() {
         {/* 确认发现 */}
         <Card className="gap-1">
           <CardHeader className="pb-0">
-            <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
+            <div className="text-muted-foreground flex items-center gap-1.5 text-[10px]">
               <BugIcon className="size-3" /> {t("confirmedFindings")}
             </div>
             <div className="text-2xl font-semibold tabular-nums">{findings.length}</div>
           </CardHeader>
-          <CardContent className="flex flex-wrap gap-2.5 text-[10px]">
-            <span className="text-rose-500">
+          <CardContent className="flex flex-wrap gap-2.5 text-[10px] tabular-nums">
+            <span className="font-semibold text-[var(--tone-red)]">
               {tStatus("severity.critical")} {findingsBySev.critical}
             </span>
-            <span className="text-red-400">
+            <span className="font-medium text-[var(--tone-red)]">
               {tStatus("severity.high")} {findingsBySev.high}
             </span>
-            <span className="text-amber-400">
+            <span className="font-medium text-[var(--tone-amber)]">
               {tStatus("severity.medium")} {findingsBySev.medium}
             </span>
-            <span className="text-slate-400">
+            <span className="text-muted-foreground">
               {tStatus("severity.low")} {findingsBySev.low}
             </span>
           </CardContent>
@@ -565,23 +565,23 @@ export default function OffensivePage() {
         {/* 资产节点 */}
         <Card className="gap-1">
           <CardHeader className="pb-0">
-            <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
+            <div className="text-muted-foreground flex items-center gap-1.5 text-[10px]">
               <NetworkIcon className="size-3" /> {t("assetNodes")}
             </div>
             <div className="text-2xl font-semibold tabular-nums">{totalAssets}</div>
           </CardHeader>
-          <CardContent className="text-[10px] text-muted-foreground">{t("crossTaskShared")}</CardContent>
+          <CardContent className="text-muted-foreground text-[10px]">{t("crossTaskShared")}</CardContent>
         </Card>
 
         {/* 流量交互 */}
         <Card className="gap-1">
           <CardHeader className="pb-0">
-            <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
+            <div className="text-muted-foreground flex items-center gap-1.5 text-[10px]">
               <ActivityIcon className="size-3" /> {t("trafficExchanges")}
             </div>
             <div className="text-2xl font-semibold tabular-nums">{traffic.length}</div>
           </CardHeader>
-          <CardContent className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
+          <CardContent className="text-muted-foreground flex items-center gap-1.5 text-[10px]">
             {settings?.traffic_capture ? (
               <>
                 <LiveDot />
@@ -596,14 +596,14 @@ export default function OffensivePage() {
         {/* LLM 用量 */}
         <Card className="gap-1">
           <CardHeader className="pb-0">
-            <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
+            <div className="text-muted-foreground flex items-center gap-1.5 text-[10px]">
               <ZapIcon className="size-3" /> {t("tokenUsage")}
             </div>
             <div className="text-2xl font-semibold tabular-nums">
               {fmtTokens(displayedTokens.input + displayedTokens.output) || "—"}
             </div>
           </CardHeader>
-          <CardContent className="text-[10px] text-muted-foreground">
+          <CardContent className="text-muted-foreground text-[10px]">
             {t("statTokenDetail", {
               input: fmtTokens(displayedTokens.input),
               cache: fmtTokens(displayedTokens.cacheRead),
@@ -618,10 +618,10 @@ export default function OffensivePage() {
         {/* Header */}
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 text-xs font-semibold">
-            <ZapIcon className="size-3.5 text-muted-foreground" />
+            <ZapIcon className="text-muted-foreground size-3.5" />
             {t("tokenConsumption")}
             {/* 数据源开关：旧版=activity 统计（含历史任务），新版=llm_usage 计量账本（更准，仅覆盖启用后） */}
-            <div className="ml-1 flex gap-0.5 rounded-md border bg-muted/30 p-0.5">
+            <div className="bg-muted/30 ml-1 flex gap-0.5 rounded-md border p-0.5">
               {(
                 [
                   { v: "old", label: t("verOld") },
@@ -644,7 +644,7 @@ export default function OffensivePage() {
                 </button>
               ))}
             </div>
-            <span className="text-[10px] font-normal text-muted-foreground">
+            <span className="text-muted-foreground text-[10px] font-normal">
               {tokenVersion === "new" ? t("srcNew") : t("srcOld")}
             </span>
           </div>
@@ -676,7 +676,7 @@ export default function OffensivePage() {
                     tokenTab === resolvedKey
                       ? "bg-foreground text-background"
                       : "bg-muted/30 text-muted-foreground hover:text-foreground",
-                    !hasData && "opacity-40",
+                    !hasData && "border-border border border-dashed",
                   )}
                 >
                   {p.name}
@@ -686,7 +686,7 @@ export default function OffensivePage() {
                         "rounded px-1 py-0 text-[8px]",
                         tokenTab === resolvedKey
                           ? "bg-background/20 text-background"
-                          : "bg-emerald-500/20 text-emerald-400",
+                          : "bg-card border border-[var(--tone-green)]/40 text-[var(--tone-green)]",
                       )}
                     >
                       {t("default")}
@@ -704,11 +704,11 @@ export default function OffensivePage() {
           <div className="flex flex-col gap-4">
             {/* Total */}
             <div>
-              <div className="text-[10px] text-muted-foreground">{t("totalInOut")}</div>
-              <div className="mt-0.5 text-3xl font-bold tabular-nums tracking-tight">
+              <div className="text-muted-foreground text-[10px]">{t("totalInOut")}</div>
+              <div className="mt-0.5 text-3xl font-bold tracking-tight tabular-nums">
                 {fmtTokens(displayedTokens.input + displayedTokens.output) || "—"}
               </div>
-              <div className="mt-0.5 text-[10px] text-muted-foreground">
+              <div className="text-muted-foreground mt-0.5 text-[10px]">
                 {t("taskCount", { count: displayedTokens.taskCount })}
               </div>
             </div>
@@ -723,19 +723,19 @@ export default function OffensivePage() {
                     label: t("inputUncached"),
                     value: displayedTokens.input - displayedTokens.cacheRead,
                     barColor: dailyTrendConfig.input.color!,
-                    text: "text-blue-400",
+                    text: "text-[var(--tone-blue)]",
                   },
                   {
                     label: t("cacheHit"),
                     value: displayedTokens.cacheRead,
                     barColor: dailyTrendConfig.cacheRead.color!,
-                    text: "text-emerald-400",
+                    text: "text-[var(--tone-green)]",
                   },
                   {
                     label: t("output"),
                     value: displayedTokens.output,
                     barColor: dailyTrendConfig.output.color!,
-                    text: "text-violet-400",
+                    text: "text-[var(--tone-purple)]",
                   },
                 ].map(({ label, value, barColor, text }) => {
                   const pct = total > 0 ? (value / total) * 100 : 0;
@@ -745,9 +745,9 @@ export default function OffensivePage() {
                         <span className="text-muted-foreground">{label}</span>
                         <span className={cn("font-mono font-semibold tabular-nums", text)}>{fmtTokens(value)}</span>
                       </div>
-                      <div className="h-1.5 overflow-hidden rounded-full bg-muted">
+                      <div className="bg-muted h-1.5 overflow-hidden rounded-full">
                         <div
-                          className="h-full rounded-full transition-all duration-500"
+                          className="h-full rounded-full transition-all duration-[160ms]"
                           style={{ width: `${pct}%`, background: barColor }}
                         />
                       </div>
@@ -763,10 +763,13 @@ export default function OffensivePage() {
               const denominator = displayedTokens.input;
               const hitPct = denominator > 0 ? Math.round((displayedTokens.cacheRead / denominator) * 100) : 0;
               return (
-                <div className="flex items-center justify-between rounded-lg border bg-muted/20 px-3 py-2 text-[10px]">
+                <div className="bg-muted/20 flex items-center justify-between rounded-lg border px-3 py-2 text-[10px]">
                   <span className="text-muted-foreground">{t("cacheHitRate")}</span>
                   <span
-                    className={cn("font-semibold tabular-nums", hitPct > 50 ? "text-emerald-400" : "text-amber-400")}
+                    className={cn(
+                      "font-semibold tabular-nums",
+                      hitPct > 50 ? "text-[var(--tone-green)]" : "text-[var(--tone-amber)]",
+                    )}
                   >
                     {hitPct}%
                   </span>
@@ -778,7 +781,7 @@ export default function OffensivePage() {
           {/* Right: daily bar chart */}
           <div className="flex min-h-0 flex-col">
             <div className="mb-2 flex items-center justify-between">
-              <div className="flex gap-3 text-[9px] text-muted-foreground">
+              <div className="text-muted-foreground flex gap-3 text-[9px]">
                 {(["input", "output", "cacheRead"] as const).map((k) => (
                   <span key={k} className="flex items-center gap-1">
                     <span
@@ -789,7 +792,7 @@ export default function OffensivePage() {
                   </span>
                 ))}
               </div>
-              <div className="flex gap-0.5 rounded-md border bg-muted/30 p-0.5">
+              <div className="bg-muted/30 flex gap-0.5 rounded-md border p-0.5">
                 {(
                   [
                     { days: 7, label: t("range7") },
@@ -818,7 +821,7 @@ export default function OffensivePage() {
 
             {dailyTokenData.length === 0 ? (
               <div
-                className="flex flex-1 items-center justify-center rounded-lg border bg-muted/10 text-xs text-muted-foreground"
+                className="bg-muted/10 text-muted-foreground flex flex-1 items-center justify-center rounded-lg border text-xs"
                 style={{ minHeight: 180 }}
               >
                 {t("noData")}
@@ -875,16 +878,16 @@ export default function OffensivePage() {
         <Card className="p-4">
           <div className="mb-3 flex items-center justify-between">
             <div className="flex items-center gap-1.5 text-xs font-semibold">
-              <ActivityIcon className="size-3.5 text-muted-foreground" />
+              <ActivityIcon className="text-muted-foreground size-3.5" />
               {t("activityStream")}
             </div>
             <div className="flex items-center gap-2">
-              <span className="text-[10px] text-muted-foreground">
+              <span className="text-muted-foreground text-[10px]">
                 {t("eventCount", { count: activity.filter((a) => a.kind !== "usage").length })}
               </span>
               <Link
                 href="/function/tasks"
-                className="flex items-center gap-0.5 text-[10px] text-muted-foreground hover:text-foreground"
+                className="text-muted-foreground hover:text-foreground flex items-center gap-0.5 text-[10px]"
               >
                 {t("viewTasks")} <ArrowUpRightIcon className="size-3" />
               </Link>
@@ -896,8 +899,8 @@ export default function OffensivePage() {
               const count = activity.filter((a) => a.kind === kind).length;
               if (count === 0) return null;
               return (
-                <span key={kind} className="rounded border bg-muted/20 px-1.5 py-0.5 text-[9px] text-muted-foreground">
-                  {kind} <strong className="text-foreground/70">{count}</strong>
+                <span key={kind} className="bg-muted/20 text-muted-foreground rounded border px-1.5 py-0.5 text-[9px]">
+                  {kind} <strong className="text-foreground font-semibold tabular-nums">{count}</strong>
                 </span>
               );
             })}
@@ -905,7 +908,7 @@ export default function OffensivePage() {
 
           <div className="divide-y">
             {recentActivity.length === 0 ? (
-              <div className="py-4 text-center text-xs text-muted-foreground">{t("noActivity")}</div>
+              <div className="text-muted-foreground py-4 text-center text-xs">{t("noActivity")}</div>
             ) : (
               recentActivity.map((a) => (
                 <div key={a.seq} className="flex gap-2.5 py-2">
@@ -919,13 +922,13 @@ export default function OffensivePage() {
                   </span>
                   <div className="min-w-0 flex-1">
                     <div className="text-[11px] font-medium">{kindLabel(a)}</div>
-                    <div className="mt-0.5 truncate text-[10px] text-muted-foreground">{a.summary}</div>
+                    <div className="text-muted-foreground mt-0.5 truncate text-[10px]">{a.summary}</div>
                   </div>
                   <div className="shrink-0 text-right">
-                    <Badge variant="outline" className="px-1.5 py-0 text-[9px] text-muted-foreground">
+                    <Badge variant="outline" className="text-muted-foreground px-1.5 py-0 text-[9px]">
                       {a.kind}
                     </Badge>
-                    <div className="mt-0.5 text-[9px] tabular-nums text-muted-foreground">{rel(a.ts)}</div>
+                    <div className="text-muted-foreground mt-0.5 text-[9px] tabular-nums">{rel(a.ts)}</div>
                   </div>
                 </div>
               ))
@@ -937,12 +940,12 @@ export default function OffensivePage() {
         <Card className="p-4">
           <div className="mb-3 flex items-center justify-between">
             <div className="flex items-center gap-1.5 text-xs font-semibold">
-              <BugIcon className="size-3.5 text-muted-foreground" />
+              <BugIcon className="text-muted-foreground size-3.5" />
               {t("findings")}
             </div>
             <Link
               href="/function/findings"
-              className="flex items-center gap-0.5 text-[10px] text-muted-foreground hover:text-foreground"
+              className="text-muted-foreground hover:text-foreground flex items-center gap-0.5 text-[10px]"
             >
               {t("all")} <ArrowUpRightIcon className="size-3" />
             </Link>
@@ -950,7 +953,7 @@ export default function OffensivePage() {
 
           <div className="divide-y">
             {recentFindings.length === 0 ? (
-              <div className="py-4 text-center text-xs text-muted-foreground">{t("noFindings")}</div>
+              <div className="text-muted-foreground py-4 text-center text-xs">{t("noFindings")}</div>
             ) : (
               recentFindings.map((f) => (
                 <div key={f.id} className="flex items-start gap-2 py-2">
@@ -963,14 +966,14 @@ export default function OffensivePage() {
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="text-[11px] font-semibold">{f.vulnclass}</span>
                       {f.task_description && (
-                        <span className="truncate text-[10px] text-muted-foreground">{f.task_description}</span>
+                        <span className="text-muted-foreground truncate text-[10px]">{f.task_description}</span>
                       )}
                     </div>
-                    <div className="mt-0.5 line-clamp-2 text-[10px] leading-snug text-muted-foreground">
+                    <div className="text-muted-foreground mt-0.5 line-clamp-2 text-[10px] leading-snug">
                       {f.summary}
                     </div>
                   </div>
-                  <span className="shrink-0 text-[9px] tabular-nums text-muted-foreground">{rel(f.ts)}</span>
+                  <span className="text-muted-foreground shrink-0 text-[9px] tabular-nums">{rel(f.ts)}</span>
                 </div>
               ))
             )}
@@ -982,20 +985,21 @@ export default function OffensivePage() {
       <Card className="overflow-hidden p-0">
         <div className="flex items-center justify-between border-b px-4 py-3">
           <div className="flex items-center gap-1.5 text-xs font-semibold">
-            <ClockIcon className="size-3.5 text-muted-foreground" />
+            <ClockIcon className="text-muted-foreground size-3.5" />
             {t("tasks")}
           </div>
           <div className="flex items-center gap-2">
-            <span className="text-[10px] text-muted-foreground">{t("taskCount", { count: tasks.length })}</span>
+            <span className="text-muted-foreground text-[10px]">{t("taskCount", { count: tasks.length })}</span>
             <Link
               href="/function/tasks"
-              className="flex items-center gap-0.5 text-[10px] text-muted-foreground hover:text-foreground"
+              className="text-muted-foreground hover:text-foreground flex items-center gap-0.5 text-[10px]"
             >
               {t("all")} <ArrowUpRightIcon className="size-3" />
             </Link>
           </div>
         </div>
-        <table className="w-full border-collapse text-xs">
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[640px] border-collapse text-xs">
           <thead>
             <tr className="border-b">
               {[
@@ -1008,7 +1012,7 @@ export default function OffensivePage() {
               ].map((h) => (
                 <th
                   key={h}
-                  className="px-4 py-2 text-left text-[9px] font-semibold uppercase tracking-widest text-muted-foreground first:pl-4"
+                  className="text-muted-foreground px-4 py-2 text-left text-[9px] font-semibold tracking-widest uppercase first:pl-4"
                 >
                   {h}
                 </th>
@@ -1018,7 +1022,7 @@ export default function OffensivePage() {
           <tbody>
             {sortedTasks.length === 0 ? (
               <tr>
-                <td colSpan={6} className="px-4 py-6 text-center text-xs text-muted-foreground">
+                <td colSpan={6} className="text-muted-foreground px-4 py-6 text-center text-xs">
                   {t("noTasks")}
                 </td>
               </tr>
@@ -1026,11 +1030,11 @@ export default function OffensivePage() {
               sortedTasks.map((t) => {
                 const goalsPct = t.goals_total ? Math.round(((t.goals_met ?? 0) / t.goals_total) * 100) : null;
                 return (
-                  <tr key={t.id} className="border-b last:border-0 transition-colors hover:bg-muted/30">
+                  <tr key={t.id} className="hover:bg-muted/30 border-b transition-colors last:border-0">
                     <td className="max-w-xs px-4 py-3">
                       <Link href={safeInternalHref("/function/tasks/detail", "id", t.id)} className="group flex flex-col">
                         <span className="truncate font-medium group-hover:underline">{t.description}</span>
-                        <span className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground">{t.id}</span>
+                        <span className="text-muted-foreground mt-0.5 truncate font-mono text-[10px]">{t.id}</span>
                       </Link>
                     </td>
                     <td className="px-4 py-3">
@@ -1047,7 +1051,7 @@ export default function OffensivePage() {
                       {goalsPct !== null ? (
                         <div className="flex items-center gap-2">
                           <Progress value={goalsPct} className="h-1 w-14" />
-                          <span className="tabular-nums text-muted-foreground">
+                          <span className="text-muted-foreground tabular-nums">
                             {t.goals_met ?? 0}/{t.goals_total}
                           </span>
                         </div>
@@ -1062,7 +1066,7 @@ export default function OffensivePage() {
                         <span className="text-muted-foreground">—</span>
                       )}
                     </td>
-                    <td className="px-4 py-3 tabular-nums text-muted-foreground">
+                    <td className="text-muted-foreground px-4 py-3 tabular-nums">
                       {rel(t.last_activity_unix ?? t.created_unix)}
                     </td>
                   </tr>
@@ -1071,6 +1075,7 @@ export default function OffensivePage() {
             )}
           </tbody>
         </table>
+        </div>
       </Card>
 
       {/* ── Row 5: 资产分布 | 流量状态码 | 拦截 & 待审批 ── */}
@@ -1082,15 +1087,15 @@ export default function OffensivePage() {
           </SectionTitle>
 
           {assetByType.length === 0 ? (
-            <div className="py-6 text-center text-xs text-muted-foreground">{t("noAssetData")}</div>
+            <div className="text-muted-foreground py-6 text-center text-xs">{t("noAssetData")}</div>
           ) : (
             <div className="flex flex-col gap-2">
               {assetByType.map(([type, count]) => (
                 <div key={type} className="flex items-center gap-2 text-xs">
-                  <span className="w-8 shrink-0 text-right text-[10px] text-muted-foreground">
+                  <span className="text-muted-foreground w-20 shrink-0 truncate text-right text-[10px]">
                     {t.has(`assetType.${type}`) ? t(`assetType.${type}`) : type}
                   </span>
-                  <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted">
+                  <div className="bg-muted h-1.5 flex-1 overflow-hidden rounded-full">
                     <div
                       className={cn("h-full rounded-full", ASSET_COLORS[type] ?? "bg-slate-400")}
                       style={{ width: `${(count / assetMax) * 100}%` }}
@@ -1102,7 +1107,7 @@ export default function OffensivePage() {
             </div>
           )}
 
-          <div className="mt-3 border-t pt-3 text-[10px] text-muted-foreground">
+          <div className="text-muted-foreground mt-3 border-t pt-3 text-[10px]">
             {t("totalNodes", { count: totalAssets })}
           </div>
         </Card>
@@ -1115,24 +1120,24 @@ export default function OffensivePage() {
 
           {/* bar chart */}
           {trafficByCodes.length === 0 ? (
-            <div className="py-6 text-center text-xs text-muted-foreground">{t("noTrafficData")}</div>
+            <div className="text-muted-foreground py-6 text-center text-xs">{t("noTrafficData")}</div>
           ) : (
             <>
               <div className="mb-3 flex items-end gap-2" style={{ height: 52 }}>
                 {trafficByCodes.map(({ code, n }) => (
                   <div key={code} className="flex flex-1 flex-col items-center gap-1">
-                    <span className="text-[9px] tabular-nums text-muted-foreground">{n}</span>
+                    <span className="text-muted-foreground text-[9px] tabular-nums">{n}</span>
                     <div
-                      className={cn("w-full min-h-1 rounded-sm", statusBg(code), "opacity-80")}
+                      className={cn("min-h-1 w-full rounded-sm", statusBg(code), "opacity-80")}
                       style={{ height: Math.max(4, (n / trafficMax) * 36) }}
                     />
-                    <span className={cn("text-[9px] font-mono", statusColor(code))}>{code}</span>
+                    <span className={cn("font-mono text-[9px]", statusColor(code))}>{code}</span>
                   </div>
                 ))}
               </div>
 
               <div className="border-t pt-2.5">
-                <div className="mb-1.5 text-[10px] text-muted-foreground">{t("recentRequests")}</div>
+                <div className="text-muted-foreground mb-1.5 text-[10px]">{t("recentRequests")}</div>
                 <div className="flex flex-col gap-1.5">
                   {recentTraffic.map((e) => (
                     <div key={e.id} className="flex items-center gap-1.5 text-[10px]">
@@ -1140,13 +1145,13 @@ export default function OffensivePage() {
                         className={cn(
                           "shrink-0 rounded border px-1 py-0 font-mono text-[9px]",
                           e.method === "GET"
-                            ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-400"
-                            : "border-blue-500/30 bg-blue-500/10 text-blue-400",
+                            ? "bg-card border-[var(--tone-green)]/40 text-[var(--tone-green)]"
+                            : "bg-card border-[var(--tone-blue)]/40 text-[var(--tone-blue)]",
                         )}
                       >
                         {e.method}
                       </span>
-                      <span className="min-w-0 flex-1 truncate text-muted-foreground">
+                      <span className="text-muted-foreground min-w-0 flex-1 truncate">
                         {e.host}
                         {e.url.replace(/^https?:\/\/[^/]+/, "").substring(0, 30)}
                       </span>
@@ -1164,29 +1169,29 @@ export default function OffensivePage() {
           <SectionTitle icon={ShieldCheckIcon}>{t("systemStatus")}</SectionTitle>
 
           <div className="flex flex-col gap-2">
-            <div className="flex items-center justify-between rounded-lg border bg-muted/20 px-3 py-2">
-              <div className="text-[10px] text-muted-foreground">{t("llmConfig")}</div>
+            <div className="bg-muted/20 flex items-center justify-between rounded-lg border px-3 py-2">
+              <div className="text-muted-foreground text-[10px]">{t("llmConfig")}</div>
               <Badge
                 variant="outline"
                 className={cn(
                   "text-[10px]",
                   stats?.llm_configured
-                    ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-400"
-                    : "border-red-500/30 bg-red-500/10 text-red-400",
+                    ? "bg-card border-[var(--tone-green)]/40 text-[var(--tone-green)]"
+                    : "bg-card border-[var(--tone-red)]/40 text-[var(--tone-red)]",
                 )}
               >
                 {stats?.llm_configured ? t("configured") : t("notConfigured")}
               </Badge>
             </div>
 
-            <div className="flex items-center justify-between rounded-lg border bg-muted/20 px-3 py-2">
-              <div className="text-[10px] text-muted-foreground">{t("trafficCapture")}</div>
+            <div className="bg-muted/20 flex items-center justify-between rounded-lg border px-3 py-2">
+              <div className="text-muted-foreground text-[10px]">{t("trafficCapture")}</div>
               <Badge
                 variant="outline"
                 className={cn(
                   "text-[10px]",
                   settings?.traffic_capture
-                    ? "border-violet-500/30 bg-violet-500/10 text-violet-400"
+                    ? "bg-card border-[var(--tone-purple)]/40 text-[var(--tone-purple)]"
                     : "text-muted-foreground",
                 )}
               >
@@ -1195,8 +1200,8 @@ export default function OffensivePage() {
             </div>
 
             {activeProfile && (
-              <div className="flex items-center justify-between rounded-lg border bg-muted/20 px-3 py-2">
-                <div className="text-[10px] text-muted-foreground">{t("activeModel")}</div>
+              <div className="bg-muted/20 flex items-center justify-between rounded-lg border px-3 py-2">
+                <div className="text-muted-foreground text-[10px]">{t("activeModel")}</div>
                 <span className="font-mono text-[10px]">{activeProfile.model}</span>
               </div>
             )}
@@ -1205,7 +1210,7 @@ export default function OffensivePage() {
           {/* pending approvals */}
           {pendingCount > 0 && (
             <div className="mt-3">
-              <div className="mb-1.5 text-[10px] font-medium text-amber-400">
+              <div className="mb-1.5 text-[10px] font-medium text-[var(--tone-amber)]">
                 {t("pendingApprovals", { count: pendingCount })}
               </div>
               <div className="flex flex-col gap-1.5">
@@ -1213,19 +1218,19 @@ export default function OffensivePage() {
                   <Link
                     key={p.id}
                     href="/system/intercept/approvals"
-                    className="flex items-center justify-between rounded-lg border border-amber-500/20 bg-amber-500/5 px-2.5 py-2 hover:bg-amber-500/10"
+                    className="bg-card hover:bg-muted/40 flex items-center justify-between rounded-lg border border-[var(--tone-amber)]/35 px-2.5 py-2 transition-colors duration-[150ms]"
                   >
                     <div className="min-w-0">
                       <div className="text-[10px] font-medium">{p.tool_name}</div>
-                      <div className="text-[9px] text-muted-foreground">{p.agent_name}</div>
+                      <div className="text-muted-foreground text-[9px]">{p.agent_name}</div>
                     </div>
-                    <ArrowUpRightIcon className="size-3 shrink-0 text-amber-400" />
+                    <ArrowUpRightIcon className="size-3 shrink-0 text-[var(--tone-amber)]" />
                   </Link>
                 ))}
                 {pendingCount > 3 && (
                   <Link
                     href="/system/intercept/approvals"
-                    className="text-center text-[10px] text-muted-foreground hover:text-foreground"
+                    className="text-muted-foreground hover:text-foreground text-center text-[10px]"
                   >
                     {t("morePending", { count: pendingCount - 3 })}
                   </Link>
@@ -1235,8 +1240,8 @@ export default function OffensivePage() {
           )}
 
           {pendingCount === 0 && (
-            <div className="mt-3 rounded-lg border bg-muted/10 px-3 py-3 text-center text-[10px] text-muted-foreground">
-              <ShieldCheckIcon className="mx-auto mb-1 size-4 text-emerald-500/50" />
+            <div className="bg-muted/10 text-muted-foreground mt-3 rounded-lg border px-3 py-3 text-center text-[10px]">
+              <ShieldCheckIcon className="mx-auto mb-1 size-4 text-[var(--tone-green)]" />
               {t("noPendingIntercepts")}
             </div>
           )}

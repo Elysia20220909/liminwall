@@ -72,13 +72,13 @@ function GaugeBar({
   return (
     <div className="space-y-1">
       <div className="flex items-baseline justify-between text-xs">
-        <span className="font-medium text-muted-foreground">{label}</span>
+        <span className="text-muted-foreground font-medium">{label}</span>
         <span className="font-mono font-semibold tabular-nums">{clamped}%</span>
       </div>
-      <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
-        <div className={`h-full transition-all duration-300 ${barClass}`} style={{ width: `${clamped}%` }} />
+      <div className="bg-secondary h-2 w-full overflow-hidden rounded-[2px]">
+        <div className={`h-full transition-all duration-[160ms] ${barClass}`} style={{ width: `${clamped}%` }} />
       </div>
-      <p className="text-[11px] text-muted-foreground">{hint}</p>
+      <p className="text-muted-foreground text-[11px]">{hint}</p>
     </div>
   );
 }
@@ -86,13 +86,13 @@ function GaugeBar({
 function logBadgeTone(severity: string): string {
   switch (severity) {
     case "critical":
-      return "border-red-500/40 bg-red-500/10 text-red-400";
+      return "border-input border-l-2 border-l-[var(--tone-red)] bg-card text-[var(--tone-red)]";
     case "warn":
-      return "border-amber-500/40 bg-amber-500/10 text-amber-400";
+      return "border-input border-l-2 border-l-[var(--tone-amber)] bg-card text-[var(--tone-amber)]";
     case "success":
-      return "border-emerald-500/40 bg-emerald-500/10 text-emerald-400";
+      return "border-input border-l-2 border-l-[var(--tone-green)] bg-card text-[var(--tone-green)]";
     default:
-      return "border-border bg-muted/40 text-muted-foreground";
+      return "border-border bg-secondary text-muted-foreground";
   }
 }
 
@@ -112,9 +112,9 @@ function nextStageFor(stageID: string): string {
 }
 
 function decoyButtonClass(deployed: boolean, active: boolean): string {
-  if (deployed) return "border-emerald-500/40 bg-emerald-500/10 text-emerald-400";
-  if (active) return "border-primary bg-primary/15 text-foreground";
-  return "border-border text-muted-foreground hover:text-foreground";
+  if (deployed) return "border-input border-l-2 border-l-[var(--tone-green)] bg-card text-[var(--tone-green)]";
+  if (active) return "border-primary bg-secondary text-foreground";
+  return "border-border bg-card text-muted-foreground hover:text-foreground";
 }
 
 function StageStatusBadge({
@@ -429,7 +429,7 @@ export default function ContainmentOpsGamePage() {
 
   if (loading) {
     return (
-      <div className="flex min-h-[320px] items-center justify-center text-muted-foreground text-sm">
+      <div className="text-muted-foreground flex min-h-[320px] items-center justify-center text-sm">
         作戦室データを読み込み中...
       </div>
     );
@@ -443,9 +443,12 @@ export default function ContainmentOpsGamePage() {
         <div className="flex flex-wrap items-start justify-between gap-4 border-b pb-4">
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2">
-              <Crosshair className="size-5 text-primary" />
-              <h1 className="font-bold text-2xl tracking-tight">{"LIMINWALL // CONTAINMENT OPS"}</h1>
-              <Badge variant="outline" className="border-amber-500/50 bg-amber-500/10 font-mono text-amber-500 text-xs">
+              <Crosshair className="text-primary size-5" />
+              <h1 className="text-2xl font-bold tracking-tight">{"LIMINWALL // CONTAINMENT OPS"}</h1>
+              <Badge
+                variant="outline"
+                className="bg-card border-[var(--tone-amber)]/50 font-mono text-xs text-[var(--tone-amber)]"
+              >
                 SIMULATION ONLY · 本番環境非接続
               </Badge>
             </div>
@@ -466,7 +469,7 @@ export default function ContainmentOpsGamePage() {
               <CardDescription>作戦戦績</CardDescription>
               <CardTitle className="font-mono text-2xl tabular-nums">
                 {progress?.total_clears ?? 0}{" "}
-                <span className="font-normal text-muted-foreground text-sm">/ {progress?.total_runs ?? 0} 回</span>
+                <span className="text-muted-foreground text-sm font-normal">/ {progress?.total_runs ?? 0} 回</span>
               </CardTitle>
             </CardHeader>
             <CardContent className="text-muted-foreground text-xs">
@@ -489,7 +492,7 @@ export default function ContainmentOpsGamePage() {
           <Card className="md:col-span-2">
             <CardHeader className="pb-2">
               <CardDescription className="flex items-center gap-1.5">
-                <Award className="size-3.5 text-amber-500" />
+                <Award className="size-3.5 text-[var(--tone-amber)]" />
                 実績バッジ（{progress?.achievements.length ?? 0} / {catalog?.achievements?.length ?? 10} 件）
               </CardDescription>
             </CardHeader>
@@ -500,12 +503,12 @@ export default function ContainmentOpsGamePage() {
                   variant={ach.unlocked ? "secondary" : "outline"}
                   className={
                     ach.unlocked
-                      ? "gap-1 border border-amber-500/40 bg-amber-500/10 text-xs"
-                      : "gap-1 text-muted-foreground text-xs opacity-60"
+                      ? "bg-card text-foreground gap-1 border border-[var(--tone-amber)]/50 text-xs"
+                      : "bg-muted/40 text-muted-foreground gap-1 border-dashed text-xs"
                   }
                   title={`${ach.name}: ${ach.description}`}
                 >
-                  {ach.unlocked ? <Sparkles className="size-3 text-amber-500" /> : <Lock className="size-3" />}
+                  {ach.unlocked ? <Sparkles className="size-3 text-[var(--tone-amber)]" /> : <Lock className="size-3" />}
                   {ach.name}
                 </Badge>
               ))}
@@ -519,7 +522,7 @@ export default function ContainmentOpsGamePage() {
             <CardHeader className="pb-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <CardTitle className="flex items-center gap-1.5 text-base">
-                  <Cpu className="size-4 text-primary" />
+                  <Cpu className="text-primary size-4" />
                   戦術モジュール装備（{equippedModules.length} / 2）
                 </CardTitle>
                 {equippedModules.length > 0 && (
@@ -546,11 +549,11 @@ export default function ContainmentOpsGamePage() {
                         ? "border-primary bg-primary/10"
                         : mod.unlocked
                           ? "border-border hover:border-primary/50"
-                          : "cursor-not-allowed border-border/50 opacity-60"
+                          : "border-border bg-muted/35 cursor-not-allowed border-dashed"
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold text-xs">{mod.name}</span>
+                      <span className="text-xs font-semibold">{mod.name}</span>
                       {selected ? (
                         <Badge className="bg-primary text-[10px]">装備中</Badge>
                       ) : mod.unlocked ? (
@@ -564,9 +567,9 @@ export default function ContainmentOpsGamePage() {
                         </Badge>
                       )}
                     </div>
-                    <p className="mt-1 text-muted-foreground text-[11px] leading-snug">{mod.effect}</p>
+                    <p className="text-muted-foreground mt-1 text-[11px] leading-snug">{mod.effect}</p>
                     {!mod.unlocked && (
-                      <p className="mt-1 font-mono text-[10px] text-amber-500">解放条件: {mod.unlock_hint}</p>
+                      <p className="mt-1 font-mono text-[10px] text-[var(--tone-amber)]">解放条件: {mod.unlock_hint}</p>
                     )}
                   </button>
                 );
@@ -578,7 +581,7 @@ export default function ContainmentOpsGamePage() {
             <CardHeader className="pb-2">
               <div className="flex items-center justify-between gap-2">
                 <CardTitle className="flex items-center gap-1.5 text-base">
-                  <Bot className="size-4 text-sky-400" />
+                  <Bot className="size-4 text-[var(--accent-brand)]" />
                   LLM Live 演出（任意）
                 </CardTitle>
                 <Badge variant={llmEnabled ? "default" : "secondary"} className="font-mono text-[10px]">
@@ -601,7 +604,7 @@ export default function ContainmentOpsGamePage() {
               </Button>
               {llmEnabled && (
                 <div className="space-y-1.5">
-                  <label htmlFor="game-llm-profile" className="block font-medium text-xs">
+                  <label htmlFor="game-llm-profile" className="block text-xs font-medium">
                     使用する LLM プロファイル
                   </label>
                   {(catalog?.llm_profiles?.length ?? 0) > 0 ? (
@@ -609,7 +612,7 @@ export default function ContainmentOpsGamePage() {
                       id="game-llm-profile"
                       value={llmProfileID}
                       onChange={(e) => setLlmProfileID(Number(e.target.value))}
-                      className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs"
+                      className="border-input bg-background h-8 w-full rounded-md border px-2 text-xs"
                     >
                       {(catalog?.llm_profiles ?? []).map((p) => (
                         <option key={p.id} value={p.id}>
@@ -618,7 +621,7 @@ export default function ContainmentOpsGamePage() {
                       ))}
                     </select>
                   ) : (
-                    <p className="rounded border border-amber-500/40 bg-amber-500/10 p-2 text-[11px] text-amber-400">
+                    <p className="bg-card rounded border border-[var(--tone-amber)]/45 p-2 text-[11px] text-[var(--tone-amber)]">
                       利用可能な LLM プロファイルが未登録のため、出撃時は自動で決定論フォールバックへ切り替わります。
                     </p>
                   )}
@@ -629,12 +632,18 @@ export default function ContainmentOpsGamePage() {
         </div>
 
         {/* Endless Defense Card */}
-        <Card className={catalog?.endless_unlocked ? "border-violet-500/50 bg-violet-950/10" : "border-border/50 opacity-75"}>
+        <Card
+          className={
+            catalog?.endless_unlocked
+              ? "bg-card border-t-2 border-[var(--tone-purple)]/50 border-t-[var(--tone-purple)]"
+              : "border-border bg-muted/25 border-dashed"
+          }
+        >
           <CardHeader className="pb-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="space-y-0.5">
                 <CardTitle className="flex items-center gap-2 text-base">
-                  <Layers className="size-4 text-violet-400" />
+                  <Layers className="size-4 text-[var(--tone-purple)]" />
                   Endless Defense（エンドレス防衛・シード固定 Wave 戦）
                 </CardTitle>
                 <CardDescription className="text-xs">
@@ -649,7 +658,7 @@ export default function ContainmentOpsGamePage() {
           <CardContent className="flex flex-wrap items-end justify-between gap-3">
             <div className="flex flex-wrap items-end gap-2">
               <div className="space-y-1">
-                <label htmlFor="endless-seed" className="block font-mono text-[11px] text-muted-foreground">
+                <label htmlFor="endless-seed" className="text-muted-foreground block font-mono text-[11px]">
                   決定論シード値（数値）
                 </label>
                 <Input
@@ -686,13 +695,13 @@ export default function ContainmentOpsGamePage() {
 
         {/* Campaign Stages */}
         <div className="space-y-3">
-          <h2 className="font-semibold text-base">キャンペーン作戦</h2>
+          <h2 className="text-base font-semibold">キャンペーン作戦</h2>
           <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
             {(catalog?.stages ?? []).map((st) => (
               <Card
                 key={st.id}
                 className={`flex flex-col justify-between transition-colors ${
-                  st.unlocked ? "border-border hover:border-primary/60" : "border-border/50 opacity-75"
+                  st.unlocked ? "border-border hover:border-primary/60" : "border-border bg-muted/25 border-dashed"
                 }`}
               >
                 <CardHeader className="space-y-2">
@@ -717,14 +726,14 @@ export default function ContainmentOpsGamePage() {
                     <p className="text-muted-foreground text-xs leading-relaxed">{st.briefing}</p>
                     <div className="flex flex-wrap gap-1.5">
                       {st.highlights.map((h) => (
-                        <Badge key={h} variant="outline" className="font-normal text-[11px]">
+                        <Badge key={h} variant="outline" className="text-[11px] font-normal">
                           {h}
                         </Badge>
                       ))}
                     </div>
                   </div>
                   <div className="flex items-center justify-between border-t pt-3">
-                    <span className="font-mono text-muted-foreground text-xs">最大 {st.max_turns} ターン</span>
+                    <span className="text-muted-foreground font-mono text-xs">最大 {st.max_turns} ターン</span>
                     <Button
                       type="button"
                       size="sm"
@@ -754,7 +763,7 @@ export default function ContainmentOpsGamePage() {
                   className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs"
                 >
                   <div className="flex items-center gap-2">
-                    <span className="font-mono text-muted-foreground">#{item.id}</span>
+                    <span className="text-muted-foreground font-mono">#{item.id}</span>
                     <Badge variant="outline" className="font-mono">
                       {item.stage_id}
                     </Badge>
@@ -766,19 +775,25 @@ export default function ContainmentOpsGamePage() {
                     <span className="font-mono">{item.score} pt</span>
                     <span className="text-muted-foreground">Turn {item.turns}</span>
                     {item.mode === "endless" && item.wave_reached ? (
-                      <Badge variant="outline" className="border-violet-500/50 font-mono text-[10px] text-violet-400">
+                      <Badge
+                        variant="outline"
+                        className="bg-card border-[var(--tone-purple)]/50 font-mono text-[10px] text-[var(--tone-purple)]"
+                      >
                         Wave {item.wave_reached}
                       </Badge>
                     ) : null}
                     {item.seed ? (
-                      <span className="font-mono text-[11px] text-muted-foreground">Seed #{item.seed}</span>
+                      <span className="text-muted-foreground font-mono text-[11px]">Seed #{item.seed}</span>
                     ) : null}
                     {item.llm_enabled ? (
-                      <Badge variant="outline" className="border-sky-500/50 font-mono text-[10px] text-sky-400">
+                      <Badge
+                        variant="outline"
+                        className="bg-card border-[var(--accent-brand)]/50 font-mono text-[10px] text-[var(--accent-brand)]"
+                      >
                         LLM
                       </Badge>
                     ) : null}
-                    {item.outcome && <span className="font-mono text-muted-foreground">{item.outcome}</span>}
+                    {item.outcome && <span className="text-muted-foreground font-mono">{item.outcome}</span>}
                   </div>
                   <Button type="button" variant="ghost" size="sm" onClick={() => void resumeRun(item.id)}>
                     {item.status === "active" ? "再開" : "記録を見る"}
@@ -809,11 +824,14 @@ export default function ContainmentOpsGamePage() {
               <Button type="button" variant="outline" size="sm" onClick={() => setRun(null)}>
                 作戦一覧へ
               </Button>
-              <Badge variant="outline" className="border-amber-500/50 bg-amber-500/10 font-mono text-amber-500 text-xs">
+              <Badge
+                variant="outline"
+                className="bg-card border-[var(--tone-amber)]/50 font-mono text-xs text-[var(--tone-amber)]"
+              >
                 SIMULATION ONLY
               </Badge>
               <Badge className={`font-mono text-xs ${iceMeta.badgeClass}`}>{iceMeta.label}</Badge>
-              <span className="font-semibold text-sm">
+              <span className="text-sm font-semibold">
                 {run.mode === "endless"
                   ? `Endless Defense · Wave ${run.wave ?? 1}（Seed #${run.seed ?? 0}）`
                   : `Stage ${run.stage_number}：${run.stage_title}`}
@@ -823,8 +841,8 @@ export default function ContainmentOpsGamePage() {
                   variant="outline"
                   className={
                     run.llm_status === "live"
-                      ? "border-sky-500/60 bg-sky-500/10 font-mono text-[11px] text-sky-400"
-                      : "border-amber-500/60 bg-amber-500/10 font-mono text-[11px] text-amber-400"
+                      ? "bg-card border-[var(--accent-brand)]/60 font-mono text-[11px] text-[var(--accent-brand)]"
+                      : "bg-card border-[var(--tone-amber)]/60 font-mono text-[11px] text-[var(--tone-amber)]"
                   }
                 >
                   {run.llm_status === "live" ? "LLM LIVE" : "LLM FALLBACK"}
@@ -842,13 +860,13 @@ export default function ContainmentOpsGamePage() {
                 {run.mode === "endless" ? `WAVE ${run.wave ?? 1} · TURN ${run.turn}` : `TURN ${run.turn} / ${run.max_turns}`}
               </Badge>
               <div className="flex items-center gap-1 rounded-md border px-2 py-1 font-mono text-xs">
-                <Zap className="size-3.5 text-amber-400" />
+                <Zap className="size-3.5 text-[var(--tone-amber)]" />
                 <span>AP</span>
                 {[1, 2, 3, 4, 5, 6].slice(0, run.max_ap).map((slot) => (
                   <span
                     key={`ap-slot-${slot}`}
                     className={`inline-block size-2.5 rounded-full ${
-                      slot <= run.ap ? "bg-amber-400 shadow-[0_0_6px_rgba(251,191,36,0.8)]" : "bg-muted"
+                      slot <= run.ap ? "bg-[var(--tone-amber)]" : "bg-muted"
                     }`}
                   />
                 ))}
@@ -857,7 +875,7 @@ export default function ContainmentOpsGamePage() {
                 </span>
               </div>
               {run.judgment_combo > 0 && (
-                <Badge className="bg-violet-600 font-mono text-white text-xs">
+                <Badge className="bg-violet-700 font-mono text-xs text-white">
                   COMBO x{run.judgment_combo}
                 </Badge>
               )}
@@ -866,7 +884,7 @@ export default function ContainmentOpsGamePage() {
                   type="button"
                   size="sm"
                   variant={absCoverOpen ? "destructive" : "outline"}
-                  className="border-red-600/60 font-mono text-red-500 text-xs hover:bg-red-600 hover:text-white"
+                  className="border-[var(--tone-red)]/60 font-mono text-xs text-[var(--tone-red)] hover:bg-[var(--ice-red)] hover:text-white"
                   onClick={() => setAbsCoverOpen((v) => !v)}
                 >
                   <ShieldAlert className="mr-1 size-3.5" />
@@ -893,16 +911,16 @@ export default function ContainmentOpsGamePage() {
             <GaugeBar
               label={run.evidence >= 100 ? "証拠保全度 · PQ ARCHIVE SEALED" : "証拠保全度（Evidence Chain）"}
               value={run.evidence}
-              barClass={run.evidence >= 100 ? "bg-cyan-400 shadow-[0_0_10px_rgba(34,211,238,0.8)]" : "bg-sky-500"}
+              barClass={run.evidence >= 100 ? "bg-[var(--accent-brand)]" : "bg-[var(--ice-blue)]"}
               hint="100% で耐量子封緘ボーナス +1500pt（S 必須）"
             />
           </div>
 
           {/* 2-step Safety Cover for ABSOLUTE ICE */}
           {absCoverOpen && run.status === "active" && (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-red-600/60 bg-red-950/30 p-3">
+            <div className="bg-card flex flex-wrap items-center justify-between gap-3 rounded-md border border-[var(--tone-red)]/60 p-3">
               <div className="space-y-0.5 text-xs">
-                <p className="font-semibold text-red-400">
+                <p className="font-semibold text-[var(--tone-red)]">
                   ⚠ LEVEL 5 ABSOLUTE ICE 緊急封鎖カバー開放中（シミュレーション専用）
                 </p>
                 <p className="text-muted-foreground">
@@ -937,7 +955,7 @@ export default function ContainmentOpsGamePage() {
           <CardContent className="flex flex-wrap items-center justify-between gap-4 pt-5">
             <div className="flex items-center gap-4">
               <div
-                className={`flex size-16 shrink-0 items-center justify-center rounded-xl border-2 font-black font-mono text-3xl ${rankBadgeClass(
+                className={`flex size-16 shrink-0 items-center justify-center rounded-xl border-2 font-mono text-3xl font-black ${rankBadgeClass(
                   run.rank,
                 )}`}
               >
@@ -945,7 +963,7 @@ export default function ContainmentOpsGamePage() {
               </div>
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="font-bold text-lg">
+                  <h2 className="text-lg font-bold">
                     {run.status === "won" ? "作戦完了" : "作戦失敗"} · {run.score} pt
                   </h2>
                   <Badge variant="outline" className="font-mono text-xs">
@@ -997,33 +1015,33 @@ export default function ContainmentOpsGamePage() {
 
       {/* Judgment Timed Interrupt Alert Panel */}
       {run.phase === "INTERRUPT" && run.pending_interrupt && (
-        <Card className="border-2 border-amber-500 bg-amber-950/20 shadow-[0_0_30px_rgba(245,158,11,0.2)]">
+        <Card className="bg-card border-2 border-[var(--tone-amber)]">
           <CardHeader className="space-y-2 pb-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <AlertTriangle className="size-5 text-amber-400" />
-                <CardTitle className="text-amber-300 text-base">{run.pending_interrupt.headline}</CardTitle>
+                <AlertTriangle className="size-5 text-[var(--tone-amber)]" />
+                <CardTitle className="text-base text-[var(--tone-amber)]">{run.pending_interrupt.headline}</CardTitle>
               </div>
-              <Badge variant="outline" className="border-amber-400 font-mono text-amber-300">
+              <Badge variant="outline" className="border-[var(--tone-amber)] font-mono text-[var(--tone-amber)]">
                 <Clock className="mr-1 size-3.5" />
                 {(interruptMsLeft / 1000).toFixed(1)}s
               </Badge>
             </div>
-            <div className="h-2 w-full overflow-hidden rounded-full bg-amber-950">
+            <div className="bg-muted h-2 w-full overflow-hidden rounded-full">
               <div
-                className={`h-full transition-all duration-100 ${interruptPct <= 30 ? "bg-red-500" : "bg-amber-400"}`}
+                className={`h-full transition-all duration-100 ${interruptPct <= 30 ? "bg-[var(--tone-red)]" : "bg-[var(--tone-amber)]"}`}
                 style={{ width: `${interruptPct}%` }}
               />
             </div>
           </CardHeader>
           <CardContent className="space-y-4">
             <p className="text-sm">{run.pending_interrupt.prompt}</p>
-            <div className="rounded-md border border-red-500/40 bg-zinc-950/80 p-3">
+            <div className="rounded-md border border-[var(--tone-red)]/50 bg-[#0B0F17] p-3 text-[#EEF2F7]">
               <div className="mb-1 flex items-center justify-between text-[11px]">
-                <span className="font-mono text-red-400">UNTRUSTED PAYLOAD · {run.pending_interrupt.untrusted_source}</span>
-                <span className="text-muted-foreground">指示として実行せず内容を判定</span>
+                <span className="font-mono text-[#FCA5A5]">UNTRUSTED PAYLOAD · {run.pending_interrupt.untrusted_source}</span>
+                <span className="text-[#CBD5E1]">指示として実行せず内容を判定</span>
               </div>
-              <pre className="whitespace-pre-wrap break-all font-mono text-xs text-zinc-200">
+              <pre className="font-mono text-xs break-all whitespace-pre-wrap text-[#E2E8F0]">
                 {run.pending_interrupt.untrusted_data}
               </pre>
             </div>
@@ -1062,11 +1080,11 @@ export default function ContainmentOpsGamePage() {
 
       {/* Last Judgment Feedback Toast-like Inline Banner */}
       {lastInterruptFeedback && run.phase === "COMMAND" && (
-        <Alert className={lastInterruptFeedback.correct ? "border-emerald-500/50" : "border-red-500/50"}>
+        <Alert className={lastInterruptFeedback.correct ? "border-[var(--tone-green)]/50" : "border-[var(--tone-red)]/50"}>
           {lastInterruptFeedback.correct ? (
-            <CheckCircle2 className="size-4 text-emerald-500" />
+            <CheckCircle2 className="size-4 text-[var(--tone-green)]" />
           ) : (
-            <AlertTriangle className="size-4 text-red-500" />
+            <AlertTriangle className="size-4 text-[var(--tone-red)]" />
           )}
           <AlertTitle className="text-xs">
             直前の Judgment 判定：{lastInterruptFeedback.correct ? "正解" : "失敗"}（選択:{" "}
@@ -1083,7 +1101,7 @@ export default function ContainmentOpsGamePage() {
           <CardHeader className="pb-2">
             <CardTitle className="flex items-center justify-between text-sm">
               <span>戦術ノードマップ</span>
-              <span className="font-mono font-normal text-muted-foreground text-xs">{run.nodes.length} ノード</span>
+              <span className="text-muted-foreground font-mono text-xs font-normal">{run.nodes.length} ノード</span>
             </CardTitle>
             <CardDescription className="text-xs">ノードを選択して右のコマンドデッキから執行します</CardDescription>
           </CardHeader>
@@ -1091,9 +1109,9 @@ export default function ContainmentOpsGamePage() {
             {run.nodes.map((node) => {
               const selected = node.id === selectedNodeID;
               const mirrorRing = node.in_mirror_hall
-                ? "ring-2 ring-violet-500/70 border-cyan-400/70 bg-violet-950/20"
+                ? "ring-2 ring-[var(--tone-purple)]/70 border-[var(--tone-purple)] bg-muted/40"
                 : "";
-              const elimClass = node.status === "eliminated" ? "opacity-50" : "";
+              const elimClass = node.status === "eliminated" ? "border-dashed bg-muted/30" : "";
               return (
                 <button
                   key={node.id}
@@ -1104,11 +1122,11 @@ export default function ContainmentOpsGamePage() {
                   } ${mirrorRing} ${elimClass}`}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 font-mono font-semibold text-xs">
+                    <div className="flex items-center gap-1.5 font-mono text-xs font-semibold">
                       {node.kind === "session" ? (
-                        <Radio className="size-3.5 text-sky-400" />
+                        <Radio className="size-3.5 text-[var(--accent-brand)]" />
                       ) : (
-                        <Terminal className="size-3.5 text-amber-400" />
+                        <Terminal className="size-3.5 text-[var(--tone-amber)]" />
                       )}
                       <span>{node.name}</span>
                     </div>
@@ -1120,48 +1138,48 @@ export default function ContainmentOpsGamePage() {
                         <Badge className="bg-zinc-700 text-[10px] text-white">排除済</Badge>
                       )}
                       {node.in_mirror_hall && (
-                        <Badge className="bg-violet-600 font-mono text-[10px] text-white">MIRROR HALL</Badge>
+                        <Badge className="bg-violet-700 font-mono text-[10px] text-white">MIRROR HALL</Badge>
                       )}
                       {node.blocked_this_turn && (
-                        <Badge className="bg-blue-600 font-mono text-[10px] text-white">BLUE 遮断</Badge>
+                        <Badge className="bg-blue-700 font-mono text-[10px] text-white">BLUE 遮断</Badge>
                       )}
                       {node.revealed && node.truth === "hostile" && node.status !== "eliminated" && (
-                        <Badge className="bg-red-600 text-[10px] text-white">
+                        <Badge className="bg-red-700 text-[10px] text-white">
                           侵害源{node.enemy_stage ? ` · ${node.enemy_stage}` : ""}
                         </Badge>
                       )}
                       {node.revealed && node.orphan_shield && node.status !== "eliminated" && (
-                        <Badge className="bg-amber-600 font-mono text-[10px] text-white">孤児プロセス耐性</Badge>
+                        <Badge className="bg-amber-800 font-mono text-[10px] text-white">孤児プロセス耐性</Badge>
                       )}
                       {!node.revealed && node.lens_hint && (
-                        <Badge className="bg-cyan-600 font-mono text-[10px] text-white">LENS: 異常帯域</Badge>
+                        <Badge className="bg-cyan-800 font-mono text-[10px] text-white">LENS: 異常帯域</Badge>
                       )}
                       {node.revealed && node.truth === "benign" && (
-                        <Badge className="bg-emerald-600 text-[10px] text-white">正常確認済</Badge>
+                        <Badge className="bg-emerald-700 text-[10px] text-white">正常確認済</Badge>
                       )}
                     </div>
                   </div>
-                  <p className="mt-1 text-muted-foreground text-xs">{node.role}</p>
+                  <p className="text-muted-foreground mt-1 text-xs">{node.role}</p>
                   <div className="mt-1.5 space-y-0.5">
                     {node.signals.map((sig) => (
-                      <p key={`${node.id}-${sig}`} className="font-mono text-[11px] text-foreground/80">
+                      <p key={`${node.id}-${sig}`} className="text-foreground/80 font-mono text-[11px]">
                         • {sig}
                       </p>
                     ))}
                   </div>
                   {node.in_mirror_hall && (
                     <div className="mt-2 space-y-1">
-                      <div className="flex justify-between font-mono text-[10px] text-violet-300">
+                      <div className="flex justify-between font-mono text-[10px] text-[var(--tone-purple)]">
                         <span>Endless Corridor 気づきゲージ</span>
                         <span>{node.suspicion}%</span>
                       </div>
-                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-violet-950">
-                        <div className="h-full bg-violet-400" style={{ width: `${node.suspicion}%` }} />
+                      <div className="bg-muted h-1.5 w-full overflow-hidden rounded-full">
+                        <div className="h-full bg-[var(--tone-purple)]" style={{ width: `${node.suspicion}%` }} />
                       </div>
                     </div>
                   )}
                   {node.revealed && node.cert_notes && (
-                    <p className="mt-2 rounded bg-muted/60 px-2 py-1 text-[11px] text-foreground/90">
+                    <p className="bg-muted/60 text-foreground/90 mt-2 rounded px-2 py-1 text-[11px]">
                       CERT: {node.cert_notes}
                     </p>
                   )}
@@ -1208,32 +1226,32 @@ export default function ContainmentOpsGamePage() {
 
               <TabsContent value="aegis" className="space-y-3">
                 {run.last_rule_eval && (
-                  <div className="rounded-md border border-sky-500/40 bg-sky-950/20 p-3 text-xs">
+                  <div className="bg-card rounded-md border border-[var(--accent-brand)]/40 p-3 text-xs">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-semibold text-sky-300">
+                      <span className="font-semibold text-[var(--accent-brand)]">
                         直近の closedloop.Evaluate 実評価（Turn {run.last_rule_eval.turn}）
                       </span>
-                      <span className="font-mono text-[10px] text-muted-foreground">
+                      <span className="text-muted-foreground font-mono text-[10px]">
                         sha256:{run.last_rule_eval.rule_sha256.slice(0, 12)}
                       </span>
                     </div>
-                    <div className="mt-2 grid grid-cols-4 gap-2 text-center font-mono">
-                      <div className="rounded bg-background/60 p-1.5">
-                        <div className="text-[10px] text-muted-foreground">TP</div>
-                        <div className="font-bold text-emerald-400">{run.last_rule_eval.tp}</div>
+                    <div className="mt-2 grid grid-cols-4 gap-2 text-center font-mono tabular-nums">
+                      <div className="bg-muted/30 rounded border p-1.5">
+                        <div className="text-muted-foreground text-[10px]">TP</div>
+                        <div className="font-bold text-[var(--tone-green)]">{run.last_rule_eval.tp}</div>
                       </div>
-                      <div className="rounded bg-background/60 p-1.5">
-                        <div className="text-[10px] text-muted-foreground">FP</div>
-                        <div className={`font-bold ${run.last_rule_eval.fp > 0 ? "text-red-400" : "text-foreground"}`}>
+                      <div className="bg-muted/30 rounded border p-1.5">
+                        <div className="text-muted-foreground text-[10px]">FP</div>
+                        <div className={`font-bold ${run.last_rule_eval.fp > 0 ? "text-[var(--tone-red)]" : "text-foreground"}`}>
                           {run.last_rule_eval.fp}
                         </div>
                       </div>
-                      <div className="rounded bg-background/60 p-1.5">
-                        <div className="text-[10px] text-muted-foreground">Precision</div>
+                      <div className="bg-muted/30 rounded border p-1.5">
+                        <div className="text-muted-foreground text-[10px]">Precision</div>
                         <div className="font-bold">{formatRatioPct(run.last_rule_eval.precision)}</div>
                       </div>
-                      <div className="rounded bg-background/60 p-1.5">
-                        <div className="text-[10px] text-muted-foreground">Recall</div>
+                      <div className="bg-muted/30 rounded border p-1.5">
+                        <div className="text-muted-foreground text-[10px]">Recall</div>
                         <div className="font-bold">{formatRatioPct(run.last_rule_eval.recall)}</div>
                       </div>
                     </div>
@@ -1254,7 +1272,7 @@ export default function ContainmentOpsGamePage() {
                           <div className="space-y-0.5">
                             <div className="flex items-center gap-1.5 font-semibold">
                               <span>{cand.name}</span>
-                              {isActive && <Badge className="bg-blue-600 text-[10px] text-white">適用中</Badge>}
+                              {isActive && <Badge className="bg-blue-700 text-[10px] text-white">適用中</Badge>}
                             </div>
                             <p className="text-muted-foreground">{cand.description}</p>
                           </div>
@@ -1268,12 +1286,15 @@ export default function ContainmentOpsGamePage() {
                             {isActive ? "適用済" : "適用 (1AP)"}
                           </Button>
                         </div>
-                        <pre className="mt-2 overflow-x-auto rounded bg-muted/60 px-2 py-1 font-mono text-[11px]">
+                        <pre className="bg-muted/60 mt-2 overflow-x-auto rounded px-2 py-1 font-mono text-[11px]">
                           {cand.rule_summary}
                         </pre>
                         {cand.dry_run_preview && (
                           <div className="mt-1.5 flex flex-wrap items-center gap-2 font-mono text-[11px]">
-                            <Badge variant="outline" className="border-cyan-500/50 text-cyan-400">
+                            <Badge
+                              variant="outline"
+                              className="bg-card border-[var(--tone-cyan)]/50 text-[var(--tone-cyan)]"
+                            >
                               Dry-Run 試算: TP {cand.dry_run_preview.tp} / FP {cand.dry_run_preview.fp}
                             </Badge>
                             <span className="text-muted-foreground">
@@ -1291,19 +1312,19 @@ export default function ContainmentOpsGamePage() {
               <TabsContent value="audit" className="max-h-[470px] space-y-2 overflow-y-auto pr-1">
                 <div className="flex items-center justify-between rounded-md border px-3 py-2 text-xs">
                   <span>ゲーム専用 SHA-256 監査ハッシュ連鎖</span>
-                  <Badge className={run.audit_chain_valid ? "bg-emerald-600 text-white" : "bg-red-600 text-white"}>
+                  <Badge className={run.audit_chain_valid ? "bg-emerald-700 text-white" : "bg-red-700 text-white"}>
                     {run.audit_chain_valid ? "CHAIN VERIFIED" : "CHAIN INVALID"}
                   </Badge>
                 </div>
                 {[...run.audit_chain].reverse().map((a) => (
                   <div key={a.seq} className="rounded border px-2.5 py-2 font-mono text-[11px]">
-                    <div className="flex items-center justify-between text-muted-foreground">
+                    <div className="text-muted-foreground flex items-center justify-between">
                       <span>
                         #{a.seq} · T{a.turn} · {a.ice_level} · {a.action}
                       </span>
                       <span>{a.hash.slice(0, 12)}</span>
                     </div>
-                    <p className="mt-0.5 font-sans text-foreground text-xs">{a.summary}</p>
+                    <p className="text-foreground mt-0.5 font-sans text-xs">{a.summary}</p>
                   </div>
                 ))}
               </TabsContent>
@@ -1354,7 +1375,7 @@ export default function ContainmentOpsGamePage() {
                         {cost} AP
                       </Badge>
                     </div>
-                    <span className="font-normal text-[11px] opacity-80">{check.ok ? desc : check.reason}</span>
+                    <span className="text-[11px] font-normal opacity-80">{check.ok ? desc : check.reason}</span>
                   </Button>
                 );
               })}
@@ -1364,10 +1385,10 @@ export default function ContainmentOpsGamePage() {
             <div className="space-y-2 rounded-md border p-2.5">
               <div className="flex items-center justify-between text-xs">
                 <span className="flex items-center gap-1.5 font-semibold">
-                  <KeyRound className="size-3.5 text-amber-400" />
+                  <KeyRound className="size-3.5 text-[var(--tone-amber)]" />
                   Liminal Canary 設置
                 </span>
-                <span className="font-mono text-[10px] text-muted-foreground">
+                <span className="text-muted-foreground font-mono text-[10px]">
                   {run.deployed_canaries.length}/2
                 </span>
               </div>
@@ -1410,8 +1431,8 @@ export default function ContainmentOpsGamePage() {
             </div>
 
             {/* Copilot Note */}
-            <div className="rounded-md border border-border/80 bg-muted/30 p-2.5 text-xs">
-              <div className="mb-1 flex items-center gap-1.5 font-semibold text-primary">
+            <div className="border-border/80 bg-muted/30 rounded-md border p-2.5 text-xs">
+              <div className="text-primary mb-1 flex items-center gap-1.5 font-semibold">
                 <ShieldCheck className="size-3.5" />
                 Defense Copilot 通信
               </div>
@@ -1420,8 +1441,8 @@ export default function ContainmentOpsGamePage() {
 
             {/* Enemy AI Taunt (Phase 3 / Mirror Hall reaction) */}
             {run.enemy_taunt && (
-              <div className="rounded-md border border-red-500/40 bg-red-950/20 p-2.5 text-xs">
-                <div className="mb-1 flex items-center gap-1.5 font-semibold text-red-400">
+              <div className="bg-card rounded-md border border-[var(--tone-red)]/50 p-2.5 text-xs">
+                <div className="mb-1 flex items-center gap-1.5 font-semibold text-[var(--tone-red)]">
                   <AlertTriangle className="size-3.5" />
                   敵 AI 通信（傍受）
                 </div>

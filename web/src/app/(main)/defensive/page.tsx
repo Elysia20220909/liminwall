@@ -318,7 +318,7 @@ function DefensivePageContent() {
         <div className="space-y-2">
           <Badge variant="outline">Defensive</Badge>
           <h1 className="text-2xl font-semibold tracking-tight">{ta("defensive.title")}</h1>
-          <p className="max-w-3xl text-sm text-muted-foreground leading-relaxed">{ta("defensive.description")}</p>
+          <p className="text-muted-foreground max-w-3xl text-sm leading-relaxed">{ta("defensive.description")}</p>
         </div>
         <div className="flex gap-2">
           <Button size="sm" variant="outline" onClick={() => void load()} disabled={!!busy}>
@@ -336,16 +336,16 @@ function DefensivePageContent() {
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       ) : null}
-      <div className="rounded-lg border border-sky-500/20 bg-sky-500/5 p-4">
-        <p className="font-medium text-sm">{ta("defensive.flow")}</p>
-        <p className="mt-1 text-xs text-muted-foreground leading-relaxed">{ta("defensive.boundary")}</p>
+      <div className="border-border bg-card rounded-[8px] border border-l-2 border-l-[var(--accent-brand)] p-4">
+        <p className="text-foreground text-sm font-medium">{ta("defensive.flow")}</p>
+        <p className="text-muted-foreground mt-1 text-xs leading-relaxed">{ta("defensive.boundary")}</p>
       </div>
       {newMode ? (
         <Card>
           <CardHeader className="flex flex-row items-start justify-between gap-3">
             <div className="space-y-1.5">
               <CardTitle className="flex items-center gap-2">
-                <UploadIcon className="size-5 text-sky-500" />
+                <UploadIcon className="size-4 text-[var(--accent-brand)]" />
                 {ta("defensive.prepareTitle")}
               </CardTitle>
               <CardDescription>{ta("defensive.prepareHelp")}</CardDescription>
@@ -489,7 +489,7 @@ function DefensivePageContent() {
                       {files.map((file) => (
                         <div
                           key={file.name}
-                          className="flex items-center justify-between gap-2 rounded-md bg-muted/50 px-3 py-2"
+                          className="bg-muted/50 flex items-center justify-between gap-2 rounded-md px-3 py-2"
                         >
                           <span className="min-w-0 truncate text-sm">
                             {file.name}{" "}
@@ -588,8 +588,8 @@ function DefensivePageContent() {
                 </div>
               )}
               <details className="rounded-lg border p-4">
-                <summary className="cursor-pointer font-medium text-sm">{t("mapping")}</summary>
-                <p className="mt-3 text-muted-foreground text-xs leading-relaxed">{t("mappingHelp")}</p>
+                <summary className="cursor-pointer text-sm font-medium">{t("mapping")}</summary>
+                <p className="text-muted-foreground mt-3 text-xs leading-relaxed">{t("mappingHelp")}</p>
                 <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                   {(Object.keys(mapping) as (keyof InvestigationMapping)[]).map((key) => (
                     <div key={key} className="space-y-1.5">
@@ -607,7 +607,7 @@ function DefensivePageContent() {
                     </div>
                   ))}
                 </div>
-                <p className="mt-3 text-muted-foreground text-xs leading-relaxed">{t("actionHelp")}</p>
+                <p className="text-muted-foreground mt-3 text-xs leading-relaxed">{t("actionHelp")}</p>
               </details>
               {sourceKind === "splunk" ? (
                 <div className="space-y-3">
@@ -622,8 +622,8 @@ function DefensivePageContent() {
                   </Button>
                   {validPreview ? (
                     <div className="space-y-2 rounded-lg border border-sky-500/30 p-4">
-                      <p className="font-medium text-xs">{t("previewReady")}</p>
-                      <pre className="overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted p-3 text-xs">
+                      <p className="text-xs font-medium">{t("previewReady")}</p>
+                      <pre className="bg-muted overflow-auto rounded-md p-3 text-xs break-all whitespace-pre-wrap">
                         {validPreview.query}
                       </pre>
                       <p className="text-muted-foreground text-xs">
@@ -648,7 +648,7 @@ function DefensivePageContent() {
               </div>
             </fieldset>
             {busy === "create" ? (
-              <p role="status" className="mt-4 flex items-center gap-2 text-muted-foreground text-sm">
+              <p role="status" className="text-muted-foreground mt-4 flex items-center gap-2 text-sm">
                 <Spinner />
                 {t(sourceKind === "splunk" ? "searching" : "analyzing")}
               </p>
@@ -679,11 +679,11 @@ function DefensivePageContent() {
         </CardHeader>
         <CardContent className="space-y-3">
           {busy === "load" && total === null ? <Skeleton className="h-24 w-full" /> : null}
-          {truncated ? <p className="text-xs text-muted-foreground">{ta("defensive.truncated")}</p> : null}
+          {truncated ? <p className="text-muted-foreground text-xs">{ta("defensive.truncated")}</p> : null}
           {!visibleCases.length && total !== null ? (
             <div className="rounded-lg border border-dashed p-6 text-center">
-              <FileSearchIcon className="mx-auto mb-2 size-6 text-muted-foreground" />
-              <p className="text-sm text-muted-foreground">{ta(filter ? "defensive.noMatches" : "defensive.empty")}</p>
+              <FileSearchIcon className="text-muted-foreground mx-auto mb-2 size-6" />
+              <p className="text-muted-foreground text-sm">{ta(filter ? "defensive.noMatches" : "defensive.empty")}</p>
             </div>
           ) : null}
           <div className="grid gap-3 md:grid-cols-2">
@@ -693,15 +693,15 @@ function DefensivePageContent() {
                 key={item.id}
                 disabled={!!busy}
                 onClick={() => void openRecord(item.id)}
-                className={`space-y-2 rounded-lg border p-4 text-left transition-colors hover:bg-muted/50 disabled:opacity-50 ${record?.id === item.id ? "border-sky-500/50 bg-sky-500/5" : ""}`}
+                className={`hover:bg-muted/50 space-y-2 rounded-lg border p-4 text-left transition-colors disabled:opacity-50 ${record?.id === item.id ? "border-sky-500/50 bg-sky-500/5" : ""}`}
               >
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-medium text-sm">{item.title || item.id}</span>
+                  <span className="text-sm font-medium">{item.title || item.id}</span>
                   <Badge variant="outline">{item.source_kind === "splunk" ? "Splunk" : ta("defensive.file")}</Badge>
                   <Badge variant="secondary">{ta(item.complete ? "defensive.complete" : "defensive.partial")}</Badge>
                 </div>
-                <p className="line-clamp-2 text-sm text-muted-foreground">{item.summary}</p>
-                <p className="truncate text-xs text-muted-foreground">
+                <p className="text-muted-foreground line-clamp-2 text-sm">{item.summary}</p>
+                <p className="text-muted-foreground truncate text-xs">
                   {item.scope.target}
                   {item.scope.path_prefix} · {new Date(item.created_at).toLocaleString()}
                 </p>
@@ -712,10 +712,10 @@ function DefensivePageContent() {
       </Card>
       {record ? (
         <div ref={resultRef} className="scroll-mt-24 space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-muted/20 p-4">
+          <div className="bg-muted/20 flex flex-wrap items-center justify-between gap-3 rounded-lg border p-4">
             <div>
               <p className="font-medium">{record.title}</p>
-              <p className="mt-1 text-xs text-muted-foreground">
+              <p className="text-muted-foreground mt-1 text-xs">
                 {ta("defensive.evidenceSaved", { n: record.collection.stats.selected })}
               </p>
             </div>

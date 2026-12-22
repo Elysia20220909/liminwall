@@ -78,7 +78,7 @@ export default function DashboardPage() {
       id: "defensive",
       href: "/defensive/",
       icon: ShieldCheckIcon,
-      color: "text-sky-600 dark:text-sky-400",
+      color: "text-[var(--accent-brand)]",
       count: data?.defensive.cases,
       metric: "cases",
       secondary: data
@@ -89,7 +89,7 @@ export default function DashboardPage() {
       id: "closedLoop",
       href: "/closed-loop/",
       icon: WorkflowIcon,
-      color: "text-violet-600 dark:text-violet-400",
+      color: "text-foreground",
       count: data?.closed_loop.cycles,
       metric: "cycles",
       secondary: t("overview.loopCounts"),
@@ -98,7 +98,7 @@ export default function DashboardPage() {
       id: "offensive",
       href: "/offensive/",
       icon: TargetIcon,
-      color: "text-orange-600 dark:text-orange-400",
+      color: "text-[var(--ice-black)]",
       count: data?.offensive.tasks,
       metric: "tasks",
       secondary: data
@@ -117,7 +117,7 @@ export default function DashboardPage() {
         <div className="space-y-2">
           <Badge variant="outline">AegisLoop</Badge>
           <h1 className="text-2xl font-semibold tracking-tight">{t("overview.title")}</h1>
-          <p className="max-w-3xl text-sm leading-relaxed text-muted-foreground">{t("overview.description")}</p>
+          <p className="text-muted-foreground max-w-3xl text-sm leading-relaxed">{t("overview.description")}</p>
         </div>
         <Button variant="outline" size="sm" onClick={() => void refresh()} disabled={loading}>
           <RefreshCwIcon className={loading ? "animate-spin" : ""} />
@@ -131,10 +131,21 @@ export default function DashboardPage() {
       ) : null}
       <div className={`grid gap-4 ${OFFENSIVE ? "lg:grid-cols-3" : "lg:grid-cols-2"}`}>
         {areas.map((area) => (
-          <Card key={area.id} className="relative overflow-hidden">
+          <Card
+            key={area.id}
+            className="relative overflow-hidden border-t-2"
+            style={{
+              borderTopColor:
+                area.id === "defensive"
+                  ? "var(--accent-brand)"
+                  : area.id === "offensive"
+                    ? "var(--ice-black)"
+                    : "var(--input)",
+            }}
+          >
             <CardHeader>
               <div className="flex items-center justify-between">
-                <area.icon className={`size-6 ${area.color}`} />
+                <area.icon className={`size-5 ${area.color}`} />
                 <Badge variant="secondary">{t(`overview.area.${area.id}`)}</Badge>
               </div>
               <CardTitle className="pt-2">{t(`overview.area.${area.id}`)}</CardTitle>
@@ -145,13 +156,13 @@ export default function DashboardPage() {
                 {loading && !data ? (
                   <Skeleton className="h-9 w-12" />
                 ) : (
-                  <span className="text-3xl font-semibold tabular-nums">{area.count ?? "—"}</span>
+                  <span className="font-mono text-3xl font-semibold tabular-nums">{area.count ?? "—"}</span>
                 )}
-                <span className="text-sm text-muted-foreground">{t(`overview.metric.${area.metric}`)}</span>
+                <span className="text-muted-foreground text-sm">{t(`overview.metric.${area.metric}`)}</span>
               </div>
-              <p className="min-h-8 text-xs leading-relaxed text-muted-foreground">{area.secondary}</p>
+              <p className="text-muted-foreground min-h-8 text-xs leading-relaxed">{area.secondary}</p>
               <Button asChild className="w-full" variant="outline">
-                <Link href={area.href}>
+                <Link prefetch={false} href={area.href}>
                   {t("open")}
                   <ArrowUpRightIcon />
                 </Link>
@@ -168,7 +179,7 @@ export default function DashboardPage() {
               <CardDescription>{t("overview.recentHelp")}</CardDescription>
             </div>
             <Button variant="ghost" size="sm" asChild>
-              <Link href="/defensive/">
+              <Link prefetch={false} href="/defensive/">
                 {t("all")}
                 <ArrowRightIcon />
               </Link>
@@ -181,28 +192,29 @@ export default function DashboardPage() {
               </Alert>
             ) : null}
             {!cases.length && !caseError ? (
-              <div className="rounded-lg border border-dashed p-6 text-center">
-                <FileSearchIcon className="mx-auto mb-3 size-6 text-muted-foreground" />
-                <p className="text-sm text-muted-foreground">{loading ? t("loading") : t("overview.emptyCases")}</p>
+              <div className="border-input bg-background rounded-[6px] border border-dashed p-6 text-center">
+                <FileSearchIcon className="text-muted-foreground mx-auto mb-3 size-6" />
+                <p className="text-muted-foreground text-sm">{loading ? t("loading") : t("overview.emptyCases")}</p>
                 <Button className="mt-4" size="sm" asChild>
-                  <Link href="/defensive/?new=1">{t("defensive.newCase")}</Link>
+                  <Link prefetch={false} href="/defensive/?new=1">{t("defensive.newCase")}</Link>
                 </Button>
               </div>
             ) : (
               cases.slice(0, 4).map((item) => (
                 <Link
                   key={item.id}
+                  prefetch={false}
                   href={`/defensive/?case=${encodeURIComponent(item.id)}`}
-                  className="block space-y-2 rounded-lg border p-4 transition-colors hover:bg-muted/50"
+                  className="border-border bg-background hover:border-input hover:bg-secondary block space-y-2 rounded-[6px] border p-4 transition-colors duration-[120ms]"
                 >
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-medium text-sm">{item.title}</span>
+                    <span className="text-sm font-medium">{item.title}</span>
                     <Badge variant="outline">{item.source_kind === "splunk" ? "Splunk" : t("defensive.file")}</Badge>
-                    <span className="ml-auto text-xs text-muted-foreground">
+                    <span className="text-muted-foreground ml-auto text-xs">
                       {new Date(item.created_at).toLocaleString()}
                     </span>
                   </div>
-                  <p className="line-clamp-2 text-sm text-muted-foreground">{item.summary}</p>
+                  <p className="text-muted-foreground line-clamp-2 text-sm">{item.summary}</p>
                 </Link>
               ))
             )}
@@ -217,13 +229,14 @@ export default function DashboardPage() {
             {DEFENSE_FIRST_FLOW.map((key) => ({ key, ...START_LINKS[key] })).map((item) => (
               <Link
                 key={item.key}
+                prefetch={false}
                 href={item.href}
-                className="flex items-center gap-3 rounded-lg border p-4 transition-colors hover:bg-muted/50"
+                className="border-border bg-background hover:border-input hover:bg-secondary flex items-center gap-3 rounded-[6px] border p-4 transition-colors duration-[120ms]"
               >
-                <item.icon className="size-5 shrink-0 text-muted-foreground" />
+                <item.icon className="text-muted-foreground size-5 shrink-0" />
                 <div>
-                  <p className="font-medium text-sm">{t(`overview.start.${item.key}`)}</p>
-                  <p className="mt-1 text-xs text-muted-foreground">{t(`overview.startHint.${item.key}`)}</p>
+                  <p className="text-sm font-medium">{t(`overview.start.${item.key}`)}</p>
+                  <p className="text-muted-foreground mt-1 text-xs">{t(`overview.startHint.${item.key}`)}</p>
                 </div>
                 <ArrowRightIcon className="ml-auto size-4 shrink-0" />
               </Link>
@@ -231,10 +244,14 @@ export default function DashboardPage() {
           </CardContent>
         </Card>
       </div>
-      <Card className="border-violet-500/20 bg-gradient-to-r from-violet-500/5 via-background to-sky-500/5">
+      <Card className="overflow-hidden pt-0">
+        <div className="lw-spec-bar">
+          <span className="text-foreground font-semibold">{"AEGISLOOP // DEFENSE-FIRST WORKFLOW"}</span>
+          <span>{OFFENSIVE ? "DEFENSE + FULL VERIFICATION" : "DEFENSE-ONLY · RFC 0003"}</span>
+        </div>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
-            <WorkflowIcon className="size-5 text-violet-500" />
+            <WorkflowIcon className="size-4 text-[var(--accent-brand)]" />
             {t("overview.flowTitle")}
           </CardTitle>
           <CardDescription>{t("overview.flowHelp")}</CardDescription>
@@ -245,19 +262,21 @@ export default function DashboardPage() {
           >
             {DEFENSE_FIRST_FLOW.map((step, i) => (
               <React.Fragment key={step}>
-                {i ? <ArrowRightIcon className="hidden size-4 text-muted-foreground md:block" /> : null}
-                <div className="rounded-lg border bg-background/80 p-4">
-                  <span className="text-xs font-medium text-muted-foreground">0{i + 1}</span>
-                  <p className="mt-1 font-medium text-sm">{t(`overview.flow.${step}`)}</p>
+                {i ? <ArrowRightIcon className="text-muted-foreground hidden size-4 md:block" /> : null}
+                <div className="border-border bg-background rounded-[6px] border p-4">
+                  <span className="font-mono text-[11px] font-semibold text-[var(--accent-brand)] tabular-nums">
+                    STEP 0{i + 1}
+                  </span>
+                  <p className="mt-1 text-sm font-medium">{t(`overview.flow.${step}`)}</p>
                 </div>
               </React.Fragment>
             ))}
           </div>
-          <p className="mt-4 text-xs leading-relaxed text-muted-foreground">{t("overview.metricsBoundary")}</p>
+          <p className="text-muted-foreground mt-4 text-xs leading-relaxed">{t("overview.metricsBoundary")}</p>
         </CardContent>
       </Card>
       {data ? (
-        <p className="text-right text-xs text-muted-foreground">
+        <p className="text-muted-foreground text-right text-xs">
           {t("overview.generated", { at: new Date(data.generated_at).toLocaleString() })}
         </p>
       ) : null}

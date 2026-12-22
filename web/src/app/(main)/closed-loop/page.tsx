@@ -16,7 +16,6 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
@@ -243,7 +242,7 @@ function OfflineClosedLoopPanel() {
                   benign: result[kind].benign,
                 })}
               </p>
-              <code className="block break-all text-xs">SHA-256: {result[kind].sha256}</code>
+              <code className="block text-xs break-all">SHA-256: {result[kind].sha256}</code>
             </div>
           ))}
         </div>
@@ -261,13 +260,13 @@ function OfflineClosedLoopPanel() {
             <p className="text-sm">{t("noPriorities")}</p>
           )}
         </div>
-        <div className="space-y-1 text-muted-foreground text-xs">
+        <div className="text-muted-foreground space-y-1 text-xs">
           {result.warnings.map((warning) => (
             <p key={warning}>{t(`warnings.${warning}`)}</p>
           ))}
         </div>
         <details className="rounded-md border p-3">
-          <summary className="cursor-pointer font-medium text-sm">{t("evidence")}</summary>
+          <summary className="cursor-pointer text-sm font-medium">{t("evidence")}</summary>
           <div className="mt-3 max-h-80 overflow-auto">
             <Table>
               <TableHeader>
@@ -294,7 +293,7 @@ function OfflineClosedLoopPanel() {
           </div>
         </details>
         <details className="rounded-md border p-3">
-          <summary className="cursor-pointer font-medium text-sm">{t("tuningResults")}</summary>
+          <summary className="cursor-pointer text-sm font-medium">{t("tuningResults")}</summary>
           <pre className="mt-3 overflow-auto text-xs">{json(result.tuning_comparison)}</pre>
         </details>
       </div>
@@ -303,22 +302,21 @@ function OfflineClosedLoopPanel() {
 
   return (
     <div className="flex flex-1 flex-col">
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3 lg:px-6">
-        <div className="flex items-center gap-3">
-          <SidebarTrigger className="-ml-1" />
-          <Repeat2Icon className="size-5 text-violet-500" />
-          <h1 className="font-semibold">{t("title")}</h1>
+      <div className="border-border bg-card flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3 lg:px-6">
+        <div className="flex items-center gap-2.5">
+          <Repeat2Icon className="size-4 text-[var(--accent-brand)]" />
+          <h1 className="text-base font-semibold">{t("title")}</h1>
           <Badge variant="outline">{t("offlineBadge")}</Badge>
         </div>
         <Button variant="outline" size="sm" disabled={busy} onClick={() => action(refresh)}>
           <RefreshCwIcon />
           {t("refresh")}
         </Button>
-      </header>
+      </div>
       <div className="flex flex-col gap-6 p-4 lg:p-6">
         <div>
-          <h2 className="font-semibold text-xl">{t("heading")}</h2>
-          <p className="mt-2 max-w-4xl text-muted-foreground text-sm leading-relaxed">{t("description")}</p>
+          <h2 className="text-xl font-semibold">{t("heading")}</h2>
+          <p className="text-muted-foreground mt-2 max-w-4xl text-sm leading-relaxed">{t("description")}</p>
         </div>
         {error ? (
           <Alert variant="destructive">
@@ -428,14 +426,14 @@ function OfflineClosedLoopPanel() {
               ))}
             </div>
             <details className="rounded-md border p-3">
-              <summary className="cursor-pointer font-medium text-sm">{t("format")}</summary>
-              <p className="mt-3 text-muted-foreground text-sm">{t("formatDescription")}</p>
+              <summary className="cursor-pointer text-sm font-medium">{t("format")}</summary>
+              <p className="text-muted-foreground mt-3 text-sm">{t("formatDescription")}</p>
               <pre className="mt-3 overflow-auto text-xs">
                 {
                   '{"event_id":"unique-id","label":"attack","fields":{"path":"/private/export.csv","auth_state":"anonymous"}}'
                 }
               </pre>
-              <p className="mt-3 text-muted-foreground text-sm">{t("timestampFormat")}</p>
+              <p className="text-muted-foreground mt-3 text-sm">{t("timestampFormat")}</p>
             </details>
           </CardContent>
         </Card>
@@ -552,7 +550,7 @@ function OfflineClosedLoopPanel() {
                 {t("save")}
               </Button>
             </div>
-            {preview && !currentPreview ? <p className="text-amber-600 text-sm">{t("previewStale")}</p> : null}
+            {preview && !currentPreview ? <p className="text-sm text-amber-600">{t("previewStale")}</p> : null}
           </CardContent>
         </Card>
         {currentPreview ? (
@@ -656,7 +654,7 @@ function OfflineClosedLoopPanel() {
                   </Button>
                 ) : null}
               </div>
-              {selected.input.notes ? <p className="whitespace-pre-wrap text-sm">{selected.input.notes}</p> : null}
+              {selected.input.notes ? <p className="text-sm whitespace-pre-wrap">{selected.input.notes}</p> : null}
               {comparison(selected.result)}
               <details className="rounded-md border p-3">
                 <summary className="cursor-pointer text-sm">{t("savedRules")}</summary>

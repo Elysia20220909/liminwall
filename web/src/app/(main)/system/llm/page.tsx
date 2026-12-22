@@ -178,12 +178,12 @@ function PoolSheet({
                       )}
                     >
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                        <span className="w-5 shrink-0 text-center font-mono text-muted-foreground text-xs">
+                        <span className="text-muted-foreground w-5 shrink-0 text-center font-mono text-xs">
                           {order ?? "—"}
                         </span>
                         <span className="font-medium">{m.name}</span>
                         {m.active && (
-                          <Badge variant="outline" className="border-amber-400/50 text-amber-500">
+                          <Badge variant="outline" className="border-[var(--tone-amber)]/50 text-[var(--tone-amber)]">
                             {t("pool.badge.active")}
                           </Badge>
                         )}
@@ -213,12 +213,12 @@ function PoolSheet({
                           )}
                         </div>
                       </div>
-                      <div className="flex flex-wrap items-center gap-x-3 pl-7 text-muted-foreground text-xs">
+                      <div className="text-muted-foreground flex flex-wrap items-center gap-x-3 pl-7 text-xs">
                         <code className="truncate font-mono">{m.model}</code>
                         {!m.active && <span>{t("pool.priority", { priority: m.priority })}</span>}
                       </div>
                       {m.last_error && (
-                        <p className="truncate pl-7 font-mono text-muted-foreground text-xs" title={m.last_error}>
+                        <p className="text-muted-foreground truncate pl-7 font-mono text-xs" title={m.last_error}>
                           {m.last_error}
                         </p>
                       )}
@@ -226,13 +226,13 @@ function PoolSheet({
                   );
                 })}
                 {chain.length === 0 && (
-                  <div className="rounded-lg border border-dashed p-4 text-center text-muted-foreground text-sm">
+                  <div className="text-muted-foreground rounded-lg border border-dashed p-4 text-center text-sm">
                     {t("pool.empty")}
                   </div>
                 )}
               </div>
 
-              <div className="rounded-lg border border-dashed p-3 text-muted-foreground text-xs leading-relaxed">
+              <div className="text-muted-foreground rounded-lg border border-dashed p-3 text-xs leading-relaxed">
                 {t("pool.note")}
               </div>
             </>
@@ -436,7 +436,7 @@ function ProfileSheet({
           <SheetTitle className="flex items-center gap-2">
             {isNew ? t("profile.titleNew") : t("profile.titleEdit", { name: profile?.name ?? "" })}
             {profile?.is_default && (
-              <Badge variant="outline" className="border-amber-400/50 text-amber-500">
+              <Badge variant="outline" className="border-[var(--tone-amber)]/50 text-[var(--tone-amber)]">
                 {t("profile.activeBadge")}
               </Badge>
             )}
@@ -503,7 +503,7 @@ function ProfileSheet({
                       <button
                         key={m}
                         type="button"
-                        className="w-full shrink-0 rounded-md px-2 py-1.5 text-left font-mono text-xs hover:bg-accent hover:text-accent-foreground"
+                        className="hover:bg-accent hover:text-accent-foreground w-full shrink-0 rounded-md px-2 py-1.5 text-left font-mono text-xs"
                         onClick={() => {
                           setModel(m);
                           setModelsOpen(false);
@@ -588,7 +588,7 @@ function ProfileSheet({
               />
             </div>
           </div>
-          <p className="-mt-2 text-muted-foreground text-xs">{t("profile.rateHint")}</p>
+          <p className="text-muted-foreground -mt-2 text-xs">{t("profile.rateHint")}</p>
 
           <div className="grid gap-3 rounded-lg border p-3">
             <div className="flex items-center justify-between gap-4">
@@ -776,11 +776,11 @@ export default function LLMPage() {
       if (m?.state === "degraded") {
         return {
           label: t("health.degraded", { fails: m.fails }),
-          cls: "border-amber-500/50 text-amber-600 dark:text-amber-400",
+          cls: "border-[var(--tone-amber)]/50 text-[var(--tone-amber)]",
           hint: m.last_error,
         };
       }
-      return { label: t("health.ok"), cls: "border-emerald-500/50 text-emerald-600 dark:text-emerald-400" };
+      return { label: t("health.ok"), cls: "border-[var(--tone-green)]/50 text-[var(--tone-green)]" };
     },
     [t],
   );
@@ -843,14 +843,14 @@ export default function LLMPage() {
     <div className="flex flex-1 flex-col gap-4 md:gap-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="font-semibold text-xl tracking-tight">LLM</h1>
+          <h1 className="text-xl font-semibold tracking-tight">LLM</h1>
           <p className="text-muted-foreground text-sm">{t("page.subtitle")}</p>
         </div>
         <div className="flex items-center gap-2">
           <Button size="sm" variant="outline" onClick={() => setPoolOpen(true)}>
             <ZapIcon /> {t("page.poolConfig")}
             {poolOn && (
-              <Badge variant="outline" className="ml-1 border-emerald-500/50 text-emerald-600 dark:text-emerald-400">
+              <Badge variant="outline" className="ml-1 border-[var(--tone-green)]/50 text-[var(--tone-green)]">
                 {t("page.enabled")}
               </Badge>
             )}
@@ -885,7 +885,7 @@ export default function LLMPage() {
                     }
                   }}
                   className={cn(
-                    "cursor-pointer gap-0 py-4 outline-none transition-colors hover:border-foreground/30",
+                    "hover:border-foreground/30 cursor-pointer gap-0 py-4 transition-colors outline-none",
                     p.is_default && "border-amber-400/50 bg-amber-400/5",
                   )}
                 >
@@ -899,7 +899,7 @@ export default function LLMPage() {
                       />
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="truncate font-medium text-sm">{p.name}</span>
+                          <span className="truncate text-sm font-medium">{p.name}</span>
                           <Badge variant="outline" className="uppercase">
                             {p.format}
                           </Badge>
@@ -907,11 +907,11 @@ export default function LLMPage() {
                             {h.label}
                           </Badge>
                         </div>
-                        <code className="mt-1 block truncate font-mono text-muted-foreground text-xs">{p.model}</code>
+                        <code className="text-muted-foreground mt-1 block truncate font-mono text-xs">{p.model}</code>
                       </div>
                     </div>
 
-                    <div className="flex flex-wrap gap-x-3 gap-y-0.5 pl-6 text-muted-foreground text-xs">
+                    <div className="text-muted-foreground flex flex-wrap gap-x-3 gap-y-0.5 pl-6 text-xs">
                       {p.api_key_hint && <span>{p.api_key_hint}</span>}
                       <span>
                         {p.rate_per_second}/s · {p.rate_per_minute}/min
@@ -964,7 +964,7 @@ export default function LLMPage() {
               );
             })}
             {profiles.length === 0 && (
-              <div className="col-span-full rounded-lg border border-dashed p-10 text-center text-muted-foreground text-sm">
+              <div className="text-muted-foreground col-span-full rounded-lg border border-dashed p-10 text-center text-sm">
                 {t("page.empty")}
               </div>
             )}

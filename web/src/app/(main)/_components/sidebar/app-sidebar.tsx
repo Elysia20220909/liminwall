@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useTranslations } from "next-intl";
 import { useShallow } from "zustand/react/shallow";
 
+import { LiminwallMark } from "@/components/liminwall-mark";
 import {
   Sidebar,
   SidebarContent,
@@ -14,7 +15,7 @@ import {
   SidebarMenuButton,
   SidebarMenuItem,
 } from "@/components/ui/sidebar";
-import { APP_CONFIG } from "@/config/app-config";
+import { APP_CONFIG, OFFENSIVE } from "@/config/app-config";
 import { useCurrentUser } from "@/hooks/use-current-user";
 import { sidebarItems } from "@/navigation/sidebar/sidebar-items";
 import { usePreferencesStore } from "@/stores/preferences/preferences-provider";
@@ -38,21 +39,41 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
 
   return (
     <Sidebar {...props} variant={variant} collapsible={collapsible}>
-      <SidebarHeader>
+      <SidebarHeader className="border-sidebar-border border-b pb-3">
         <SidebarMenu>
           <SidebarMenuItem>
-            <SidebarMenuButton asChild>
+            <SidebarMenuButton asChild size="lg" className="h-auto py-1.5">
               <Link prefetch={false} href="/dashboard">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src="/logo.png" alt="Liminwall" width={40} height={40} className="shrink-0" />
-                <span className="flex flex-col">
-                  <span className="font-semibold text-base">{APP_CONFIG.name}</span>
-                  <span className="text-[10px] text-muted-foreground">{t("attribution")}</span>
+                <span className="border-input bg-card text-foreground flex size-8 shrink-0 items-center justify-center rounded-[6px] border">
+                  <LiminwallMark size={18} />
+                </span>
+                <span className="flex min-w-0 flex-col">
+                  <span className="font-mono text-[13px] font-semibold tracking-[0.08em] uppercase">
+                    {APP_CONFIG.name}
+                  </span>
+                  <span className="text-muted-foreground truncate text-[10.5px]">{t("attribution")}</span>
                 </span>
               </Link>
             </SidebarMenuButton>
           </SidebarMenuItem>
         </SidebarMenu>
+        <div className="px-2 pt-1 group-data-[collapsible=icon]:hidden">
+          <div
+            data-testid="sidebar-build-boundary"
+            className="lw-instrument-badge w-full justify-between"
+            style={{
+              ["--badge-accent" as string]: OFFENSIVE ? "var(--ice-black)" : "var(--accent-brand)",
+            }}
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <span className="lw-pip" aria-hidden="true" />
+              <span>{OFFENSIVE ? "FULL BUILD" : "DEFENSE-ONLY"}</span>
+            </span>
+            <span className="text-muted-foreground text-[10px] font-normal">
+              {OFFENSIVE ? "RFC 0004" : "RFC 0003"}
+            </span>
+          </div>
+        </div>
       </SidebarHeader>
       <SidebarContent>
         <NavMain items={sidebarItems} />
