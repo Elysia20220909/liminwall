@@ -289,6 +289,7 @@ func parseHTMLAndReconStreamingGo(src []byte, withRecon bool) (mdOut, reconOut s
 		i = gt + 1
 
 		isScriptOrStyle := (tlen == 6 && string(tag) == "script") || (tlen == 5 && string(tag) == "style")
+		rawClosePat := rawTextClosePattern(tag)
 		if selfClose && (isClose || (!isVoidHTMLTag(tag) && inSVG == 0 && string(tag) != "svg")) {
 			return "", "", false
 		}
@@ -301,7 +302,7 @@ func parseHTMLAndReconStreamingGo(src []byte, withRecon bool) (mdOut, reconOut s
 
 		// Maintain strict tag-nesting discipline for non-void elements so single-pass
 		// DFS traversal is guaranteed identical to HTML5 DOM construction.
-		if !isScriptOrStyle {
+		if !isScriptOrStyle && rawClosePat == "" {
 			if isClose {
 				if isVoidHTMLTag(tag) || openLen == 0 || !openStack[openLen-1].equals(tag) {
 					return "", "", false
@@ -396,9 +397,49 @@ func parseHTMLAndReconStreamingGo(src []byte, withRecon bool) (mdOut, reconOut s
 			continue
 		}
 
+		// The other raw-text elements: <iframe>, <xmp>, <noembed>, <noframes>, <noscript>
+		// and <plaintext>. html.Parse (scripting on) reads their content as literal text up
+		// to the matching end tag, so nothing inside may become a link, form, meta, script
+		// or comment. The plain cases are handled here; the rest go to the DOM parser.
+		if rawClosePat != "" {
+			isNoscript := tlen == 8 && tag[2] == 's'
+			if isClose || selfClose || tlen == 9 || inPre || inAnchor || inSVG > 0 {
+				// tlen == 9 is <plaintext>, which has no end tag at all.
+				return "", "", false
+			}
+			for k := 0; k < openLen; k++ {
+				// MathML and <frameset> follow other tree-construction rules, and <xmp>
+				// closes an open <p> before it starts.
+				switch ot := openStack[k]; {
+				case ot.equals(tagMath), ot.equals(tagFrameset):
+					return "", "", false
+				case tlen == 3 && ot.isP():
+					return "", "", false
+				}
+			}
+			closePos := indexASCIICI(src, i, rawClosePat)
+			if closePos < 0 {
+				return "", "", false
+			}
+			after := closePos + len(rawClosePat)
+			if after >= n || (!isHTMLSpace(src[after]) && src[after] != '>' && src[after] != '/') {
+				return "", "", false
+			}
+			closeGt, okEnd := findTagEnd(src, after)
+			if !okEnd {
+				return "", "", false
+			}
+			// <noscript> carries no readable prose (skipMarkdown); the others render their text.
+			if !isNoscript && skipDepth == 0 && closePos > i {
+				mdRaw = appendRawText(mdRaw, src[i:closePos])
+			}
+			i = closeGt + 1
+			continue
+		}
+
 		// Elements whose Markdown subtree is skipped (RECON still walks elements inside them).
 		switch string(tag) {
-		case "noscript", "svg", "template":
+		case "svg", "template":
 			if inAnchor {
 				return "", "", false
 			}
@@ -827,6 +868,50 @@ func normalizeCRTemp(b []byte) []byte {
 		out = append(out, b[i])
 	}
 	return out
+}
+
+var (
+	tagMath     = []byte("math")
+	tagFrameset = []byte("frameset")
+)
+
+// rawTextClosePattern returns the lowercase end-tag prefix of a raw-text element
+// other than <script> and <style>, or "" when tag is not one. These are the tags
+// for which the x/net/html tokenizer switches to raw text (with scripting on).
+func rawTextClosePattern(tag []byte) string {
+	switch string(tag) {
+	case "iframe":
+		return "</iframe"
+	case "xmp":
+		return "</xmp"
+	case "noembed":
+		return "</noembed"
+	case "noframes":
+		return "</noframes"
+	case "noscript":
+		return "</noscript"
+	case "plaintext":
+		return "</plaintext"
+	}
+	return ""
+}
+
+// appendRawText appends the content of a raw-text element as html.Parse keeps it:
+// newlines are normalized and rendered as spaces like any other text, but character
+// references and tags stay exactly as written.
+func appendRawText(dst, src []byte) []byte {
+	if bytes.IndexByte(src, '\r') >= 0 {
+		src = normalizeCRTemp(src)
+	}
+	for {
+		rel := bytes.IndexByte(src, '\n')
+		if rel < 0 {
+			return append(dst, src...)
+		}
+		dst = append(dst, src[:rel]...)
+		dst = append(dst, ' ')
+		src = src[rel+1:]
+	}
 }
 
 func appendDecodedText(dst, src []byte, nlToSpace bool) ([]byte, bool) {

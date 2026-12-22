@@ -17,6 +17,8 @@ This document tracks changes in **Liminwall** (formerly Kurogaki), following [Ke
 
 ### Fixed
 
+- **Fixed web fetch reading text inside `iframe` and similar elements as links (review finding on PR #19):** The content of `iframe`, `xmp`, `noembed`, `noframes`, `noscript`, and `plaintext` is literal text in HTML, not markup. The fast parser added in PR #19 read it as markup, so for example the `/fake` in `<iframe><a href="/fake">…</a></iframe>` was listed under RECON LINKS although no such link exists (the same held for forms, META, scripts, and comments). Both the Go and the Rust parser now treat that content as text. Involved shapes, such as `plaintext`, a missing end tag, or one of these elements inside `pre`, a link, SVG, MathML, or `frameset`, go to the exact parser (`html.Parse`) as before. Ordinary pages with an empty `iframe` or a `noscript` block stay on the fast parser.
+
 - **Fixed `update.sh` missing a container that already uses the key volume (PR #21):** When the container's list of mount destinations was too long to fit in a pipe buffer (usually 64 KiB on Linux), the script decided that the container did not use the key volume even though `/app/keys` was in the list. The cause was `printf ... | grep -qx` under `set -o pipefail`; the list is now passed as a here-string. Nothing changes for ordinary setups with a handful of mounts.
 
 ### Security
