@@ -16,11 +16,9 @@ ROOT = Path(__file__).resolve().parents[2]
 MAX_NEW_FILE_LINES = 800
 SOURCE_EXTS = {".go", ".rs", ".ts", ".tsx", ".js", ".mjs", ".py"}
 
-# ベースライン実測（2026-12-24 時点・55 ファイル）。各 Wave の分割完了ごとに削減する。
+# ベースライン実測（2026-12-24 時点 55 件 → Wave 1 完了で 51 件）。各 Wave の分割完了ごとに削減する。
 LEGACY_LINE_BUDGETS: dict[str, int] = {
-    "web/src/lib/mock/data.ts": 4587,
     "internal/core/server/server.go": 4344,
-    "web/src/lib/mock/handler.ts": 3775,
     "web/src/app/(main)/function/tasks/page.tsx": 3476,
     "internal/core/server/server_mgmt.go": 2594,
     "internal/containment/traffic/traffic.go": 2360,
@@ -28,13 +26,11 @@ LEGACY_LINE_BUDGETS: dict[str, int] = {
     "web/src/app/(main)/function/tasks/detail/_tabs/sessions-tab.tsx": 2249,
     "internal/core/db/exploration.go": 2146,
     "internal/ai/agent/tools.go": 2066,
-    "web/src/lib/types.ts": 2013,
     "web/src/app/(main)/chat/page.tsx": 1623,
     "web/src/app/(main)/game/page.tsx": 1467,
     "internal/core/db/assets.go": 1460,
     "internal/defense/game/engine.go": 1433,
     "web/src/components/agent-editor.tsx": 1384,
-    "web/src/lib/api.ts": 1375,
     "web/src/app/(main)/system/skills/page.tsx": 1356,
     "web/src/app/(main)/function/tasks/detail/_tabs/overview-tab.tsx": 1310,
     "internal/core/server/engine.go": 1294,
