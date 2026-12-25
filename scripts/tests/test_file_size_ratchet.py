@@ -16,20 +16,17 @@ ROOT = Path(__file__).resolve().parents[2]
 MAX_NEW_FILE_LINES = 800
 SOURCE_EXTS = {".go", ".rs", ".ts", ".tsx", ".js", ".mjs", ".py"}
 
-# ベースライン実測（2026-12-24 時点 55 件 → Wave 1 で 51 件 → Wave 2 で 38 件 → Wave 3 で 33 件）。各 Wave の分割完了ごとに削減する。
+# ベースライン実測（2026-12-24 時点 55 件 → Wave 1 で 51 件 → Wave 2 で 38 件 → Wave 3 で 33 件 → Wave 5a で 30 件）。各 Wave の分割完了ごとに削減する。
 LEGACY_LINE_BUDGETS: dict[str, int] = {
     "web/src/app/(main)/function/tasks/detail/_tabs/sessions-tab.tsx": 2249,
     "web/src/app/(main)/game/page.tsx": 1467,
     "web/src/app/(main)/system/skills/page.tsx": 1356,
     "web/src/app/(main)/function/tasks/detail/_tabs/overview-tab.tsx": 1310,
-    "scripts/ci/gh_dev_fast.py": 1290,
     "web/src/app/(main)/function/findings/page.tsx": 1272,
     "web/src/app/(main)/offensive/page.tsx": 1252,
     "web/src/components/finding-investigation-panel.tsx": 1141,
-    "internal/core/server/ai_studio.go": 1091,
     "web/src/components/closed-loop-live-panel.tsx": 1074,
     "web/src/components/closed-loop-range-panel.tsx": 1074,
-    "internal/core/server/task_archive_package.go": 1071,
     "web/src/app/(main)/system/llm/page.tsx": 983,
     "web/src/app/(main)/system/tools/page.tsx": 962,
     "web/src/components/transcript.tsx": 962,
