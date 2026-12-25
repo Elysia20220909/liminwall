@@ -22,6 +22,7 @@ This document tracks changes in **Liminwall** (formerly Kurogaki), following [Ke
 ### Security
 
 - **Added a `production` GitHub environment approval gate and regression check for `release.yml`:** Release builds triggered by `v*` tags now wait for owner deployment approval on `production`, enforced by [`scripts/tests/test_release_environment.py`](../../scripts/tests/test_release_environment.py) across release publishing and attestation jobs as well as non-`production` tag-triggered jobs. Also added the `protect-release-tags-create` tag ruleset restricting `v*` tag creation to repository admins, and updated [`docs/guides/release.md`](../guides/release.md) and [`MAINTAINING.en.md`](MAINTAINING.en.md) §9.1 (including `.github/release-signers.asc`).
+- **Fixed the runner lock mirror not being written when the server starts with a broken revocation ledger:** If `ice-revoked.json` is corrupt or unreadable, the server fails closed and starts in LEVEL 5 ABSOLUTE ICE. The mirror that runners read (`LIMINWALL_ICE_LOCK_MIRROR`) was updated before the ledger was checked, so it was never written in that case. The shared runner still learned about the lockdown from the sync at startup and every 3 seconds, but the browser runner and per-task runners, which rely on the mirror alone, did not. The mirror is now updated after every check has run.
 
 ## [0.1.1] - 2026-12-12
 

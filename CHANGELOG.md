@@ -22,6 +22,7 @@
 ### セキュリティ
 
 - **`release.yml` に GitHub 環境 `production` の承認ゲートと保護検査を追加：** `v*` タグでのリリースビルド前に所有者承認を必須化し、[`scripts/tests/test_release_environment.py`](scripts/tests/test_release_environment.py) でリリース公開・来歴証明ジョブの `environment: production` 設定とタグトリガー時他ジョブの書き込み禁止を検証します。あわせて `v*` タグの作成を管理者のみに制限するタグ Ruleset `protect-release-tags-create` を追加し、[`docs/guides/release.md`](docs/guides/release.md) および [`docs/project/MAINTAINING.md`](docs/project/MAINTAINING.md) 9.1 節（`.github/release-signers.asc` 併記を含む）を更新しました。
+- **失効台帳が壊れた状態で起動したとき、ランナーへ渡す封鎖の印が書かれない不具合を直しました：** `ice-revoked.json` が壊れているか読めないと、サーバーは LEVEL 5 ABSOLUTE ICE で封鎖して起動します。ところが、ランナーが読む印（`LIMINWALL_ICE_LOCK_MIRROR`）は、台帳を調べる前に更新していたため、書かれないままでした。共有ランナーには起動直後と 3 秒ごとの同期で封鎖が伝わりますが、印だけで封鎖を知るブラウザー専用ランナーとタスク別ランナーには伝わりませんでした。いまは、すべての判定が終わってから印を更新します。
 
 ## [0.1.1] - 2026-12-12
 
