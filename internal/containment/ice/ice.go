@@ -263,11 +263,16 @@ func (e *Engine) loadPersistentState() {
 	} else if exists && info.Active {
 		e.lockdown = info
 	}
-	if e.lockdown.Active {
-		_ = writeLockMirrorFile(e.lockdown)
-	} else {
-		_ = removeLockMirrorFile()
-	}
+	// Sync the runner's read-only lock mirror only after every fail-close check
+	// below has run (including the early return on a corrupt revoked ledger), so a
+	// lockdown decided later in this function still reaches the runner.
+	defer func() {
+		if e.lockdown.Active {
+			_ = writeLockMirrorFile(e.lockdown)
+		} else {
+			_ = removeLockMirrorFile()
+		}
+	}()
 
 	// Load persistent RED ICE revoked session list (fail-closed into lockdown if corrupt).
 	revPath := filepath.Join(e.stateDir, revokedFilename)

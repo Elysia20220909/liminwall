@@ -2,6 +2,7 @@ package ice
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -175,5 +176,67 @@ func TestLockMirrorSync(t *testing.T) {
 	}
 	if _, err := os.Stat(mirrorPath); !os.IsNotExist(err) {
 		t.Fatalf("expected mirror removed on Recover, stat err=%v", err)
+	}
+}
+
+// TestLockMirrorWrittenWhenRevocationLedgerFailsClosed checks that a corrupt or
+// unreadable revoked-session ledger, which fail-closes into ABSOLUTE ICE at
+// startup, also writes the read-only runner's lock mirror. Otherwise the runner
+// stays unlocked across a restart, because it cannot create that file itself.
+func TestLockMirrorWrittenWhenRevocationLedgerFailsClosed(t *testing.T) {
+	cases := map[string]func(t *testing.T, stateDir string){
+		"corrupt": func(t *testing.T, stateDir string) {
+			if err := os.WriteFile(filepath.Join(stateDir, revokedFilename), []byte("{not json"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"unreadable": func(t *testing.T, stateDir string) {
+			// A directory in place of the ledger file makes ReadFile fail with an error other than ErrNotExist.
+			if err := os.Mkdir(filepath.Join(stateDir, revokedFilename), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		},
+	}
+	for name, breakLedger := range cases {
+		t.Run(name, func(t *testing.T) {
+			stateDir := t.TempDir()
+			mirrorPath := filepath.Join(t.TempDir(), "runner-ro", "ice-lockdown.json")
+			t.Setenv(LockMirrorFileVar, mirrorPath)
+			breakLedger(t, stateDir)
+
+			eng := New(stateDir, nil)
+			if !eng.IsLockedDown() || !eng.Snapshot().Lockdown.FailClose {
+				t.Fatal("broken revoked-session ledger did not fail closed into ABSOLUTE ICE")
+			}
+			raw, err := os.ReadFile(mirrorPath)
+			if err != nil {
+				t.Fatalf("expected lock mirror written after ledger fail-close at %s: %v", mirrorPath, err)
+			}
+			var info LockdownInfo
+			if err := json.Unmarshal(raw, &info); err != nil {
+				t.Fatalf("lock mirror is not valid JSON: %v", err)
+			}
+			if !info.Active || !info.FailClose {
+				t.Fatalf("lock mirror does not record an active fail-closed lockdown: %+v", info)
+			}
+		})
+	}
+}
+
+// TestStaleLockMirrorRemovedOnCleanStart checks the other direction: a mirror left
+// over from an earlier lockdown must not keep the runner locked once the server
+// starts from a healthy, unlocked state.
+func TestStaleLockMirrorRemovedOnCleanStart(t *testing.T) {
+	mirrorPath := filepath.Join(t.TempDir(), "ice-lockdown.json")
+	t.Setenv(LockMirrorFileVar, mirrorPath)
+	if err := os.WriteFile(mirrorPath, []byte(`{"active":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if eng := New(t.TempDir(), nil); eng.IsLockedDown() {
+		t.Fatal("healthy state started in ABSOLUTE ICE")
+	}
+	if _, err := os.Stat(mirrorPath); !os.IsNotExist(err) {
+		t.Fatalf("expected stale mirror removed on a clean start, stat err=%v", err)
 	}
 }
