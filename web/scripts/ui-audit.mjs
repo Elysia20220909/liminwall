@@ -11,6 +11,7 @@
  *                       (Light/Dark x 390/768/1440 [+2560] WCAG AA contrast, motion <= 0.18s, validation, terms scroll, submit & redirect)
  */
 
+import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import { createRequire } from "node:module";
@@ -647,6 +648,13 @@ async function runAuthAudit(browser, failures) {
     savedPassword: "",
   };
 
+  // Throwaway passwords for the in-process mock /api/auth/* harness below. They are generated per
+  // run so that no password-shaped literal lives in the repository (secret scanners flag those).
+  const newAuditPassword = () => `audit-${randomBytes(12).toString("hex")}`;
+  const validPassword = newAuditPassword();
+  const mismatchedPassword = newAuditPassword();
+  const wrongPassword = newAuditPassword();
+
   const apiHandler = async (req, res, urlObj) => {
     const p = urlObj.pathname;
     if (p === "/api/auth/status" && req.method === "GET") {
@@ -783,15 +791,15 @@ async function runAuthAudit(browser, failures) {
       failures.push("[auth-flow] /setup accepted a password shorter than 12 chars.");
     }
 
-    await flowPage.fill("#password", "LiminwallStrongPass!2026");
-    await flowPage.fill("#confirm", "MismatchPass!2026");
+    await flowPage.fill("#password", validPassword);
+    await flowPage.fill("#confirm", mismatchedPassword);
     await flowPage.locator("button[type='submit']").click();
     await flowPage.waitForTimeout(150);
     if (!flowPage.url().includes("/setup")) {
       failures.push("[auth-flow] /setup accepted mismatched confirmation password.");
     }
 
-    await flowPage.fill("#confirm", "LiminwallStrongPass!2026");
+    await flowPage.fill("#confirm", validPassword);
     await flowPage.locator("button[type='submit']").click();
     await flowPage.waitForURL((u) => u.pathname.startsWith("/dashboard"), { timeout: 5000 });
     await flowCtx.close();
@@ -825,7 +833,7 @@ async function runAuthAudit(browser, failures) {
     }
 
     // Wrong password should show error & stay on /login
-    await loginPage.fill("#password", "WrongPassword12345!");
+    await loginPage.fill("#password", wrongPassword);
     await loginPage.locator("button[type='submit']").click();
     await loginPage.waitForTimeout(250);
     if (!loginPage.url().includes("/login")) {
@@ -833,7 +841,7 @@ async function runAuthAudit(browser, failures) {
     }
 
     // Correct password should authenticate and redirect to /dashboard
-    await loginPage.fill("#password", "LiminwallStrongPass!2026");
+    await loginPage.fill("#password", validPassword);
     await loginPage.locator("button[type='submit']").click();
     await loginPage.waitForURL((u) => u.pathname.startsWith("/dashboard"), { timeout: 5000 });
 
