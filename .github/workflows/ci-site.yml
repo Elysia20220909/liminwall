@@ -1,0 +1,126 @@
+# site（日英公式サイト）の単体テスト・型検査・lint・静的ビルド・Playwright 実ブラウザ監査。
+# PR では site/ かこのワークフローを変えたときだけ動く。main への push では毎回実行し、
+# 依存や周辺変更による日英回帰も拾う。
+name: ci-site
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-site-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.filter.outputs.run }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check watched paths
+        id: filter
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            python3 scripts/ci/check-paths-changed.py --always
+          else
+            python3 scripts/ci/check-paths-changed.py --base-ref "${{ github.base_ref }}" --pattern "site/**" --pattern ".github/workflows/ci-site.yml" --pattern "scripts/ci/check-paths-changed.py"
+          fi
+
+  site:
+    needs: changes
+    if: ${{ needs.changes.outputs.run == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      BUN_VERSION: "1.4.4"
+      PLAYWRIGHT_VERSION: "1.66.1"
+      PLAYWRIGHT_BROWSERS_PATH: /home/runner/.cache/ms-playwright
+      NEXT_TELEMETRY_DISABLED: "1"
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      # 新規サードパーティ GitHub Action や site/package.json への依存追加を避け、
+      # 一時ディレクトリへバージョン固定の Bun と Playwright を展開する。
+      - name: Install pinned Bun and Playwright CLI tools
+        working-directory: .
+        run: |
+          mkdir -p /tmp/site-tools
+          npm install --prefix /tmp/site-tools --no-audit --no-fund "bun@${BUN_VERSION}" "playwright@${PLAYWRIGHT_VERSION}"
+          echo "/tmp/site-tools/node_modules/.bin" >> "$GITHUB_PATH"
+
+      - name: Restore Playwright Chromium browser cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /home/runner/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ env.PLAYWRIGHT_VERSION }}
+
+      - name: Ensure Playwright Chromium is installed
+        working-directory: .
+        run: /tmp/site-tools/node_modules/.bin/playwright install chromium --with-deps
+
+      - name: Install site dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+
+      - name: Unit tests, Typecheck, and Biome check
+        run: |
+          set -e
+          bun test
+          bun run typecheck
+          bun run check
+
+      - name: Restore Next.js site build cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: site/.next/cache
+          key: next-site-build-${{ runner.os }}-${{ hashFiles('site/bun.lock') }}-${{ hashFiles('site/src/**', 'site/public/**', 'site/*.ts', 'site/*.json', 'site/*.mjs') }}
+          restore-keys: |
+            next-site-build-${{ runner.os }}-${{ hashFiles('site/bun.lock') }}-
+
+      - name: Build static export
+        run: bun run build
+
+      - name: Playwright bilingual UI audit (all routes x themes x viewports)
+        env:
+          PLAYWRIGHT_PATH: /tmp/site-tools/node_modules/playwright
+        run: node scripts/ui-audit.mjs --wide
+
+  site-gate:
+    needs: [changes, site]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Enforce site merge gate
+        run: |
+          if [ "${{ needs.changes.result }}" != "success" ]; then
+            echo "changes job failed (${{ needs.changes.result }})" >&2
+            exit 1
+          fi
+          if [ "${{ needs.site.result }}" != "success" ] && [ "${{ needs.site.result }}" != "skipped" ]; then
+            echo "site job did not succeed (${{ needs.site.result }})" >&2
+            exit 1
+          fi
+          echo "site-gate passed (site=${{ needs.site.result }})"

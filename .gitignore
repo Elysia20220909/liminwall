@@ -33,3 +33,11 @@ __pycache__/
 # OS が作るメタデータ
 .DS_Store
 Thumbs.db
+
+# Official website static build & dependencies (site/)
+/site/node_modules/
+/site/.next/
+/site/out/
+/site/.ui-audit/
+/site/tsconfig.tsbuildinfo
+/site/next-env.d.ts
