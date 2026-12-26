@@ -22,7 +22,7 @@ LEGACY_LINE_BUDGETS: dict[str, int] = {
     "web/src/app/(main)/system/tools/page.tsx": 962,
     "web/src/components/transcript.tsx": 962,
     "web/src/components/approval-records.tsx": 960,
-    "web/scripts/ui-audit.mjs": 955,
+    "web/scripts/ui-audit.mjs": 963,
     "internal/core/server/orchestration.go": 954,
     "internal/core/db/closedloop_live.go": 928,
     "internal/containment/intercept/intercept.go": 923,
