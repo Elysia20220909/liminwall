@@ -99,7 +99,7 @@ export function SearchDialog() {
 
   React.useEffect(() => {
     const down = (e: KeyboardEvent) => {
-      if (e.key === "j" && (e.metaKey || e.ctrlKey)) {
+      if ((e.key.toLowerCase() === "j" || e.key.toLowerCase() === "k") && (e.metaKey || e.ctrlKey)) {
         e.preventDefault();
         setOpen((prev) => !prev);
       }
@@ -155,14 +155,16 @@ export function SearchDialog() {
   return (
     <>
       <Button
+        data-testid="console-search-trigger"
         onClick={() => handleOpenChange(true)}
-        variant="link"
-        className="px-0! font-normal text-muted-foreground hover:no-underline"
+        variant="outline"
+        size="sm"
+        className="text-muted-foreground hover:text-foreground h-8 gap-2 px-2.5 font-normal"
       >
-        <Search data-icon="inline-start" />
-        {t("button")}
-        <kbd className="inline-flex h-5 select-none items-center gap-1 rounded border bg-muted px-1.5 font-medium text-[10px]">
-          <span className="text-xs">⌘</span>J
+        <Search data-icon="inline-start" className="size-3.5" />
+        <span className="text-xs">{t("button")}</span>
+        <kbd className="border-input bg-secondary text-muted-foreground hidden h-5 items-center gap-0.5 rounded-[4px] border px-1.5 font-mono text-[10px] font-medium tabular-nums select-none sm:inline-flex">
+          <span>⌘</span>J
         </kbd>
       </Button>
       <CommandDialog open={open} onOpenChange={handleOpenChange}>

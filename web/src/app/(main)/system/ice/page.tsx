@@ -46,17 +46,17 @@ function fmtBytes(n: number): string {
 function postureBadgeClass(levelTag: string): string {
   switch (levelTag) {
     case "ABSOLUTE_ICE":
-      return "bg-red-700 text-white hover:bg-red-700";
+      return "border-input border-l-2 border-l-[var(--ice-absolute)] bg-card text-[var(--ice-absolute)]";
     case "BLACK_ICE":
-      return "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900";
+      return "border-input border-l-2 border-l-[var(--ice-black)] bg-card text-[var(--ice-black)]";
     case "RED_ICE":
-      return "bg-red-600 text-white hover:bg-red-600";
+      return "border-input border-l-2 border-l-[var(--ice-red)] bg-card text-[var(--ice-red)]";
     case "BLUE_ICE":
-      return "bg-blue-600 text-white hover:bg-blue-600";
+      return "border-input border-l-2 border-l-[var(--ice-blue)] bg-card text-[var(--ice-blue)]";
     case "WHITE_ICE":
-      return "bg-amber-500 text-zinc-950 hover:bg-amber-500";
+      return "border-input border-l-2 border-l-[var(--ice-white)] bg-card text-[var(--ice-white)]";
     default:
-      return "bg-emerald-600 text-white hover:bg-emerald-600";
+      return "border-input border-l-2 border-l-[var(--tone-green)] bg-card text-[var(--tone-green)]";
   }
 }
 
@@ -171,7 +171,7 @@ export default function ICEConsolePage() {
               <Badge variant={status.chain_valid ? "outline" : "destructive"}>
                 {status.chain_valid ? (
                   <>
-                    <ShieldCheck className="mr-1 size-3.5 text-emerald-600" />
+                    <ShieldCheck className="mr-1 size-3.5 text-[var(--tone-green)]" />
                     {t("chainValid")}
                   </>
                 ) : (
@@ -182,6 +182,9 @@ export default function ICEConsolePage() {
                 )}
               </Badge>
             )}
+            <Badge variant="outline" className="border-input bg-secondary text-foreground font-mono text-[10.5px]">
+              AI_OVERRIDE: DENIED
+            </Badge>
           </div>
           <p className="text-muted-foreground text-sm">{t("description")}</p>
         </div>
@@ -236,7 +239,7 @@ export default function ICEConsolePage() {
       )}
       {status && !status.trusted_proxies_configured && status.untrusted_proxy_headers_seen === 0 && (
         <Alert>
-          <AlertTriangle className="size-4 text-amber-600 dark:text-amber-400" />
+          <AlertTriangle className="size-4 text-[var(--tone-amber)]" />
           <AlertTitle>{t("proxyWarnTitle")}</AlertTitle>
           <AlertDescription className="text-xs leading-relaxed">{t("proxyWarnBody")}</AlertDescription>
         </Alert>
@@ -289,7 +292,12 @@ export default function ICEConsolePage() {
             </CardDescription>
             <CardTitle className="text-lg">
               {status?.runner_configured ? (
-                <Badge className="bg-emerald-600 text-white">{t("configured")}</Badge>
+                <Badge
+                  variant="outline"
+                  className="border-input bg-card border-l-2 border-l-[var(--tone-green)] font-mono text-[var(--tone-green)]"
+                >
+                  {t("configured")}
+                </Badge>
               ) : (
                 <Badge variant="secondary">{t("notConfigured")}</Badge>
               )}
@@ -308,7 +316,12 @@ export default function ICEConsolePage() {
             </CardDescription>
             <CardTitle className="flex flex-wrap items-center gap-1.5 text-lg">
               {status?.pq_evidence_configured ? (
-                <Badge className="bg-emerald-600 text-white">{status.pq_evidence_suite || t("configured")}</Badge>
+                <Badge
+                  variant="outline"
+                  className="border-input bg-card border-l-2 border-l-[var(--tone-green)] font-mono text-[var(--tone-green)]"
+                >
+                  {status.pq_evidence_suite || t("configured")}
+                </Badge>
               ) : (
                 <Badge variant="outline">{t("notConfigured")}</Badge>
               )}
@@ -632,7 +645,10 @@ export default function ICEConsolePage() {
                           </TableCell>
                           <TableCell className="text-xs">
                             {rec.encrypted ? (
-                              <Badge className="bg-emerald-600 text-white">
+                              <Badge
+                                variant="outline"
+                                className="border-input bg-card border-l-2 border-l-[var(--tone-green)] font-mono text-[var(--tone-green)]"
+                              >
                                 {rec.pq_suite || t("pqBadgeEncrypted")}
                               </Badge>
                             ) : (

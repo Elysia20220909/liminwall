@@ -93,7 +93,7 @@ const allItems: NavGroup[] = [
           { id: "purple", title: "Attack-defense verification", url: "/function/purple", icon: ShieldCheck },
         ],
       },
-      { id: "game", title: "Containment Ops", url: "/game", icon: Crosshair, badge: "new" },
+      { id: "game", title: "Containment Ops", url: "/game", icon: Crosshair },
       {
         id: "offensive",
         title: "Attack simulation",

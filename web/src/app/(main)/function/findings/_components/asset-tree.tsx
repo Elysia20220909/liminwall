@@ -267,7 +267,7 @@ export function AssetTree({
           <Button
             size="icon"
             variant="ghost"
-            className="size-8 shrink-0 text-muted-foreground"
+            className="text-muted-foreground size-8 shrink-0"
             onClick={onRefresh}
             disabled={loading}
             aria-label={t("assetTree.refresh")}
@@ -287,18 +287,18 @@ export function AssetTree({
         )}
       >
         <span>{t("asset.all")}</span>
-        <span className="text-xs tabular-nums text-muted-foreground">{findingTotal}</span>
+        <span className="text-muted-foreground text-xs tabular-nums">{findingTotal}</span>
       </button>
 
       <div className="max-h-[24rem] min-h-0 flex-1 overflow-y-auto pr-2 lg:max-h-[calc(100vh-16rem)]">
         <div className="flex flex-col">
           {rows}
-          {rows.length === 0 && <p className="px-2 py-8 text-center text-xs text-muted-foreground">{emptyHint}</p>}
+          {rows.length === 0 && <p className="text-muted-foreground px-2 py-8 text-center text-xs">{emptyHint}</p>}
         </div>
       </div>
 
       {truncated && (
-        <p className="px-1 text-xs text-muted-foreground">
+        <p className="text-muted-foreground px-1 text-xs">
           {t("assetTree.truncated", {
             kinds: (droppedKinds ?? []).map((k) => kindLabel(k)).join(" / "),
           })}
@@ -337,7 +337,7 @@ function AssetTreeRow({
         <button
           type="button"
           onClick={onToggle}
-          className="flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground"
+          className="text-muted-foreground hover:text-foreground flex size-5 shrink-0 items-center justify-center rounded"
           aria-label={open ? t("assetTree.collapse") : t("assetTree.expand")}
           aria-expanded={open}
         >
@@ -352,17 +352,17 @@ function AssetTreeRow({
         className="flex min-w-0 flex-1 items-center gap-1.5 py-1 text-left"
         title={`${kindLabel} · ${node.label}`}
       >
-        <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+        <Icon className="text-muted-foreground size-3.5 shrink-0" aria-hidden="true" />
         <span className={cn("min-w-0 truncate", selected && "font-medium")}>{node.display}</span>
       </button>
       <span className="flex shrink-0 items-center gap-1 text-xs tabular-nums">
         {node.critical > 0 && (
-          <span className="text-rose-600" title={t("assetTree.criticalCount", { count: node.critical })}>
+          <span className="font-semibold text-[var(--tone-red)]" title={t("assetTree.criticalCount", { count: node.critical })}>
             {node.critical}
           </span>
         )}
         {node.high > 0 && (
-          <span className="text-red-500" title={t("assetTree.highCount", { count: node.high })}>
+          <span className="font-medium text-[var(--tone-red)]" title={t("assetTree.highCount", { count: node.high })}>
             {node.high}
           </span>
         )}

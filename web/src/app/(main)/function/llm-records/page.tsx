@@ -290,7 +290,7 @@ export default function LLMRecordsPage() {
       {/* Header */}
       <div className="flex items-center justify-between gap-4">
         <div className="flex items-center gap-2">
-          <RadioIcon className="h-5 w-5 text-muted-foreground" />
+          <RadioIcon className="text-muted-foreground h-5 w-5" />
           <h1 className="text-xl font-semibold tracking-tight">{t("title")}</h1>
           <Badge variant="secondary">{total}</Badge>
         </div>
@@ -299,7 +299,7 @@ export default function LLMRecordsPage() {
       {/* Toolbar */}
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative max-w-sm flex-1">
-          <SearchIcon className="absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+          <SearchIcon className="text-muted-foreground absolute top-1/2 left-2.5 size-4 -translate-y-1/2" />
           <Input
             placeholder={t("searchPlaceholder")}
             value={session}
@@ -321,7 +321,7 @@ export default function LLMRecordsPage() {
               tasks.map((task) => (
                 <SelectItem key={task.task_id} value={task.task_id}>
                   <span className="font-mono">#{task.task_id}</span>
-                  <span className="ml-2 text-muted-foreground">({task.count})</span>
+                  <span className="text-muted-foreground ml-2">({task.count})</span>
                 </SelectItem>
               ))
             )}
@@ -372,7 +372,7 @@ export default function LLMRecordsPage() {
           </label>
         </div>
 
-        <div className="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
+        <div className="text-muted-foreground ml-auto flex items-center gap-2 text-xs">
           <span className="tabular-nums">
             {rangeStart}–{rangeEnd} / {total}
           </span>
@@ -405,7 +405,7 @@ export default function LLMRecordsPage() {
         <Card className="flex min-h-0 flex-1 flex-col overflow-hidden py-0">
           <div className="min-h-0 flex-1 overflow-auto">
             <Table>
-              <TableHeader className="sticky top-0 z-10 bg-card">
+              <TableHeader className="bg-card sticky top-0 z-10">
                 <TableRow>
                   <TableHead className="w-[130px]">{t("colTime")}</TableHead>
                   <TableHead className="w-[60px]">{t("colTask")}</TableHead>
@@ -421,12 +421,12 @@ export default function LLMRecordsPage() {
                 {loading && records.length === 0 ? (
                   <TableRow>
                     <TableCell colSpan={8} className="py-12 text-center">
-                      <Loader2Icon className="mx-auto h-5 w-5 animate-spin text-muted-foreground" />
+                      <Loader2Icon className="text-muted-foreground mx-auto h-5 w-5 animate-spin" />
                     </TableCell>
                   </TableRow>
                 ) : records.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={8} className="py-12 text-center text-sm text-muted-foreground">
+                    <TableCell colSpan={8} className="text-muted-foreground py-12 text-center text-sm">
                       {t("empty")}
                     </TableCell>
                   </TableRow>
@@ -437,12 +437,12 @@ export default function LLMRecordsPage() {
                       className={cn("cursor-pointer", selected?.id === rec.id && "bg-accent hover:bg-accent")}
                       onClick={() => setSelected(rec)}
                     >
-                      <TableCell className="text-xs text-muted-foreground tabular-nums">{fmtTime(rec.ts)}</TableCell>
-                      <TableCell className="text-xs font-mono text-muted-foreground">
+                      <TableCell className="text-muted-foreground text-xs tabular-nums">{fmtTime(rec.ts)}</TableCell>
+                      <TableCell className="text-muted-foreground font-mono text-xs">
                         {rec.task_id ? `#${rec.task_id}` : "-"}
                       </TableCell>
                       <TableCell>
-                        <Badge variant="outline" className="text-xs font-mono">
+                        <Badge variant="outline" className="font-mono text-xs">
                           {rec.worker || "-"}
                         </Badge>
                       </TableCell>
@@ -450,10 +450,10 @@ export default function LLMRecordsPage() {
                         <span className="text-xs">{rec.profile_name || "-"}</span>
                       </TableCell>
                       <TableCell>
-                        <span className="text-xs font-mono">{rec.model || "-"}</span>
+                        <span className="font-mono text-xs">{rec.model || "-"}</span>
                       </TableCell>
                       <TableCell>
-                        <span className={cn("text-xs", rec.latency_ms > 30000 && "text-amber-500")}>
+                        <span className={cn("text-xs", rec.latency_ms > 30000 && "text-[var(--tone-amber)]")}>
                           {fmtLatency(rec.latency_ms)}
                         </span>
                       </TableCell>
@@ -464,7 +464,7 @@ export default function LLMRecordsPage() {
                       </TableCell>
                       <TableCell>
                         {rec.status === "ok" ? (
-                          <Badge variant="secondary" className="text-xs text-emerald-600">
+                          <Badge variant="secondary" className="text-xs text-[var(--tone-green)]">
                             OK
                           </Badge>
                         ) : (
@@ -486,26 +486,26 @@ export default function LLMRecordsPage() {
           <Card className="flex h-[42%] min-h-0 flex-col overflow-hidden py-0">
             {/* Detail header */}
             <div className="flex items-center gap-2 border-b px-3 py-2">
-              <Badge variant="outline" className="text-xs font-mono">
+              <Badge variant="outline" className="font-mono text-xs">
                 #{selected.id}
               </Badge>
-              <Badge variant="outline" className="text-xs font-mono">
+              <Badge variant="outline" className="font-mono text-xs">
                 {selected.profile_name || "-"}
               </Badge>
-              <Badge variant="outline" className="text-xs font-mono">
+              <Badge variant="outline" className="font-mono text-xs">
                 {selected.model || "-"}
               </Badge>
               {selected.task_id && (
-                <Badge variant="outline" className="text-xs font-mono">
+                <Badge variant="outline" className="font-mono text-xs">
                   {t("taskBadge", { id: selected.task_id })}
                 </Badge>
               )}
-              <span className="text-xs text-muted-foreground">{fmtTime(selected.ts)}</span>
-              <span className={cn("text-xs", selected.latency_ms > 30000 && "text-amber-500")}>
+              <span className="text-muted-foreground text-xs">{fmtTime(selected.ts)}</span>
+              <span className={cn("text-xs", selected.latency_ms > 30000 && "text-[var(--tone-amber)]")}>
                 {fmtLatency(selected.latency_ms)}
               </span>
               {selected.status === "ok" ? (
-                <Badge variant="secondary" className="text-xs text-emerald-600">
+                <Badge variant="secondary" className="text-xs text-[var(--tone-green)]">
                   OK
                 </Badge>
               ) : (
@@ -532,13 +532,13 @@ export default function LLMRecordsPage() {
             {/* Request / Response split */}
             <div className="grid min-h-0 flex-1 grid-cols-2 divide-x">
               <div className="flex min-h-0 min-w-0 flex-col">
-                <div className="flex items-center gap-2 border-b py-0.5 pr-1.5 pl-3 text-[11px] font-medium text-muted-foreground">
+                <div className="text-muted-foreground flex items-center gap-2 border-b py-0.5 pr-1.5 pl-3 text-[11px] font-medium">
                   <span>Request{showRaw && ` · ${t("raw")}`}</span>
                   <CopyButton text={reqText ?? ""} />
                 </div>
                 <div className="min-h-0 flex-1 overflow-auto">
                   {detailLoading ? (
-                    <div className="flex items-center gap-2 p-3 text-xs text-muted-foreground">
+                    <div className="text-muted-foreground flex items-center gap-2 p-3 text-xs">
                       <Loader2Icon className="size-3.5 animate-spin" />
                       {t("loading")}
                     </div>
@@ -550,13 +550,13 @@ export default function LLMRecordsPage() {
                 </div>
               </div>
               <div className="flex min-h-0 min-w-0 flex-col">
-                <div className="flex items-center gap-2 border-b py-0.5 pr-1.5 pl-3 text-[11px] font-medium text-muted-foreground">
+                <div className="text-muted-foreground flex items-center gap-2 border-b py-0.5 pr-1.5 pl-3 text-[11px] font-medium">
                   <span>Response{showRaw && ` · ${t("raw")}(SSE)`}</span>
                   <CopyButton text={respText ?? ""} />
                 </div>
                 <div className="min-h-0 flex-1 overflow-auto">
                   {detailLoading ? (
-                    <div className="flex items-center gap-2 p-3 text-xs text-muted-foreground">
+                    <div className="text-muted-foreground flex items-center gap-2 p-3 text-xs">
                       <Loader2Icon className="size-3.5 animate-spin" />
                       {t("loading")}
                     </div>
@@ -564,7 +564,7 @@ export default function LLMRecordsPage() {
                     <pre
                       className={cn(
                         "p-3 font-mono text-xs break-all whitespace-pre-wrap",
-                        selected.status !== "ok" && "text-red-600 dark:text-red-400",
+                        selected.status !== "ok" && "text-[var(--tone-red)]",
                       )}
                     >
                       {(respText ?? "") || t("emptyContent")}
