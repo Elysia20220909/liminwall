@@ -376,7 +376,8 @@ pub fn try_parse_html_streaming<'a>(src: &'a [u8], extract_recon: bool) -> Optio
         if self_close && (is_close || (!is_void && in_svg == 0 && tag != b"svg")) {
             return None;
         }
-        if tag != b"script" && tag != b"style" {
+        let raw_close_pat = raw_text_close_pattern(tag);
+        if tag != b"script" && tag != b"style" && raw_close_pat.is_none() {
             if is_close {
                 if is_void {
                     return None;
@@ -453,7 +454,40 @@ pub fn try_parse_html_streaming<'a>(src: &'a [u8], extract_recon: bool) -> Optio
             continue;
         }
 
-        if matches!(tag, b"noscript" | b"svg" | b"template") {
+        // The other raw-text elements: <iframe>, <xmp>, <noembed>, <noframes>, <noscript>
+        // and <plaintext>. Go's html.Parse (scripting on) reads their content as literal
+        // text up to the matching end tag, so nothing inside may become a link, form, meta,
+        // script or comment. The plain cases are handled here; the rest return None so the
+        // caller falls back. Keep in step with parseHTMLAndReconStreamingGo.
+        if let Some(close_pat) = raw_close_pat {
+            // <plaintext> has no end tag at all.
+            if is_close || self_close || tag == b"plaintext" || in_pre || in_anchor || in_svg > 0 {
+                return None;
+            }
+            for (buf, len) in &open_stack {
+                // MathML and <frameset> follow other tree-construction rules, and <xmp>
+                // closes an open <p> before it starts.
+                let open_tag = &buf[..*len as usize];
+                if open_tag == b"math" || open_tag == b"frameset" || (tag == b"xmp" && open_tag == b"p") {
+                    return None;
+                }
+            }
+            let body_start = i;
+            let close_pos = find_ascii_ci(src, body_start, close_pat)?;
+            let after = close_pos + close_pat.len();
+            if after >= n || (!src[after].is_ascii_whitespace() && src[after] != b'>' && src[after] != b'/') {
+                return None;
+            }
+            let close_gt = find_tag_end(src, after)?;
+            // <noscript> carries no readable prose; the others render their text.
+            if tag != b"noscript" && skip_depth == 0 && close_pos > body_start {
+                append_raw_text(&mut md_raw, &src[body_start..close_pos]);
+            }
+            i = close_gt + 1;
+            continue;
+        }
+
+        if matches!(tag, b"svg" | b"template") {
             if in_anchor {
                 return None;
             }
@@ -745,6 +779,39 @@ pub fn try_parse_html_streaming<'a>(src: &'a [u8], extract_recon: bool) -> Optio
         Vec::new()
     };
     Some((md, recon))
+}
+
+/// End-tag prefix of a raw-text element other than `<script>` and `<style>`, or `None`
+/// when `tag` is not one. These are the tags for which Go's x/net/html tokenizer
+/// switches to raw text (with scripting on).
+#[inline]
+fn raw_text_close_pattern(tag: &[u8]) -> Option<&'static [u8]> {
+    match tag {
+        b"iframe" => Some(b"</iframe"),
+        b"xmp" => Some(b"</xmp"),
+        b"noembed" => Some(b"</noembed"),
+        b"noframes" => Some(b"</noframes"),
+        b"noscript" => Some(b"</noscript"),
+        b"plaintext" => Some(b"</plaintext"),
+        _ => None,
+    }
+}
+
+/// Appends the content of a raw-text element as html.Parse keeps it: newlines render
+/// as spaces like any other text, but character references and tags stay as written.
+/// (Input with `\r` never reaches here; `try_parse_html_streaming` rejects it up front.)
+fn append_raw_text(out: &mut Vec<u8>, src: &[u8]) {
+    let mut i = 0;
+    while i < src.len() {
+        let nl = find_byte_fast(src, i, b'\n');
+        out.extend_from_slice(&src[i..nl]);
+        if nl < src.len() {
+            out.push(b' ');
+            i = nl + 1;
+        } else {
+            break;
+        }
+    }
 }
 
 #[inline]
@@ -1247,5 +1314,43 @@ mod tests {
         assert!(recon_s.contains("## FORMS\n- POST /login → u(input) csrf(hidden=abc)\n"));
         assert!(recon_s.contains("## META\n- generator=Acme 1.2\n"));
         assert!(recon_s.contains("## LINKS\n- /docs/1\n"));
+    }
+
+    // The content of a raw-text element is literal text: a link written inside one must
+    // not become a Markdown link or reach RECON. Fails when the raw-text branch of
+    // try_parse_html_streaming is removed.
+    #[test]
+    fn raw_text_element_content_is_not_markup() {
+        for tag in ["iframe", "xmp", "noembed", "noframes"] {
+            let html = format!(
+                "<p>a</p><{tag}><a href=\"/fake\">not a link</a><!-- no comment --> &amp;\nx</{tag}><p><a href=\"/real\">r</a></p>"
+            );
+            let (md, recon) = try_parse_html_streaming(html.as_bytes(), true).expect("streaming path");
+            let md_s = String::from_utf8(md).unwrap();
+            let recon_s = String::from_utf8(recon).unwrap();
+            assert_eq!(md_s, "a\n<a href=\"/fake\">not a link</a><!-- no comment --> &amp; x\n[r](/real)", "{tag}");
+            assert_eq!(recon_s, "=== RECON ===\n\n## LINKS\n- /real\n", "{tag}");
+        }
+
+        let html = br#"<p>a</p><noscript><a href="/fake">not a link</a><!-- no comment --></noscript><p>b</p>"#;
+        let (md, recon) = try_parse_html_streaming(html, true).expect("streaming path");
+        assert_eq!(String::from_utf8(md).unwrap(), "a\nb");
+        assert!(recon.is_empty(), "{}", String::from_utf8_lossy(&recon));
+
+        // Shapes that need the tree builder are left to the caller's fallback.
+        for html in [
+            &b"<plaintext><a href=\"/fake\">x</a>"[..],
+            b"<iframe><a href=\"/fake\">x</a>",
+            b"<iframe></iframex><a href=\"/fake\">x</a></iframe>",
+            b"</iframe><a href=\"/real\">x</a></iframe>",
+            b"<p>a<xmp><a href=\"/fake\">x</a></xmp></p>",
+            b"<svg><iframe><a href=\"/real\">x</a></iframe></svg>",
+            b"<math><iframe><a href=\"/real\">x</a></iframe></math>",
+            b"<frameset><noframes><a href=\"/fake\">x</a></noframes></frameset>",
+            b"<pre><iframe><a href=\"/fake\">x</a></iframe></pre>",
+            b"<a href=\"/real\"><iframe><a href=\"/fake\">x</a></iframe></a>",
+        ] {
+            assert!(try_parse_html_streaming(html, true).is_none(), "{}", String::from_utf8_lossy(html));
+        }
     }
 }
