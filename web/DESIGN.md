@@ -58,7 +58,26 @@ Every ICE posture badge and operational status badge uses a solid neutral surfac
 
 ## 4. Hard Ban List
 
-- Legacy `K` shield branding (replaced by geometric `LiminwallMark` across sidebar, auth, and favicon).
+- Legacy `K` shield branding (replaced by geometric `LiminwallMark` across sidebar, auth, `icon.png`, and `favicon.ico`).
 - Floating green `New` marketing badges in the operational navigation rail.
-- Translucent header blur (`backdrop-blur`) or translucent pastel status washes that degrade WCAG contrast.
+- Translucent header/overlay blur (`backdrop-blur`), raw `window.confirm()`, or translucent pastel status washes (`bg-*-500/15`, `bg-sky-500/5`) that degrade WCAG contrast.
+- Decorative infinite animations (`animate-pulse` / `animate-bounce` / `animate-ping`), `Sparkles` icons, or raw emoji glyphs in operational controls.
 - Mixing operational telemetry with unverified claims or relaxing RFC 0003 / 0009 / 0011 boundaries.
+
+## 5. Zero-Dependency Agent Instrument Components (`src/components/instruments/`)
+
+Reusable operational widgets live under `src/components/instruments/` with zero external runtime dependencies beyond `lucide-react`:
+
+- `ToolCallCard`: 2px semantic left status rail, separated Input / Verified Output panes, `tabular-nums` duration (`"—"` when unmeasured), exception-only status badges, unmounted closed panel for virtualized scroll stability.
+- `DecisionInboxRow` & `DecisionInboxCard`: Master-Detail approval triage (`role="listbox"` / `role="option"`), always-visible command preview, single primary verb CTA, inline 2-step confirmation for policy/execution tools (zero modal nesting), keyboard triage (`A` / `D` / `S` / `R` / `Escape` — single-key immediate approval prohibited).
+- `ExecutionStatusLine`: Quiet single-line runtime status with 1-second `tabular-nums` elapsed counter and static 6px pip (`aria-live` scoped to phase label only, never on `<time>`).
+- `EvidenceBoundaryPanel`: Structural separation between **Zone A (Verified Telemetry / Evidence)** (`bg-card`, `--tone-green` or `--tone-red` on tampering) and **Zone B (Agent Inference / Recommendation)** (`bg-secondary`, `--tone-amber` or `--tone-slate`) divided by a 1px `--border` hairline and separate `<section aria-labelledby>` landmarks.
+- `TraceTimelineRow`: Zero-dependency CSS `%` duration waterfall bar (`min-w-[4px]`, `rounded-[4px]`) with exception-only 2px left rail highlighting and roving keyboard focus.
+
+## 6. Large-DOM Performance, Controls & Confirmation Standards
+
+- **Zero Container `:has()`**: Never place `:has()` / `has-*` selectors on layout shells (`SidebarProvider`, `MainContent`), data tables, or high-volume transcript/timeline containers; drive state explicitly via React state and `data-*` attributes.
+- **Scrim & Reduced Motion**: Modal overlays use solid semantic `--scrim` without blur; `@media (prefers-reduced-motion: reduce)` uses `!important` and JS-level `matchMedia` guards (ReactFlow edges, smooth scrolling) so motion drops to `0s`.
+- **Controls & Destructive Safety**: Single boolean settings use `Switch`; multi-item assignments use `Checkbox`; mutually exclusive quick filters use `ToggleGroup`; all destructive deletes and restart-triggering confirmations use shadcn `AlertDialog` with `variant="destructive"`.
+- **Honest State & URL Persistence**: Never disguise API fetch errors as empty states; persist primary tabs, filters, and selected resources in URL query parameters (`<Suspense>` + `useSearchParams`) where static export permits.
+- **File-Size Ratchet**: Keep all `web/src/` implementation modules `<= 800` lines (enforced by `scripts/tests/test_file_size_ratchet.py`).
