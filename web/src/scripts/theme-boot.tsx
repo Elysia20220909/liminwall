@@ -1,12 +1,19 @@
 /**
- * Boot script that reads user preference values (theme mode, theme preset,
- * content layout, navbar style) from cookies or localStorage based on the
- * configured persistence mode.
+ * Boot script that reads user preference values (theme mode, content layout,
+ * navbar style, sidebar variant/collapsible) from cookies or localStorage
+ * based on the configured persistence mode.
  *
- * Runs early in <head> to apply the correct data attributes before hydration,
+ * Runs early in <head> to apply validated data attributes before hydration,
  * preventing layout or theme flicker and keeping RootLayout fully static.
  */
+import {
+  CONTENT_LAYOUT_VALUES,
+  NAVBAR_STYLE_VALUES,
+  SIDEBAR_COLLAPSIBLE_VALUES,
+  SIDEBAR_VARIANT_VALUES,
+} from "@/lib/preferences/layout";
 import { PREFERENCE_DEFAULTS, PREFERENCE_PERSISTENCE } from "@/lib/preferences/preferences-config";
+import { THEME_MODE_VALUES } from "@/lib/preferences/theme";
 
 export function ThemeBootScript() {
   const persistence = JSON.stringify({
@@ -21,12 +28,22 @@ export function ThemeBootScript() {
 
   const defaults = JSON.stringify({
     theme_mode: PREFERENCE_DEFAULTS.theme_mode,
-    theme_preset: PREFERENCE_DEFAULTS.theme_preset,
-    font: PREFERENCE_DEFAULTS.font,
+    theme_preset: "default",
+    font: "geist",
     content_layout: PREFERENCE_DEFAULTS.content_layout,
     navbar_style: PREFERENCE_DEFAULTS.navbar_style,
     sidebar_variant: PREFERENCE_DEFAULTS.sidebar_variant,
     sidebar_collapsible: PREFERENCE_DEFAULTS.sidebar_collapsible,
+  });
+
+  const allowed = JSON.stringify({
+    theme_mode: THEME_MODE_VALUES,
+    theme_preset: ["default"],
+    font: ["geist"],
+    content_layout: CONTENT_LAYOUT_VALUES,
+    navbar_style: NAVBAR_STYLE_VALUES,
+    sidebar_variant: SIDEBAR_VARIANT_VALUES,
+    sidebar_collapsible: SIDEBAR_COLLAPSIBLE_VALUES,
   });
 
   const code = `
@@ -35,12 +52,22 @@ export function ThemeBootScript() {
         var root = document.documentElement;
         var PERSISTENCE = ${persistence};
         var DEFAULTS = ${defaults};
+        var ALLOWED = ${allowed};
 
         function readCookie(name) {
-          var match = document.cookie.split("; ").find(function(c) {
-            return c.startsWith(name + "=");
-          });
-          return match ? decodeURIComponent(match.split("=")[1]) : null;
+          try {
+            var prefix = name + "=";
+            var parts = document.cookie ? document.cookie.split(";") : [];
+            for (var i = 0; i < parts.length; i++) {
+              var entry = parts[i].trim();
+              if (entry.indexOf(prefix) === 0) {
+                return decodeURIComponent(entry.slice(name.length + 1));
+              }
+            }
+            return null;
+          } catch (e) {
+            return null;
+          }
         }
 
         function readLocal(name) {
@@ -70,26 +97,23 @@ export function ThemeBootScript() {
           return value;
         }
 
-        var rawMode = readPreference("theme_mode", DEFAULTS.theme_mode);
-        var rawPreset = readPreference("theme_preset", DEFAULTS.theme_preset);
-        var rawFont = readPreference("font", DEFAULTS.font);
-        var rawContentLayout = readPreference("content_layout", DEFAULTS.content_layout);
-        var rawNavbarStyle = readPreference("navbar_style", DEFAULTS.navbar_style);
-        var rawSidebarVariant = readPreference("sidebar_variant", DEFAULTS.sidebar_variant);
-        var rawSidebarCollapsible = readPreference("sidebar_collapsible", DEFAULTS.sidebar_collapsible);
+        function readValidated(key, fallback) {
+          var value = readPreference(key, fallback);
+          var list = ALLOWED[key];
+          return list && list.indexOf(value) !== -1 ? value : fallback;
+        }
 
-        var isValidMode = rawMode === "dark" || rawMode === "light" || rawMode === "system";
-        var mode = isValidMode ? rawMode : DEFAULTS.theme_mode;
+        var mode = readValidated("theme_mode", DEFAULTS.theme_mode);
         var resolvedMode =
-          mode === "system" && window.matchMedia
-            ? (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")
+          mode === "system"
+            ? (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")
             : mode;
-        var preset = rawPreset || DEFAULTS.theme_preset;
-        var font = rawFont || DEFAULTS.font;
-        var contentLayout = rawContentLayout || DEFAULTS.content_layout;
-        var navbarStyle = rawNavbarStyle || DEFAULTS.navbar_style;
-        var sidebarVariant = rawSidebarVariant || DEFAULTS.sidebar_variant;
-        var sidebarCollapsible = rawSidebarCollapsible || DEFAULTS.sidebar_collapsible;
+        var preset = "default";
+        var font = "geist";
+        var contentLayout = readValidated("content_layout", DEFAULTS.content_layout);
+        var navbarStyle = readValidated("navbar_style", DEFAULTS.navbar_style);
+        var sidebarVariant = readValidated("sidebar_variant", DEFAULTS.sidebar_variant);
+        var sidebarCollapsible = readValidated("sidebar_collapsible", DEFAULTS.sidebar_collapsible);
 
         root.classList.toggle("dark", resolvedMode === "dark");
         root.setAttribute("data-theme-mode", mode);
@@ -101,7 +125,6 @@ export function ThemeBootScript() {
         root.setAttribute("data-sidebar-collapsible", sidebarCollapsible);
 
         root.style.colorScheme = resolvedMode === "dark" ? "dark" : "light";
-
       } catch (e) {
         console.warn("ThemeBootScript error:", e);
       }

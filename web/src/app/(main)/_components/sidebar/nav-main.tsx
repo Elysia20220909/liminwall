@@ -5,10 +5,9 @@ import * as React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
-import { ChevronRight, MailIcon, PlusCircleIcon } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import { useTranslations } from "next-intl";
 
-import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import {
   DropdownMenu,
@@ -31,18 +30,12 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar";
 import { api } from "@/lib/api";
-import { cn } from "@/lib/utils";
-import type {
-  NavBadge,
-  NavGroup,
-  NavMainItem,
-  NavMainLinkItem,
-  NavMainParentItem,
-} from "@/navigation/sidebar/sidebar-items";
+import type { NavGroup, NavMainItem, NavMainLinkItem, NavMainParentItem } from "@/navigation/sidebar/sidebar-items";
 
 interface NavMainProps {
   readonly items: readonly NavGroup[];
 }
+
 interface NavItemProps {
   readonly item: NavMainItem;
   readonly isItemActive: (item: NavMainItem) => boolean;
@@ -87,15 +80,11 @@ function hasSubItems(item: NavMainItem): item is NavMainParentItem {
   return Boolean(item.subItems?.length);
 }
 
-// グループ番号 → nav.group.* のメッセージキー。サイドバーのラベルはデータ (sidebar-items.ts) ではなく
-// 描画時に useTranslations で翻訳する。対応のないグループは原文の label に落ちる。
-const GROUP_MESSAGE_KEY: Record<number, string> = { 1: "function", 2: "system" };
-
 export function NavMain({ items }: NavMainProps) {
   const t = useTranslations("nav");
   const ta = useTranslations("Aegis");
   const rawPath = usePathname();
-  // 路由段含中文，pathname 可能是百分号编码，解码后再与导航 url 比较，保证高亮命中。
+  // パスがパーセントエンコードされていても一致するようデコードして比較する。
   const path = (() => {
     try {
       return decodeURIComponent(rawPath).replace(/\/$/, "") || "/";
@@ -110,6 +99,7 @@ export function NavMain({ items }: NavMainProps) {
   const activeUrl = linkUrls
     .filter((url) => path === url || path.startsWith(`${url}/`))
     .sort((a, b) => b.length - a.length)[0];
+
   const isItemActive = (item: NavMainItem) => {
     if (hasSubItems(item)) {
       return item.subItems.some((sub) => activeUrl === sub.url);
@@ -127,10 +117,9 @@ export function NavMain({ items }: NavMainProps) {
   };
 
   const groupLabel = (group: NavGroup) => {
-    if (group.id === 1) return ta("nav.workspace");
-    if (group.id === 3) return ta("nav.operations");
-    const key = GROUP_MESSAGE_KEY[group.id];
-    return key ? t(`group.${key}`) : group.label;
+    if (ta.has(`nav.${group.key}`)) return ta(`nav.${group.key}`);
+    if (t.has(`group.${group.key}`)) return t(`group.${group.key}`);
+    return group.label ?? group.key;
   };
 
   return (
@@ -183,30 +172,62 @@ function NavItem({ item, isItemActive, isSubItemActive, isSubmenuOpen }: NavItem
   );
 }
 
-// InterceptPendingBadge polls /api/intercept/pending every 5 s and shows a red
-// count badge when there are unresolved approval requests.
+// InterceptPendingBadge polls /api/intercept/pending every 5s only while the
+// tab is visible, syncing immediately when returning to visible state.
 function InterceptPendingBadge() {
   const [count, setCount] = React.useState(0);
+
   React.useEffect(() => {
     let live = true;
-    async function poll() {
+    let timer: ReturnType<typeof setInterval> | null = null;
+
+    const poll = async () => {
+      if (document.visibilityState !== "visible") return;
       try {
         const list = await api.interceptPending();
         if (live) setCount(list.length);
       } catch {
         /* ignore */
       }
-    }
-    void poll();
-    const t = setInterval(poll, 5000);
+    };
+
+    const stopPolling = () => {
+      if (timer !== null) {
+        clearInterval(timer);
+        timer = null;
+      }
+    };
+
+    const startPolling = () => {
+      if (timer !== null) return;
+      timer = setInterval(() => {
+        void poll();
+      }, 5000);
+    };
+
+    const syncVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void poll();
+        startPolling();
+      } else {
+        stopPolling();
+      }
+    };
+
+    syncVisibility();
+    document.addEventListener("visibilitychange", syncVisibility);
+
     return () => {
       live = false;
-      clearInterval(t);
+      stopPolling();
+      document.removeEventListener("visibilitychange", syncVisibility);
     };
   }, []);
+
   if (count === 0) return null;
+
   return (
-    <SidebarMenuBadge className="flex h-4.5 min-w-[18px] items-center justify-center rounded-[4px] bg-[var(--tone-amber)] px-1 font-mono text-[10px] leading-none font-semibold text-[var(--accent-ink)] tabular-nums">
+    <SidebarMenuBadge className="border-input bg-card h-5 min-w-[20px] rounded-[4px] border border-l-2 border-l-[var(--tone-amber)] px-1.5 font-mono text-[10px] leading-none font-semibold text-[var(--tone-amber)] tabular-nums peer-hover/menu-button:text-[var(--tone-amber)] peer-data-active/menu-button:text-[var(--tone-amber)]">
       {count > 99 ? "99+" : count}
     </SidebarMenuBadge>
   );
@@ -224,12 +245,13 @@ function NavLinkItem({ item, isActive, showIconFallback }: NavLinkItemProps) {
           href={item.url}
           target={item.newTab ? "_blank" : undefined}
           rel={item.newTab ? "noreferrer" : undefined}
+          aria-current={isActive ? "page" : undefined}
         >
           <NavLinkIcon item={item} title={title} showFallback={showIconFallback} />
           <span>{title}</span>
         </Link>
       </SidebarMenuButton>
-      {item.id === "approvals" ? <InterceptPendingBadge /> : <NavItemBadge badge={item.badge} />}
+      {item.id === "approvals" && <InterceptPendingBadge />}
     </SidebarMenuItem>
   );
 }
@@ -238,7 +260,7 @@ function NavLinkIcon({ item, title, showFallback }: NavLinkIconProps) {
   const Icon = item.icon;
 
   if (Icon) {
-    return <Icon />;
+    return <Icon aria-hidden="true" />;
   }
 
   if (showFallback) {
@@ -263,7 +285,7 @@ function NavDropdownItem({ item, isActive, isSubItemActive }: NavDropdownItemPro
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <SidebarMenuButton tooltip={title} isActive={isActive} disabled={item.disabled}>
-            {Icon ? <Icon /> : <CollapsedIconFallback title={title} />}
+            {Icon ? <Icon aria-hidden="true" /> : <CollapsedIconFallback title={title} />}
             <span>{title}</span>
           </SidebarMenuButton>
         </DropdownMenuTrigger>
@@ -283,7 +305,7 @@ function NavDropdownItem({ item, isActive, isSubItemActive }: NavDropdownItemPro
                     aria-current={isSubItemActive(subItem.url) ? "page" : undefined}
                     className="flex items-center gap-2"
                   >
-                    {SubIcon && <SubIcon />}
+                    {SubIcon && <SubIcon aria-hidden="true" />}
                     <span>{subTitle(subItem.id, subItem.title)}</span>
                   </Link>
                 </DropdownMenuItem>
@@ -315,32 +337,32 @@ function NavCollapsibleItem({ item, isActive, defaultOpen, isSubItemActive }: Na
       <SidebarMenuItem>
         <CollapsibleTrigger asChild>
           <SidebarMenuButton tooltip={title} isActive={isActive} disabled={item.disabled}>
-            {Icon && <Icon />}
+            {Icon && <Icon aria-hidden="true" />}
             <span>{title}</span>
-            <ChevronRight className="ml-auto transition-transform duration-[150ms] group-data-[state=open]/collapsible:rotate-90" />
+            <ChevronRight
+              aria-hidden="true"
+              className="ml-auto transition-transform duration-[150ms] group-data-[state=open]/collapsible:rotate-90"
+            />
           </SidebarMenuButton>
         </CollapsibleTrigger>
-        <NavItemBadge badge={item.badge} />
 
         <CollapsibleContent>
           <SidebarMenuSub>
             {item.subItems.map((subItem) => {
               const SubIcon = subItem.icon;
+              const subActive = isSubItemActive(subItem.url);
 
               return (
                 <SidebarMenuSubItem key={subItem.id}>
-                  <SidebarMenuSubButton
-                    asChild
-                    aria-disabled={subItem.disabled}
-                    isActive={isSubItemActive(subItem.url)}
-                  >
+                  <SidebarMenuSubButton asChild aria-disabled={subItem.disabled} isActive={subActive}>
                     <Link
                       prefetch={false}
                       href={subItem.url}
                       target={subItem.newTab ? "_blank" : undefined}
                       rel={subItem.newTab ? "noreferrer" : undefined}
+                      aria-current={subActive ? "page" : undefined}
                     >
-                      {SubIcon && <SubIcon />}
+                      {SubIcon && <SubIcon aria-hidden="true" />}
                       <span>{subTitle(subItem.id, subItem.title)}</span>
                     </Link>
                   </SidebarMenuSubButton>
@@ -351,23 +373,5 @@ function NavCollapsibleItem({ item, isActive, defaultOpen, isSubItemActive }: Na
         </CollapsibleContent>
       </SidebarMenuItem>
     </Collapsible>
-  );
-}
-
-function NavItemBadge({ badge }: { badge?: NavBadge }) {
-  if (!badge) {
-    return null;
-  }
-
-  return (
-    <SidebarMenuBadge
-      className={cn(
-        "border-input bg-card rounded-[4px] border font-mono text-[10px] font-semibold uppercase",
-        badge === "new" && "text-[var(--accent-brand)]",
-        badge === "soon" && "text-muted-foreground",
-      )}
-    >
-      {badge}
-    </SidebarMenuBadge>
   );
 }

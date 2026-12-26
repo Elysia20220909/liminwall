@@ -18,40 +18,33 @@ import {
   CommandList,
   CommandSeparator,
 } from "@/components/ui/command";
-import type { NavMainItem } from "@/navigation/sidebar/sidebar-items";
-import { sidebarItems } from "@/navigation/sidebar/sidebar-items";
+import { type NavGroupKey, type NavMainItem, sidebarItems } from "@/navigation/sidebar/sidebar-items";
 
-// 表示文字列はデータに持たせず、nav 名前空間のキーだけを持たせる。実際のラベルと見出しは
-// コンポーネントで useTranslations("nav") により描画時に翻訳する（サイドバーと同じメッセージ源）。
+// 表示文字列はデータに持たせず、NavGroup.key と nav/Aegis 名前空間のキーから描画時に翻訳する。
 type SearchItem = {
   id: string;
-  headingKey: string; // nav 基準の相対キー（グループ見出し）。例) "group.function"
-  labelKey: string; // nav 基準の相対キー（項目ラベル）。例) "item.dashboard"
-  fallbackLabel: string; // メッセージにキーがないときに使う原文
+  groupKey: NavGroupKey;
+  groupFallback: string;
+  labelKey: string;
+  fallbackLabel: string;
   url: string;
   icon?: NavMainItem["icon"];
   disabled?: boolean;
   newTab?: boolean;
 };
 
-// グループ番号 → nav.group.* キー。nav-main と同じ対応を使う。
-const GROUP_MESSAGE_KEY: Record<number, string> = { 1: "function", 2: "system" };
-function groupHeadingKey(groupId: number): string {
-  const k = GROUP_MESSAGE_KEY[groupId];
-  return k ? `group.${k}` : `group.${groupId}`;
-}
-
 const searchItems: SearchItem[] = sidebarItems.flatMap((group) => {
-  const headingKey = groupHeadingKey(group.id);
+  const groupFallback = group.label ?? group.key;
   return group.items.flatMap((item) => {
     if (item.subItems) {
       return item.subItems.map((sub) => ({
         id: sub.id,
-        headingKey,
+        groupKey: group.key,
+        groupFallback,
         labelKey: `item.${sub.id}`,
         fallbackLabel: sub.title,
         url: sub.url,
-        icon: item.icon,
+        icon: sub.icon ?? item.icon,
         disabled: sub.disabled,
         newTab: sub.newTab,
       }));
@@ -59,7 +52,8 @@ const searchItems: SearchItem[] = sidebarItems.flatMap((group) => {
     return [
       {
         id: item.id,
-        headingKey,
+        groupKey: group.key,
+        groupFallback,
         labelKey: `item.${item.id}`,
         fallbackLabel: item.title,
         url: item.url,
@@ -78,11 +72,15 @@ function getAvailableItems(items: SearchItem[]) {
 const recommendations = getAvailableItems(searchItems);
 
 function groupBy(items: SearchItem[]) {
-  const headings = [...new Set(items.map((item) => item.headingKey))];
-  return headings.map((headingKey) => ({
-    headingKey,
-    items: items.filter((item) => item.headingKey === headingKey),
-  }));
+  const keys = [...new Set(items.map((item) => item.groupKey))];
+  return keys.map((groupKey) => {
+    const groupItems = items.filter((item) => item.groupKey === groupKey);
+    return {
+      groupKey,
+      groupFallback: groupItems[0]?.groupFallback ?? groupKey,
+      items: groupItems,
+    };
+  });
 }
 
 export function SearchDialog() {
@@ -92,9 +90,16 @@ export function SearchDialog() {
   const t = useTranslations("search");
   const tNav = useTranslations("nav");
   const ta = useTranslations("Aegis");
+
   const labelOf = (item: SearchItem) => {
     if (ta.has(`nav.${item.id}`)) return ta(`nav.${item.id}`);
     return tNav.has(item.labelKey) ? tNav(item.labelKey) : item.fallbackLabel;
+  };
+
+  const headingOf = (groupKey: NavGroupKey, fallback: string) => {
+    if (ta.has(`nav.${groupKey}`)) return ta(`nav.${groupKey}`);
+    if (tNav.has(`group.${groupKey}`)) return tNav(`group.${groupKey}`);
+    return fallback;
   };
 
   React.useEffect(() => {
@@ -124,25 +129,21 @@ export function SearchDialog() {
   };
 
   const renderGroups = (items: SearchItem[]) =>
-    groupBy(items).map(({ headingKey, items: groupItems }, index) => {
-      const headings: Record<string, string> = {
-        "group.function": ta("nav.workspace"),
-        "group.3": ta("nav.operations"),
-      };
-      const heading = headings[headingKey] ?? tNav(headingKey);
+    groupBy(items).map(({ groupKey, groupFallback, items: groupItems }, index) => {
+      const heading = headingOf(groupKey, groupFallback);
       return (
-        <React.Fragment key={headingKey}>
+        <React.Fragment key={groupKey}>
           {index > 0 && <CommandSeparator />}
           <CommandGroup heading={heading}>
             {groupItems.map((item) => (
               <CommandItem
                 disabled={item.disabled}
-                key={`${headingKey}-${item.id}`}
+                key={`${groupKey}-${item.id}`}
                 value={`${heading} ${labelOf(item)}`}
                 onSelect={() => handleSelect(item)}
               >
                 <span className="flex min-w-0 items-center gap-2">
-                  {item.icon && <item.icon />}
+                  {item.icon && <item.icon aria-hidden="true" />}
                   <span className="truncate">{labelOf(item)}</span>
                 </span>
               </CommandItem>
@@ -161,13 +162,13 @@ export function SearchDialog() {
         size="sm"
         className="text-muted-foreground hover:text-foreground h-8 gap-2 px-2.5 font-normal"
       >
-        <Search data-icon="inline-start" className="size-3.5" />
+        <Search data-icon="inline-start" className="size-3.5" aria-hidden="true" />
         <span className="text-xs">{t("button")}</span>
-        <kbd className="border-input bg-secondary text-muted-foreground hidden h-5 items-center gap-0.5 rounded-[4px] border px-1.5 font-mono text-[10px] font-medium tabular-nums select-none sm:inline-flex">
-          <span>⌘</span>J
+        <kbd className="border-input bg-secondary text-muted-foreground hidden h-5 items-center rounded-[4px] border px-1.5 font-mono text-[10px] font-medium tabular-nums select-none sm:inline-flex">
+          Ctrl+K
         </kbd>
       </Button>
-      <CommandDialog open={open} onOpenChange={handleOpenChange}>
+      <CommandDialog open={open} onOpenChange={handleOpenChange} title={t("title")} description={t("description")}>
         <Command>
           <CommandInput placeholder={t("placeholder")} value={query} onValueChange={setQuery} />
           <CommandList>

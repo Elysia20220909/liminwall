@@ -8,21 +8,22 @@ import { cn } from "@/lib/utils";
 export function StatusBadge({
   domain,
   value,
+  label: labelProp,
   dot = false,
   className,
 }: {
   domain: StatusDomain;
   value: string;
+  label?: string;
   dot?: boolean;
   className?: string;
 }) {
   const meta = statusMeta(domain, value);
-  // Shared status labels live in the "status" message namespace (ko/zh);
-  // lib/status.ts only carries the color tone. The raw value is the last-resort
-  // fallback for an unknown status (every real status.* key exists in ko/zh).
+  // Shared status labels live in the "status" message namespace; callers whose
+  // translations live in a feature namespace can pass `label` explicitly.
   const t = useTranslations("status");
   const key = `${domain}.${value}`;
-  const label = t.has(key) ? t(key) : value;
+  const label = labelProp ?? (t.has(key) ? t(key) : value);
   return (
     <span
       className={cn(
@@ -31,7 +32,7 @@ export function StatusBadge({
         className,
       )}
     >
-      {dot && <span className={cn("size-1.5 shrink-0", toneDot[meta.tone])} />}
+      {dot && <span aria-hidden="true" className={cn("size-1.5 shrink-0", toneDot[meta.tone])} />}
       {label}
     </span>
   );
