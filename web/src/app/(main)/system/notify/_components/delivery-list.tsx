@@ -2,11 +2,12 @@
 
 import * as React from "react";
 
-import { RefreshCwIcon, RotateCcwIcon } from "lucide-react";
+import { RefreshCwIcon, RotateCcwIcon, TriangleAlertIcon } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
 
 import { StatusBadge } from "@/components/status-badge";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -22,7 +23,6 @@ import { DELIVERY_EVENT_KINDS, deliveryRowMeta } from "./delivery-meta";
 export function DeliveryList({ channels }: { channels: NotificationChannel[] }) {
   const t = useTranslations("notifyPage");
   // 送信状態・深刻度のラベルは、全体で共有する `status` 名前空間から来る（StatusBadge と同じ出典）。
-  // lib/status.ts の中国語は上流照合用の死んだフォールバックなので、直接は使わない（ターン 129 の落とし穴を参照）。
   const ts = useTranslations("status");
   const tp = useTranslations("pagination");
   const [rows, setRows] = React.useState<NotificationDelivery[]>([]);
@@ -32,20 +32,26 @@ export function DeliveryList({ channels }: { channels: NotificationChannel[] }) 
   const [state, setState] = React.useState<string | undefined>(undefined);
   const [eventKind, setEventKind] = React.useState<string | undefined>(undefined);
   const [loading, setLoading] = React.useState(false);
+  const [loadError, setLoadError] = React.useState<string | null>(null);
   const pageSize = 50;
 
   const load = React.useCallback(() => {
     setLoading(true);
+    setLoadError(null);
     api
       .notifyDeliveries({ channelId: channelID, state, eventKind, page, pageSize })
       .then((r) => {
         setRows(r.deliveries);
         setTotal(r.total);
       })
-      .catch((e) => toast.error(t("delivery.loadFailed", { msg: (e as Error).message })))
+      .catch((e) => {
+        const msg = (e as Error).message;
+        setLoadError(msg);
+        toast.error(t("delivery.loadFailed", { msg }));
+      })
       .finally(() => setLoading(false));
-    // t は安定した参照なので deps に入れなくてもよいが、exhaustive-deps を満たすために含める。
   }, [channelID, state, eventKind, page, t]);
+
   React.useEffect(() => {
     load();
   }, [load]);
@@ -122,11 +128,26 @@ export function DeliveryList({ channels }: { channels: NotificationChannel[] }) 
             ))}
           </SelectContent>
         </Select>
-        <Button size="sm" variant="outline" onClick={load} disabled={loading}>
+        <Button type="button" size="sm" variant="outline" onClick={load} disabled={loading}>
           <RefreshCwIcon className={loading ? "animate-spin" : ""} /> {t("delivery.refresh")}
         </Button>
-        <span className="text-muted-foreground ml-auto text-xs">{t("delivery.totalCount", { total })}</span>
+        <span className="text-muted-foreground ml-auto text-xs tabular-nums">
+          {t("delivery.totalCount", { total })}
+        </span>
       </div>
+
+      {loadError && (
+        <Alert variant="destructive" className="border-input border-l-2 border-l-[var(--tone-red)]">
+          <TriangleAlertIcon />
+          <AlertTitle>{t("delivery.loadErrorTitle")}</AlertTitle>
+          <AlertDescription>{loadError}</AlertDescription>
+          <AlertAction>
+            <Button type="button" size="sm" variant="outline" onClick={load}>
+              {t("retry")}
+            </Button>
+          </AlertAction>
+        </Alert>
+      )}
 
       <Card className="py-0">
         <Table>
@@ -153,7 +174,7 @@ export function DeliveryList({ channels }: { channels: NotificationChannel[] }) 
                 const rowMeta = deliveryRowMeta(d);
                 return (
                   <TableRow key={d.id}>
-                    <TableCell className="text-muted-foreground text-xs whitespace-nowrap">
+                    <TableCell className="text-muted-foreground font-mono text-xs whitespace-nowrap tabular-nums">
                       {formatTime(d.created_at)}
                     </TableCell>
                     <TableCell>
@@ -177,12 +198,14 @@ export function DeliveryList({ channels }: { channels: NotificationChannel[] }) 
                     <TableCell>
                       <StatusBadge domain="delivery" value={d.state} />
                     </TableCell>
-                    <TableCell className="text-muted-foreground text-sm">{d.attempts}</TableCell>
-                    <TableCell className="text-muted-foreground max-w-md text-xs break-all">{d.last_error}</TableCell>
+                    <TableCell className="text-muted-foreground font-mono text-sm tabular-nums">{d.attempts}</TableCell>
+                    <TableCell className="text-muted-foreground max-w-md text-xs [overflow-wrap:anywhere]">
+                      {d.last_error}
+                    </TableCell>
                     <TableCell>
                       {/* 只有失败/跳过的才给重发入口：已送达的重发会造成重复推送。 */}
                       {(d.state === "failed" || d.state === "skipped") && (
-                        <Button size="sm" variant="outline" onClick={() => retry(d.id)}>
+                        <Button type="button" size="sm" variant="outline" onClick={() => retry(d.id)}>
                           <RotateCcwIcon /> {t("delivery.resend")}
                         </Button>
                       )}
@@ -197,13 +220,19 @@ export function DeliveryList({ channels }: { channels: NotificationChannel[] }) 
 
       {maxPage > 1 && (
         <div className="flex items-center justify-end gap-2">
-          <Button size="sm" variant="outline" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>
+          <Button type="button" size="sm" variant="outline" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>
             {tp("prev")}
           </Button>
-          <span className="text-muted-foreground text-sm">
+          <span className="text-muted-foreground text-sm tabular-nums">
             {page} / {maxPage}
           </span>
-          <Button size="sm" variant="outline" disabled={page >= maxPage} onClick={() => setPage((p) => p + 1)}>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={page >= maxPage}
+            onClick={() => setPage((p) => p + 1)}
+          >
             {tp("next")}
           </Button>
         </div>

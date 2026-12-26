@@ -136,10 +136,10 @@ function applyDslSuggestion(text: string, s: DslSuggestion): { text: string; cur
   return { text: newText, cursor: s.replaceStart + s.insertText.length };
 }
 
-const KIND_STYLE: Record<string, string> = {
-  field: "text-blue-500 dark:text-blue-400",
-  operator: "text-amber-500 dark:text-amber-400",
-  logic: "text-emerald-500 dark:text-emerald-400",
+const KIND_STYLE: Record<DslSuggestion["kind"], string> = {
+  field: "text-[var(--tone-blue)]",
+  operator: "text-[var(--tone-amber)]",
+  logic: "text-[var(--tone-green)]",
 };
 
 // AssetDslSearch is the shared DSL search box: a monospace input with a
@@ -159,10 +159,29 @@ export function AssetDslSearch({
   count?: number;
 }) {
   const t = useTranslations("assetSearch");
+  const listboxId = React.useId();
   const inputRef = React.useRef<HTMLInputElement>(null);
+  const blurTimerRef = React.useRef<number | null>(null);
   const [suggestions, setSuggestions] = React.useState<DslSuggestion[]>([]);
   const [selIdx, setSelIdx] = React.useState(0);
   const [open, setOpen] = React.useState(false);
+
+  React.useEffect(
+    () => () => {
+      if (blurTimerRef.current !== null) {
+        window.clearTimeout(blurTimerRef.current);
+        blurTimerRef.current = null;
+      }
+    },
+    [],
+  );
+
+  const clearBlurTimer = () => {
+    if (blurTimerRef.current !== null) {
+      window.clearTimeout(blurTimerRef.current);
+      blurTimerRef.current = null;
+    }
+  };
 
   const refresh = React.useCallback((val: string, pos: number) => {
     const suggs = getDslSuggestions(val, pos);
@@ -217,6 +236,8 @@ export function AssetDslSearch({
   };
 
   const cursorPos = () => inputRef.current?.selectionStart ?? query.length;
+  const showPopover = open && suggestions.length > 0;
+  const activeOptionId = showPopover && suggestions[selIdx] ? `${listboxId}-opt-${selIdx}` : undefined;
 
   return (
     <div className="flex flex-col gap-1">
@@ -224,23 +245,47 @@ export function AssetDslSearch({
         <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
         <Input
           ref={inputRef}
+          role="combobox"
+          aria-label={t("searchAria")}
+          aria-autocomplete="list"
+          aria-expanded={showPopover}
+          aria-controls={showPopover ? listboxId : undefined}
+          aria-activedescendant={activeOptionId}
+          aria-invalid={Boolean(error)}
           placeholder={t("placeholder")}
           value={query}
           onChange={handleChange}
           onKeyDown={handleKeyDown}
-          onFocus={() => refresh(query, cursorPos())}
+          onFocus={() => {
+            clearBlurTimer();
+            refresh(query, cursorPos());
+          }}
           onClick={() => refresh(query, cursorPos())}
-          onBlur={() => setTimeout(() => setOpen(false), 120)}
+          onBlur={() => {
+            clearBlurTimer();
+            blurTimerRef.current = window.setTimeout(() => {
+              setOpen(false);
+              blurTimerRef.current = null;
+            }, 120);
+          }}
           className="h-8 pl-8 font-mono text-xs"
         />
-        {open && suggestions.length > 0 && (
-          <div className="absolute top-full left-0 z-50 mt-1 w-max min-w-full max-w-sm rounded-md border bg-popover py-1 shadow-md">
+        {showPopover && (
+          <div
+            id={listboxId}
+            role="listbox"
+            aria-label={t("suggestionsAria")}
+            className="absolute top-full left-0 z-50 mt-1 max-h-60 w-max min-w-full max-w-sm overflow-y-auto rounded-[8px] border border-border bg-popover py-1 shadow-md"
+          >
             {suggestions.map((s, i) => (
               <button
                 type="button"
-                key={i}
+                id={`${listboxId}-opt-${i}`}
+                role="option"
+                aria-selected={i === selIdx}
+                key={`${s.kind}-${s.label}`}
                 className={cn(
-                  "flex w-full cursor-pointer items-center gap-3 px-3 py-1.5 text-left",
+                  "flex w-full cursor-pointer items-center gap-3 px-3 py-1.5 text-left transition-colors duration-[120ms]",
                   i === selIdx ? "bg-accent" : "hover:bg-accent/50",
                 )}
                 onMouseEnter={() => setSelIdx(i)}
@@ -256,16 +301,17 @@ export function AssetDslSearch({
           </div>
         )}
       </div>
-      {query.trim() && !open && (
-        <p className="pl-1 text-[11px] text-muted-foreground">
-          {loading ? (
-            t("loading")
-          ) : error ? (
-            <span className="text-destructive">{error}</span>
-          ) : (
-            t("found", { count: count ?? 0 })
-          )}
+      {error ? (
+        <p role="alert" className="pl-1 text-[11px] text-destructive [overflow-wrap:anywhere]">
+          {error}
         </p>
+      ) : (
+        query.trim() &&
+        !open && (
+          <p className="pl-1 text-[11px] tabular-nums text-muted-foreground">
+            {loading ? t("loading") : t("found", { count: count ?? 0 })}
+          </p>
+        )
       )}
     </div>
   );

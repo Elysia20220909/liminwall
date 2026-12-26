@@ -2,14 +2,23 @@
 
 import * as React from "react";
 
-import { useTranslations } from "next-intl";
+import { useSearchParams } from "next/navigation";
 
+import { RefreshCwIcon, TriangleAlertIcon } from "lucide-react";
+import { useTranslations } from "next-intl";
+import { toast } from "sonner";
+
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { openSse } from "@/lib/api";
 import { MOCK } from "@/lib/mock/enabled";
+import { toneDot } from "@/lib/status";
 import type { LogLine } from "@/lib/types";
 import { cn } from "@/lib/utils";
+
+type LevelFilter = "all" | LogLine["level"];
 
 // Mock デモ: バックエンドの SSE がないので、例のログを数行入れておく。
 const MOCK_LOGS: LogLine[] = [
@@ -62,31 +71,85 @@ const levelTone: Record<LogLine["level"], string> = {
   warn: "text-[var(--tone-amber)]",
   error: "text-[var(--tone-red)]",
 };
+
 const levelDot: Record<LogLine["level"], string> = {
-  info: "bg-muted-foreground/40",
-  warn: "bg-amber-500",
-  error: "bg-red-500",
+  info: toneDot.neutral,
+  warn: toneDot.amber,
+  error: toneDot.red,
 };
+
+function parseLevel(raw: string | null): LevelFilter {
+  if (raw === "info" || raw === "warn" || raw === "error") return raw;
+  return "all";
+}
+
+function syncLogsUrl(level: LevelFilter, q: string) {
+  if (typeof window === "undefined") return;
+  const url = new URL(window.location.href);
+  if (level === "all") url.searchParams.delete("level");
+  else url.searchParams.set("level", level);
+  if (q.trim() === "") url.searchParams.delete("q");
+  else url.searchParams.set("q", q);
+  window.history.replaceState(window.history.state, "", url);
+}
 
 function fmtTime(ts: string) {
   const d = new Date(ts);
-  if (isNaN(d.getTime())) return "";
+  if (Number.isNaN(d.getTime())) return "";
   const p = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
-export default function LogsPage() {
+function LogsPageInner() {
   const t = useTranslations("logsPage");
+  const searchParams = useSearchParams();
+  const initialLevel = parseLevel(searchParams.get("level"));
+  const initialQ = searchParams.get("q") ?? "";
+
   const [lines, setLines] = React.useState<LogLine[]>([]);
-  const [q, setQ] = React.useState("");
-  const [level, setLevel] = React.useState<"all" | LogLine["level"]>("all");
+  const [q, setQState] = React.useState(initialQ);
+  const [level, setLevelState] = React.useState<LevelFilter>(initialLevel);
   const [paused, setPaused] = React.useState(false);
   const [loadingHistory, setLoadingHistory] = React.useState(false);
   const [hasMore, setHasMore] = React.useState(false);
+  const [streamError, setStreamError] = React.useState(false);
+  const [reconnectNonce, setReconnectNonce] = React.useState(0);
+
   const bottom = React.useRef<HTMLDivElement>(null);
-  const stick = React.useRef(true);
-  const pausedRef = React.useRef(false);
+  const stick = React.useRef<boolean>(true);
+  const pausedRef = React.useRef<boolean>(false);
   pausedRef.current = paused;
+  const lastUrlRef = React.useRef({ level: initialLevel, q: initialQ });
+
+  const updateFilterUrl = React.useCallback((nextLevel: LevelFilter, nextQ: string) => {
+    lastUrlRef.current = { level: nextLevel, q: nextQ };
+    syncLogsUrl(nextLevel, nextQ);
+  }, []);
+
+  const changeLevel = React.useCallback(
+    (next: LevelFilter) => {
+      setLevelState(next);
+      updateFilterUrl(next, lastUrlRef.current.q);
+    },
+    [updateFilterUrl],
+  );
+
+  const changeQ = React.useCallback(
+    (next: string) => {
+      setQState(next);
+      updateFilterUrl(lastUrlRef.current.level, next);
+    },
+    [updateFilterUrl],
+  );
+
+  React.useEffect(() => {
+    const paramLevel = parseLevel(searchParams.get("level"));
+    const paramQ = searchParams.get("q") ?? "";
+    if (paramLevel === lastUrlRef.current.level && paramQ === lastUrlRef.current.q) return;
+    lastUrlRef.current = { level: paramLevel, q: paramQ };
+    setLevelState(paramLevel);
+    setQState(paramQ);
+  }, [searchParams]);
 
   // Minimum db_id seen — used as the cursor for loading older history.
   const minDbId = React.useMemo(() => {
@@ -99,13 +162,20 @@ export default function LogsPage() {
 
   // Live tail via SSE. on connect, replays whatever is in the ring (includes
   // DB-restored history from the last 100 rows written before restart).
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reconnectNonce explicitly forces EventSource re-creation on manual reconnect.
   React.useEffect(() => {
     if (MOCK) {
       setLines(MOCK_LOGS);
+      setStreamError(false);
       return;
     }
+    setStreamError(false);
     const es = openSse("/api/logs/stream?since=0");
+    es.onopen = () => {
+      setStreamError(false);
+    };
     es.onmessage = (e) => {
+      setStreamError(false);
       if (pausedRef.current) return;
       try {
         const l = JSON.parse(e.data) as LogLine;
@@ -114,8 +184,11 @@ export default function LogsPage() {
         /* ignore malformed frame */
       }
     };
+    es.onerror = () => {
+      setStreamError(true);
+    };
     return () => es.close();
-  }, []);
+  }, [reconnectNonce]);
 
   // Mark "has more" once we have any db_id in view.
   React.useEffect(() => {
@@ -128,15 +201,19 @@ export default function LogsPage() {
     try {
       const params = minDbId > 0 ? `?before=${minDbId}&limit=200` : `?limit=200`;
       const res = await fetch(`/api/logs/history${params}`);
-      if (!res.ok) return;
-      const data = (await res.json()) as { items: LogLine[]; has_more: boolean };
+      if (!res.ok) {
+        const body = await res.text().catch(() => "");
+        throw new Error(body.trim() || `HTTP ${res.status}`);
+      }
+      const data = (await res.json()) as { items?: LogLine[]; has_more?: boolean };
       if (data.items?.length) {
+        const items = data.items;
         // Assign synthetic seq numbers below current minimum to keep dedup working.
         setLines((prev) => {
           const minSeq = prev.reduce((m, l) => Math.min(m, l.seq ?? 0), 0);
-          const older = data.items.map((l, i) => ({
+          const older = items.map((l, i) => ({
             ...l,
-            seq: minSeq - data.items.length + i,
+            seq: minSeq - items.length + i,
           }));
           // Prepend, dedup by db_id, cap at 5000.
           const merged = [...older, ...prev];
@@ -151,6 +228,8 @@ export default function LogsPage() {
         });
       }
       setHasMore(data.has_more ?? false);
+    } catch (e) {
+      toast.error(t("loadHistoryFailed", { error: (e as Error).message }));
     } finally {
       setLoadingHistory(false);
     }
@@ -171,8 +250,8 @@ export default function LogsPage() {
   }, [filtered, paused]);
 
   const counts = React.useMemo(() => {
-    let warn = 0,
-      error = 0;
+    let warn = 0;
+    let error = 0;
     for (const l of lines) {
       if (l.level === "warn") warn++;
       else if (l.level === "error") error++;
@@ -186,39 +265,67 @@ export default function LogsPage() {
         <h1 className="text-xl font-semibold tracking-tight">{t("title")}</h1>
         <p className="text-muted-foreground text-sm">{t("subtitle")}</p>
       </div>
+
+      {streamError && (
+        <Alert className="border-input border-l-2 border-l-[var(--tone-amber)]">
+          <TriangleAlertIcon className="text-[var(--tone-amber)]" />
+          <AlertTitle className="text-[var(--tone-amber)]">{t("streamErrorTitle")}</AlertTitle>
+          <AlertDescription>{t("streamErrorDesc")}</AlertDescription>
+          <AlertAction>
+            <Button type="button" size="sm" variant="outline" onClick={() => setReconnectNonce((n) => n + 1)}>
+              <RefreshCwIcon className="size-3.5" />
+              {t("reconnect")}
+            </Button>
+          </AlertAction>
+        </Alert>
+      )}
+
       <div className="flex flex-1 flex-col gap-3">
         <div className="flex flex-wrap items-center gap-2">
           <Input
             placeholder={t("filterPlaceholder")}
+            aria-label={t("filterPlaceholder")}
             value={q}
-            onChange={(e) => setQ(e.target.value)}
-            className="h-8 max-w-xs"
+            onChange={(e) => changeQ(e.target.value)}
+            className="h-8 w-full sm:max-w-xs"
           />
-          <div className="flex gap-1">
-            {(["all", "info", "warn", "error"] as const).map((lv) => (
-              <Button
-                key={lv}
-                size="sm"
-                variant={level === lv ? "default" : "outline"}
-                className="h-8"
-                onClick={() => setLevel(lv)}
-              >
-                {lv === "all" ? t("all") : lv}
-              </Button>
-            ))}
-          </div>
-          <Button
+          <ToggleGroup
+            type="single"
+            variant="outline"
             size="sm"
-            variant={paused ? "default" : "outline"}
+            spacing={0}
+            value={level}
+            onValueChange={(v) => {
+              if (v) changeLevel(v as LevelFilter);
+            }}
+          >
+            {(["all", "info", "warn", "error"] as const).map((lv) => {
+              const label = lv === "all" ? t("all") : lv;
+              return (
+                <ToggleGroupItem
+                  key={lv}
+                  value={lv}
+                  aria-label={t("levelAria", { level: label })}
+                  className="h-8 data-[state=on]:bg-secondary data-[state=on]:font-semibold data-[state=on]:text-foreground"
+                >
+                  {label}
+                </ToggleGroupItem>
+              );
+            })}
+          </ToggleGroup>
+          <Button
+            type="button"
+            size="sm"
+            variant={paused ? "secondary" : "outline"}
             className="h-8"
             onClick={() => setPaused((p) => !p)}
           >
             {paused ? t("paused") : t("pause")}
           </Button>
-          <Button size="sm" variant="outline" className="h-8" onClick={() => setLines([])}>
+          <Button type="button" size="sm" variant="outline" className="h-8" onClick={() => setLines([])}>
             {t("clear")}
           </Button>
-          <span className="text-muted-foreground ml-auto text-xs">
+          <span className="text-muted-foreground ml-auto text-xs tabular-nums">
             {t("totalLines", { count: counts.total })} ·{" "}
             <span className="text-[var(--tone-amber)]">{t("warnCount", { count: counts.warn })}</span> ·{" "}
             <span className="text-[var(--tone-red)]">{t("errorCount", { count: counts.error })}</span>
@@ -230,11 +337,12 @@ export default function LogsPage() {
             const el = e.currentTarget;
             stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
           }}
-          className="bg-card h-[calc(100vh-14rem)] overflow-auto rounded-lg border p-2 font-mono text-xs leading-relaxed"
+          className="bg-card h-[calc(100vh-14rem)] overflow-auto rounded-[8px] border p-2 font-mono text-xs leading-relaxed"
         >
           {hasMore && (
             <div className="flex justify-center py-2">
               <Button
+                type="button"
                 size="sm"
                 variant="outline"
                 className="h-7 text-xs"
@@ -250,15 +358,19 @@ export default function LogsPage() {
           ) : (
             filtered.map((l) => {
               const body =
-                l.tag && l.text.startsWith("[" + l.tag + "]") ? l.text.slice(l.tag.length + 2).trimStart() : l.text;
+                l.tag && l.text.startsWith(`[${l.tag}]`) ? l.text.slice(l.tag.length + 2).trimStart() : l.text;
               return (
                 <div key={l.seq} className="hover:bg-muted/40 flex items-start gap-2 px-1 py-0.5">
-                  <span className={cn("mt-1.5 size-1.5 shrink-0 rounded-full", levelDot[l.level])} />
+                  <span aria-hidden="true" className={cn("mt-1.5 size-1.5 shrink-0", levelDot[l.level])} />
                   <span className="text-muted-foreground shrink-0 tabular-nums">{fmtTime(l.ts)}</span>
                   {l.tag && (
-                    <span className="bg-muted text-foreground/70 shrink-0 rounded px-1 text-[10px]">{l.tag}</span>
+                    <span className="bg-secondary text-foreground/80 shrink-0 rounded-[4px] px-1 text-[10px]">
+                      {l.tag}
+                    </span>
                   )}
-                  <span className={cn("min-w-0 break-words whitespace-pre-wrap", levelTone[l.level])}>{body}</span>
+                  <span className={cn("min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]", levelTone[l.level])}>
+                    {body}
+                  </span>
                 </div>
               );
             })
@@ -267,5 +379,14 @@ export default function LogsPage() {
         </div>
       </div>
     </div>
+  );
+}
+
+// useSearchParams must sit under a Suspense boundary for static export.
+export default function LogsPage() {
+  return (
+    <React.Suspense fallback={null}>
+      <LogsPageInner />
+    </React.Suspense>
   );
 }

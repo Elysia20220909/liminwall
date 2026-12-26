@@ -59,8 +59,8 @@ export function ScopeTextEditor({
         onChange={(event) => onValueChange(event.target.value)}
       />
       {parsed.rules.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5 text-muted-foreground text-xs">
-          <span>{t("recognized", { count: parsed.rules.length })}</span>
+        <div className="text-muted-foreground flex flex-wrap items-center gap-1.5 text-xs">
+          <span className="tabular-nums">{t("recognized", { count: parsed.rules.length })}</span>
           {SCOPE_KINDS.map((kind) => {
             const count = counts.get(kind) ?? 0;
             return count > 0 ? (
@@ -74,12 +74,12 @@ export function ScopeTextEditor({
       {parsed.errors.length > 0 && (
         <FieldError>
           {parsed.errors.slice(0, 5).map((item) => (
-            <span key={`${item.line}-${item.error}`} className="block">
+            <span key={`${item.line}-${item.error}`} className="block [overflow-wrap:anywhere] tabular-nums">
               {t("lineError", { line: item.line, error: errorText(item.error) })}
             </span>
           ))}
           {parsed.errors.length > 5 && (
-            <span className="block">{t("moreErrors", { count: parsed.errors.length - 5 })}</span>
+            <span className="block tabular-nums">{t("moreErrors", { count: parsed.errors.length - 5 })}</span>
           )}
         </FieldError>
       )}

@@ -2,185 +2,121 @@
 
 import * as React from "react";
 
-import {
-  ArrowDownWideNarrowIcon,
-  ArrowUpNarrowWideIcon,
-  ChevronLeftIcon,
-  ChevronRightIcon,
-  EraserIcon,
-  FilterXIcon,
-  ListChecksIcon,
-  Loader2Icon,
-  RadioTowerIcon,
-  SearchIcon,
-  Trash2Icon,
-} from "lucide-react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
+
+import { AlertCircleIcon, RadioTowerIcon, RefreshCwIcon } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
 
-import { HttpCodeBlock } from "@/components/http-code-block";
 import { LinkTrafficDialog } from "@/components/link-traffic-dialog";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
-import { Badge } from "@/components/ui/badge";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
-import { Checkbox } from "@/components/ui/checkbox";
-import { Input } from "@/components/ui/input";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
-import { SortableHead } from "@/components/ui/sortable-head";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { DATE_LOCALE } from "@/i18n/config";
+import { Skeleton } from "@/components/ui/skeleton";
 import { api } from "@/lib/api";
+import { fmtBytes } from "@/lib/format";
 import { useStoredSortPreference } from "@/lib/sort-preference";
 import type { TrafficDetail, TrafficExchange, TrafficHost, TrafficResp } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-function fmtTime(ts: string) {
-  return new Date(ts).toLocaleString(DATE_LOCALE, {
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
-}
+import { TrafficDeleteDialog } from "./_components/traffic-delete-dialog";
+import { TrafficDetailSheet } from "./_components/traffic-detail-sheet";
+import {
+  METHODS,
+  parseNonNegInt,
+  parseOption,
+  parsePageSize,
+  SORT_FIELDS,
+  SORT_STORAGE_KEY,
+  type SortField,
+  STATUS_BUCKETS,
+  type TrafficDeleteMode,
+} from "./_components/traffic-helpers";
+import { TrafficTable } from "./_components/traffic-table";
+import { TrafficToolbar } from "./_components/traffic-toolbar";
 
-function fmtBytes(n: number) {
-  if (n <= 0) return "0 B";
-  // GB matters for the reclaimed-space figure a full purge reports; a capture-heavy
-  // instance can hand back several.
-  const units = ["B", "KB", "MB", "GB"];
-  const i = Math.min(Math.floor(Math.log(n) / Math.log(1024)), units.length - 1);
-  const v = n / 1024 ** i;
-  return `${i === 0 ? v : v.toFixed(1)} ${units[i]}`;
-}
-
-function statusTone(status: number) {
-  if (status >= 500) return "text-red-500";
-  if (status >= 400) return "text-amber-500";
-  if (status >= 300) return "text-blue-500";
-  if (status >= 200) return "text-emerald-500";
-  return "text-muted-foreground";
-}
-
-function MethodBadge({ method }: { method: string }) {
-  return <Badge className="shrink-0 font-mono">{method}</Badge>;
-}
-
-// Older captures may predate Host persistence because net/http keeps Host
-// outside Request.Header. Fill it for display while newly recorded traffic is
-// fixed at the recorder layer as well.
-function requestWithHost(raw: string, exchange: TrafficExchange): string {
-  if (!raw.trim() || /^host\s*:/im.test(raw)) return raw;
-  let host = exchange.host;
-  try {
-    host = new URL(exchange.url).host || host;
-  } catch {
-    // Relative or legacy URLs fall back to the indexed host.
-  }
-  const newline = raw.includes("\r\n") ? "\r\n" : "\n";
-  const firstLineEnd = raw.indexOf(newline);
-  if (firstLineEnd < 0) return `${raw}${newline}Host: ${host}`;
-  return `${raw.slice(0, firstLineEnd + newline.length)}Host: ${host}${newline}${raw.slice(firstLineEnd + newline.length)}`;
-}
-
-// Fixed method set (server filters exact-match); avoids deriving options from a
-// single page, which would only ever list the methods on that page.
-const METHODS = ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"];
-const PAGE_SIZES = [25, 50, 100, 200];
-type HostCountSortDirection = "asc" | "desc";
-
-// Server-sortable columns. The list is sent to the backend verbatim as `sort`,
-// which whitelists these same names, so keep them in sync with traffic.Page.
-const SORT_FIELDS = ["ts", "status", "resp_len"] as const;
-type SortField = (typeof SORT_FIELDS)[number];
-const SORT_STORAGE_KEY = "traffic-sort";
-
-// Status-class buckets for the filter dropdown; the value is sent as `status`,
-// which the backend reads as either an exact code or an "Nxx" class band.
-const STATUS_BUCKETS = ["2xx", "3xx", "4xx", "5xx"];
-
-export default function TrafficPage() {
+function TrafficPageContent() {
   const t = useTranslations("traffic");
-  const tp = useTranslations("pagination");
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+
+  const initialHost = searchParams.get("host") ?? "";
+  const initialQuery = searchParams.get("q") ?? "";
+  const initialBody = searchParams.get("body") ?? "";
+  const initialPath = searchParams.get("path") ?? "";
+  const initialStatus = parseOption(searchParams.get("status"), STATUS_BUCKETS);
+  const initialRespMin = searchParams.get("resp_min") ?? "";
+  const initialRespMax = searchParams.get("resp_max") ?? "";
+
   const [selectedFlows, setSelectedFlows] = React.useState<Set<string>>(() => new Set());
   const [linking, setLinking] = React.useState(false);
-  const [page, setPage] = React.useState(0);
-  const [size, setSize] = React.useState(50);
-  const [host, setHost] = React.useState(""); // raw host input
-  const [hostQ, setHostQ] = React.useState(""); // debounced → server
-  const [query, setQuery] = React.useState(""); // raw free-text input
-  const [queryQ, setQueryQ] = React.useState(""); // debounced → server
-  const [method, setMethod] = React.useState("all");
+  const [page, setPage] = React.useState(() => parseNonNegInt(searchParams.get("page"), 0));
+  const [size, setSize] = React.useState(() => parsePageSize(searchParams.get("size")));
+  const [host, setHost] = React.useState(initialHost);
+  const [hostQ, setHostQ] = React.useState(initialHost.trim());
+  const [query, setQuery] = React.useState(initialQuery);
+  const [queryQ, setQueryQ] = React.useState(initialQuery.trim());
+  const [method, setMethod] = React.useState(() => parseOption(searchParams.get("method"), METHODS));
 
-  // Advanced filters (issue #177): response-body content, path, status class and
-  // response-size range. Text inputs are debounced like host/query; the status
-  // select applies immediately.
-  const [body, setBody] = React.useState("");
-  const [bodyQ, setBodyQ] = React.useState("");
-  const [path, setPath] = React.useState("");
-  const [pathQ, setPathQ] = React.useState("");
-  const [statusFilter, setStatusFilter] = React.useState("all");
-  const [respMin, setRespMin] = React.useState("");
-  const [respMinQ, setRespMinQ] = React.useState("");
-  const [respMax, setRespMax] = React.useState("");
-  const [respMaxQ, setRespMaxQ] = React.useState("");
+  const [body, setBody] = React.useState(initialBody);
+  const [bodyQ, setBodyQ] = React.useState(initialBody.trim());
+  const [path, setPath] = React.useState(initialPath);
+  const [pathQ, setPathQ] = React.useState(initialPath.trim());
+  const [statusFilter, setStatusFilter] = React.useState(initialStatus);
+  const [respMin, setRespMin] = React.useState(initialRespMin);
+  const [respMinQ, setRespMinQ] = React.useState(initialRespMin.trim());
+  const [respMax, setRespMax] = React.useState(initialRespMax);
+  const [respMaxQ, setRespMaxQ] = React.useState(initialRespMax.trim());
+  const [advancedOpen, setAdvancedOpen] = React.useState(
+    () => Boolean(initialBody || initialPath || initialRespMin || initialRespMax) || initialStatus !== "all",
+  );
   const [sort, setSort] = useStoredSortPreference<SortField>(SORT_STORAGE_KEY, SORT_FIELDS, "ts", "desc");
 
   const [traffic, setTraffic] = React.useState<TrafficResp | null>(null);
+  const [loadError, setLoadError] = React.useState("");
   const [selected, setSelected] = React.useState<TrafficExchange | null>(null);
   const [detail, setDetail] = React.useState<TrafficDetail | null>(null);
   const [detailLoading, setDetailLoading] = React.useState(false);
 
-  const [hosts, setHosts] = React.useState<TrafficHost[]>([]); // target picker
-  const [selectedHosts, setSelectedHosts] = React.useState<string[]>([]); // checked in picker
+  const [hosts, setHosts] = React.useState<TrafficHost[]>([]);
+  const [selectedHosts, setSelectedHosts] = React.useState<string[]>([]);
   const [pickerOpen, setPickerOpen] = React.useState(false);
-  const [hostCountSortDirection, setHostCountSortDirection] = React.useState<HostCountSortDirection>("desc");
 
-  const [deleteMode, setDeleteMode] = React.useState<"filter" | "selected" | "all" | null>(null); // null = dialog closed
+  const [deleteMode, setDeleteMode] = React.useState<TrafficDeleteMode | null>(null);
   const [deleting, setDeleting] = React.useState(false);
-  const [reloadTick, setReloadTick] = React.useState(0); // manual refetch trigger
+  const [reloadTick, setReloadTick] = React.useState(0);
 
-  // Debounce both filters so we don't refetch on every keystroke.
   React.useEffect(() => {
-    const t = setTimeout(() => setHostQ(host.trim()), 300);
-    return () => clearTimeout(t);
+    const timer = setTimeout(() => setHostQ(host.trim()), 300);
+    return () => clearTimeout(timer);
   }, [host]);
   React.useEffect(() => {
-    const t = setTimeout(() => setQueryQ(query.trim()), 300);
-    return () => clearTimeout(t);
+    const timer = setTimeout(() => setQueryQ(query.trim()), 300);
+    return () => clearTimeout(timer);
   }, [query]);
   React.useEffect(() => {
-    const t = setTimeout(() => setBodyQ(body.trim()), 300);
-    return () => clearTimeout(t);
+    const timer = setTimeout(() => setBodyQ(body.trim()), 300);
+    return () => clearTimeout(timer);
   }, [body]);
   React.useEffect(() => {
-    const t = setTimeout(() => setPathQ(path.trim()), 300);
-    return () => clearTimeout(t);
+    const timer = setTimeout(() => setPathQ(path.trim()), 300);
+    return () => clearTimeout(timer);
   }, [path]);
   React.useEffect(() => {
-    const t = setTimeout(() => setRespMinQ(respMin.trim()), 300);
-    return () => clearTimeout(t);
+    const timer = setTimeout(() => setRespMinQ(respMin.trim()), 300);
+    return () => clearTimeout(timer);
   }, [respMin]);
   React.useEffect(() => {
-    const t = setTimeout(() => setRespMaxQ(respMax.trim()), 300);
-    return () => clearTimeout(t);
+    const timer = setTimeout(() => setRespMaxQ(respMax.trim()), 300);
+    return () => clearTimeout(timer);
   }, [respMax]);
 
-  const hasAdvancedFilter = Boolean(bodyQ || pathQ || respMinQ || respMaxQ) || statusFilter !== "all";
+  const activeAdvancedCount =
+    Number(Boolean(bodyQ)) +
+    Number(Boolean(pathQ)) +
+    Number(statusFilter !== "all") +
+    Number(Boolean(respMinQ || respMaxQ));
+
   const resetAdvancedFilters = () => {
     setBody("");
     setBodyQ("");
@@ -193,14 +129,51 @@ export default function TrafficPage() {
     setRespMaxQ("");
   };
 
-  // Any filter/size/sort change resets to the first page.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: these values intentionally trigger a page reset.
+  // Reset to page 0 only after initial mount when any filter/size/sort changes.
+  const filterKey = `${hostQ}\0${queryQ}\0${method}\0${size}\0${bodyQ}\0${pathQ}\0${statusFilter}\0${respMinQ}\0${respMaxQ}\0${sort.field}\0${sort.direction}`;
+  const prevFilterKeyRef = React.useRef(filterKey);
   React.useEffect(() => {
-    setPage(0);
-  }, [hostQ, queryQ, method, size, bodyQ, pathQ, statusFilter, respMinQ, respMaxQ, sort]);
+    if (prevFilterKeyRef.current !== filterKey) {
+      prevFilterKeyRef.current = filterKey;
+      setPage(0);
+    }
+  }, [filterKey]);
 
-  // Load the current page. Auto-refresh only on page 0 (newest) so paging back
-  // through history isn't yanked out from under the user.
+  // Sync active filters and pagination to URL search params.
+  const currentSearch = searchParams.toString();
+  React.useEffect(() => {
+    const sp = new URLSearchParams();
+    if (hostQ) sp.set("host", hostQ);
+    if (queryQ) sp.set("q", queryQ);
+    if (method !== "all") sp.set("method", method);
+    if (bodyQ) sp.set("body", bodyQ);
+    if (pathQ) sp.set("path", pathQ);
+    if (statusFilter !== "all") sp.set("status", statusFilter);
+    if (respMinQ) sp.set("resp_min", respMinQ);
+    if (respMaxQ) sp.set("resp_max", respMaxQ);
+    if (size !== 50) sp.set("size", String(size));
+    if (page > 0) sp.set("page", String(page));
+    const nextSearch = sp.toString();
+    if (nextSearch !== currentSearch) {
+      router.replace(nextSearch ? `${pathname}?${nextSearch}` : pathname, { scroll: false });
+    }
+  }, [
+    bodyQ,
+    currentSearch,
+    hostQ,
+    method,
+    page,
+    pathQ,
+    pathname,
+    queryQ,
+    respMaxQ,
+    respMinQ,
+    router,
+    size,
+    statusFilter,
+  ]);
+
+  // Load current page. Auto-refresh only on page 0 so history paging stays stable.
   // biome-ignore lint/correctness/useExhaustiveDependencies: reloadTick is an explicit manual-refetch trigger.
   React.useEffect(() => {
     let alive = true;
@@ -216,10 +189,15 @@ export default function TrafficPage() {
           order: sort.direction,
         })
         .then((r) => {
-          if (alive) setTraffic(r);
+          if (!alive) return;
+          setTraffic(r);
+          setLoadError("");
         })
-        .catch(() => {
-          // Keep the last successful snapshot during transient refresh failures.
+        .catch((e: Error) => {
+          if (!alive) return;
+          setLoadError(
+            e.message || (t.has("error.loadFailed") ? t("error.loadFailed") : "トラフィックの読み込みに失敗しました"),
+          );
         });
       api
         .trafficHosts()
@@ -231,41 +209,17 @@ export default function TrafficPage() {
         });
     };
     load();
-    const t = setInterval(() => {
-      if (page !== 0) return; // only auto-refresh the newest page
+    const timer = setInterval(() => {
+      if (page !== 0) return;
       load();
     }, 5000);
     return () => {
       alive = false;
-      clearInterval(t);
+      clearInterval(timer);
     };
-  }, [page, size, hostQ, method, queryQ, bodyQ, pathQ, statusFilter, respMinQ, respMaxQ, sort, reloadTick]);
+  }, [page, size, hostQ, method, queryQ, bodyQ, pathQ, statusFilter, respMinQ, respMaxQ, sort, reloadTick, t]);
 
-  // Delete traffic for the current host filter (substring) or the checked
-  // hosts (exact batch), then refetch.
-  const allSelected = hosts.length > 0 && hosts.every((h) => selectedHosts.includes(h.host));
-  const sortedHosts = React.useMemo(
-    () =>
-      [...hosts].sort((a, b) => {
-        const countOrder = hostCountSortDirection === "asc" ? a.count - b.count : b.count - a.count;
-        return countOrder || a.host.localeCompare(b.host);
-      }),
-    [hosts, hostCountSortDirection],
-  );
-
-  // フィルタなしの全削除は「空にする」、対象を限った削除は「削除」と書く。ダイアログの題と
-  // 確認ボタンの文言は、どちらなのかで分かれる。
-  const deleteTitle = deleteMode
-    ? {
-        all: t("dialog.titlePurge"),
-        selected: t("dialog.titleSelected", { count: selectedHosts.length }),
-        filter: t("dialog.titleFilter"),
-      }[deleteMode]
-    : "";
-
-  // `reclaimed` only comes back from the full purge; the host-scoped deletions
-  // report the row count alone.
-  const requestDelete = (mode: "filter" | "selected" | "all"): Promise<{ deleted: number; reclaimed?: number }> => {
+  const requestDelete = (mode: TrafficDeleteMode): Promise<{ deleted: number; reclaimed?: number }> => {
     if (mode === "all") return api.trafficDeleteAll();
     if (mode === "selected") return api.trafficDeleteHosts(selectedHosts);
     return api.trafficDeleteHost(hostQ);
@@ -285,25 +239,36 @@ export default function TrafficPage() {
           setPickerOpen(false);
         }
         if (mode === "all") {
-          // Reclaimed space is the whole point of compacting an emptied index, so say so.
           const reclaimed = r.reclaimed ?? 0;
           toast.success(
             reclaimed > 0
               ? t("toast.purgedWithSpace", { deleted: r.deleted, space: fmtBytes(reclaimed) })
               : t("toast.purged", { deleted: r.deleted }),
           );
+        } else {
+          toast.success(
+            t.has("toast.deleted")
+              ? t("toast.deleted", { deleted: r.deleted })
+              : `トラフィック ${r.deleted}件を削除しました`,
+          );
         }
         setPage(0);
-        setReloadTick((t) => t + 1);
+        setReloadTick((n) => n + 1);
       })
-      .catch((e) => {
-        // Keep the confirmation open so the user can retry a failed deletion.
-        if (mode === "all") toast.error(t("toast.purgeFailed", { msg: (e as Error).message }));
+      .catch((e: Error) => {
+        if (mode === "all") {
+          toast.error(t("toast.purgeFailed", { msg: e.message }));
+        } else {
+          toast.error(
+            t.has("toast.deleteFailed")
+              ? t("toast.deleteFailed", { msg: e.message })
+              : `削除に失敗しました：${e.message}`,
+          );
+        }
       })
       .finally(() => setDeleting(false));
   };
 
-  // Lazy-load the raw request/response for the selected exchange.
   React.useEffect(() => {
     if (!selected) {
       setDetail(null);
@@ -328,8 +293,6 @@ export default function TrafficPage() {
     };
   }, [selected, t]);
 
-  // Toggle direction when re-clicking the active column, else sort the new column
-  // newest/largest-first.
   const toggleSort = (field: SortField) =>
     setSort((prev) =>
       prev.field === field
@@ -342,28 +305,39 @@ export default function TrafficPage() {
   const pageCount = Math.max(1, Math.ceil(total / size));
   const rangeStart = total === 0 ? 0 : page * size + 1;
   const rangeEnd = page * size + exchanges.length;
+  const retryLabel = t.has("error.retry") ? t("error.retry") : "再試行";
+
+  const emptyMessage = React.useMemo(() => {
+    if (traffic === null && loadError) {
+      return t.has("error.loadFailed") ? t("error.loadFailed") : "トラフィックの読み込みに失敗しました";
+    }
+    if (traffic === null) return t("table.loading");
+    return t("table.empty");
+  }, [loadError, t, traffic]);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4">
-      <div className="flex items-center justify-between gap-4">
-        <div>
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="min-w-0">
           <h1 className="text-xl font-semibold tracking-tight">{t("title")}</h1>
           <p className="text-muted-foreground text-sm">{t("subtitle")}</p>
         </div>
-        <div className="flex items-center gap-4 text-sm">
+        <div className="flex flex-wrap items-center gap-3 text-sm">
           <span
             className={cn(
-              "inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs font-medium",
+              "inline-flex items-center gap-1.5 rounded-[4px] border px-2 py-0.5 font-mono text-xs font-medium",
               traffic?.enabled
-                ? "border-emerald-500/20 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
-                : "border-transparent bg-muted text-muted-foreground",
+                ? "border-input bg-card border-l-2 border-l-[var(--tone-green)] text-[var(--tone-green)]"
+                : "border-border bg-secondary text-muted-foreground",
             )}
           >
-            <RadioTowerIcon className="size-3.5" />
+            <RadioTowerIcon className="size-3.5" aria-hidden="true" />
             {traffic?.enabled ? t("recording") : t("stopped")}
           </span>
-          {traffic?.proxy && <span className="font-mono text-xs text-muted-foreground">{traffic.proxy}</span>}
-          <span className="text-xs text-muted-foreground">
+          {traffic?.proxy ? (
+            <span className="text-muted-foreground font-mono text-xs [overflow-wrap:anywhere]">{traffic.proxy}</span>
+          ) : null}
+          <span className="text-muted-foreground text-xs tabular-nums">
             {t.rich("total", {
               n: () => <span className="tabular-nums">{traffic?.count ?? 0}</span>,
             })}
@@ -371,364 +345,92 @@ export default function TrafficPage() {
         </div>
       </div>
 
-      {/* Toolbar */}
-      <div className="flex flex-wrap items-center gap-2">
-        <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
-          <PopoverTrigger asChild>
-            <Button variant="outline" size="sm" className="h-8">
-              <ListChecksIcon className="size-3.5" />
-              {selectedHosts.length > 0
-                ? t("picker.selectTargetCount", { count: selectedHosts.length })
-                : t("picker.selectTarget")}
-            </Button>
-          </PopoverTrigger>
-          <PopoverContent
-            className="w-[calc(100vw-2rem)] p-0 data-open:animate-none data-closed:animate-none sm:w-80"
-            align="start"
-            collisionPadding={16}
-          >
-            <div className="flex items-center justify-between border-b px-3 py-2">
-              <span className="text-xs font-medium text-muted-foreground">{t("picker.batchByTarget")}</span>
-              <div className="flex items-center gap-1">
-                {hosts.length > 0 && (
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <Button
-                        variant="ghost"
-                        size="icon-xs"
-                        onClick={() => setHostCountSortDirection((current) => (current === "desc" ? "asc" : "desc"))}
-                        aria-label={
-                          hostCountSortDirection === "desc" ? t("picker.sortAriaDesc") : t("picker.sortAriaAsc")
-                        }
-                      >
-                        {hostCountSortDirection === "desc" ? <ArrowDownWideNarrowIcon /> : <ArrowUpNarrowWideIcon />}
-                      </Button>
-                    </TooltipTrigger>
-                    <TooltipContent>
-                      {hostCountSortDirection === "desc" ? t("picker.sortTipDesc") : t("picker.sortTipAsc")}
-                    </TooltipContent>
-                  </Tooltip>
-                )}
-                {hosts.length > 0 && (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="h-6 px-2 text-xs"
-                    onClick={() => setSelectedHosts(allSelected ? [] : hosts.map((h) => h.host))}
-                  >
-                    {allSelected ? t("picker.deselectAll") : t("picker.selectAll")}
-                  </Button>
-                )}
-              </div>
-            </div>
-            <div className="max-h-64 overflow-y-auto">
-              {hosts.length === 0 ? (
-                <div className="px-3 py-6 text-center text-xs text-muted-foreground">{t("picker.empty")}</div>
-              ) : (
-                sortedHosts.map((h, index) => (
-                  <label
-                    key={h.host}
-                    htmlFor={`traffic-host-${index}`}
-                    className="flex cursor-pointer items-center gap-2 px-3 py-1.5 text-xs hover:bg-accent"
-                  >
-                    <Checkbox
-                      id={`traffic-host-${index}`}
-                      checked={selectedHosts.includes(h.host)}
-                      onCheckedChange={() =>
-                        setSelectedHosts((prev) =>
-                          prev.includes(h.host) ? prev.filter((x) => x !== h.host) : [...prev, h.host],
-                        )
-                      }
-                    />
-                    <span className="truncate font-mono">{h.host}</span>
-                    <span className="ml-auto shrink-0 tabular-nums text-muted-foreground">{h.count}</span>
-                  </label>
-                ))
-              )}
-            </div>
-            <div className="border-t p-2">
-              <Button
-                variant="destructive"
-                size="sm"
-                className="w-full"
-                disabled={selectedHosts.length === 0}
-                onClick={() => {
-                  setDeleteMode("selected");
-                  setPickerOpen(false);
-                }}
-              >
-                {t("picker.deleteSelected", { count: selectedHosts.length })}
-              </Button>
-            </div>
-          </PopoverContent>
-        </Popover>
-        <div className="relative w-48">
-          <Input placeholder="host…" value={host} onChange={(e) => setHost(e.target.value)} className="h-8" />
-        </div>
-        <Button
-          variant="destructive"
-          size="sm"
-          className="h-8"
-          disabled={!hostQ || deleting}
-          title={hostQ ? undefined : t("toolbar.hostHint")}
-          onClick={() => setDeleteMode("filter")}
-        >
-          <Trash2Icon className="size-3.5" />
-          {t("toolbar.deleteHost")}
-        </Button>
-        {/* 二つ目の破壊的ボタンにはせず、アウトラインにする。このボタンはすべてのフィルタを無視するので
-            「この対象を削除」ボタンのすぐ隣で、一回の押し間違いに見えてはいけない。 */}
-        <Button
-          variant="outline"
-          size="sm"
-          className="h-8 text-destructive hover:bg-destructive/10 hover:text-destructive"
-          disabled={!traffic?.count || deleting}
-          title={traffic?.count ? t("toolbar.purgeTitle") : t("toolbar.purgeEmptyTitle")}
-          onClick={() => setDeleteMode("all")}
-        >
-          <EraserIcon className="size-3.5" />
-          {t("toolbar.purgeAll")}
-        </Button>
-        <div className="relative max-w-sm flex-1">
-          <SearchIcon className="absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            placeholder={t("toolbar.search")}
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            className="h-8 pl-8"
-          />
-        </div>
-        <Select value={method} onValueChange={setMethod}>
-          <SelectTrigger size="sm" className="w-32">
-            <SelectValue placeholder={t("toolbar.method")} />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">{t("toolbar.allMethods")}</SelectItem>
-            {METHODS.map((m) => (
-              <SelectItem key={m} value={m}>
-                {m}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <Select value={String(size)} onValueChange={(v) => setSize(Number(v))}>
-          <SelectTrigger size="sm" className="w-28">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {PAGE_SIZES.map((n) => (
-              <SelectItem key={n} value={String(n)}>
-                {n}
-                {tp("perPage")}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-
-        <div className="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
-          <span className="tabular-nums">
-            {rangeStart}–{rangeEnd} / {total}
-          </span>
+      {loadError ? (
+        <Alert variant="destructive" className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <AlertCircleIcon className="size-4 shrink-0" aria-hidden="true" />
+            <AlertDescription className="text-destructive/90 [overflow-wrap:anywhere]">{loadError}</AlertDescription>
+          </div>
           <Button
             variant="outline"
-            size="icon"
-            className="size-8"
-            disabled={page <= 0}
-            onClick={() => setPage((p) => Math.max(0, p - 1))}
+            size="sm"
+            className="h-7 shrink-0"
+            onClick={() => {
+              setLoadError("");
+              setReloadTick((n) => n + 1);
+            }}
           >
-            <ChevronLeftIcon />
+            <RefreshCwIcon className="size-3.5" aria-hidden="true" />
+            {retryLabel}
           </Button>
-          <span className="tabular-nums">
-            {page + 1} / {pageCount}
-          </span>
-          <Button
-            variant="outline"
-            size="icon"
-            className="size-8"
-            disabled={page + 1 >= pageCount}
-            onClick={() => setPage((p) => Math.min(pageCount - 1, p + 1))}
-          >
-            <ChevronRightIcon />
-          </Button>
-        </div>
-      </div>
+        </Alert>
+      ) : null}
 
-      {/* Advanced filters (issue #177): narrow 660k+ exchanges down to the one packet. */}
-      <div className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/30 px-2 py-1.5">
-        <span className="pl-1 text-xs font-medium text-muted-foreground">{t("filters.advanced")}</span>
-        <div className="relative w-56">
-          <Input
-            placeholder={t("filters.body")}
-            value={body}
-            onChange={(e) => setBody(e.target.value)}
-            className="h-8"
-          />
-        </div>
-        <div className="relative w-52">
-          <Input
-            placeholder={t("filters.path")}
-            value={path}
-            onChange={(e) => setPath(e.target.value)}
-            className="h-8"
-          />
-        </div>
-        <Select value={statusFilter} onValueChange={setStatusFilter}>
-          <SelectTrigger size="sm" className="w-28">
-            <SelectValue placeholder={t("filters.status")} />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">{t("filters.allStatus")}</SelectItem>
-            {STATUS_BUCKETS.map((s) => (
-              <SelectItem key={s} value={s}>
-                {s}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <div className="flex items-center gap-1 text-xs text-muted-foreground">
-          <span>{t("filters.respLen")}</span>
-          <Input
-            type="number"
-            min={0}
-            placeholder={t("filters.min")}
-            value={respMin}
-            onChange={(e) => setRespMin(e.target.value)}
-            className="h-8 w-24"
-          />
-          <span>–</span>
-          <Input
-            type="number"
-            min={0}
-            placeholder={t("filters.max")}
-            value={respMax}
-            onChange={(e) => setRespMax(e.target.value)}
-            className="h-8 w-24"
-          />
-        </div>
-        {hasAdvancedFilter ? (
-          <Button variant="ghost" size="sm" className="h-8" onClick={resetAdvancedFilters}>
-            <FilterXIcon className="size-3.5" />
-            {t("filters.clear")}
-          </Button>
-        ) : null}
-      </div>
+      <TrafficToolbar
+        pickerOpen={pickerOpen}
+        onPickerOpenChange={setPickerOpen}
+        hosts={hosts}
+        selectedHosts={selectedHosts}
+        onSelectedHostsChange={setSelectedHosts}
+        onDeleteSelectedHosts={() => setDeleteMode("selected")}
+        host={host}
+        onHostChange={setHost}
+        hostQ={hostQ}
+        deleting={deleting}
+        totalCount={traffic?.count ?? 0}
+        onDeleteHostFilter={() => setDeleteMode("filter")}
+        onPurgeAll={() => setDeleteMode("all")}
+        query={query}
+        onQueryChange={setQuery}
+        method={method}
+        onMethodChange={setMethod}
+        advancedOpen={advancedOpen}
+        onAdvancedOpenChange={setAdvancedOpen}
+        activeAdvancedCount={activeAdvancedCount}
+        body={body}
+        onBodyChange={setBody}
+        path={path}
+        onPathChange={setPath}
+        statusFilter={statusFilter}
+        onStatusFilterChange={setStatusFilter}
+        respMin={respMin}
+        onRespMinChange={setRespMin}
+        respMax={respMax}
+        onRespMaxChange={setRespMax}
+        onResetAdvanced={resetAdvancedFilters}
+        size={size}
+        onSizeChange={setSize}
+        page={page}
+        pageCount={pageCount}
+        rangeStart={rangeStart}
+        rangeEnd={rangeEnd}
+        total={total}
+        onPrevPage={() => setPage((p) => Math.max(0, p - 1))}
+        onNextPage={() => setPage((p) => Math.min(pageCount - 1, p + 1))}
+      />
 
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-sm text-muted-foreground">{t("selection.selected", { count: selectedFlows.size })}</span>
-        <Button variant="outline" size="sm" disabled={selectedFlows.size === 0} onClick={() => setLinking(true)}>
-          {t("selection.linkToVuln")}
-        </Button>
-        {selectedFlows.size > 0 ? (
+      {selectedFlows.size > 0 ? (
+        <div className="bg-card flex flex-wrap items-center gap-2 rounded-md border px-3 py-2">
+          <span className="text-sm tabular-nums">{t("selection.selected", { count: selectedFlows.size })}</span>
+          <Button variant="outline" size="sm" onClick={() => setLinking(true)}>
+            {t("selection.linkToVuln")}
+          </Button>
           <Button variant="ghost" size="sm" onClick={() => setSelectedFlows(new Set())}>
             {t("selection.clear")}
           </Button>
-        ) : null}
-      </div>
-      {/* History table */}
-      <div className="flex h-[calc(100vh-15rem)] min-h-0 flex-col">
-        <Card className="flex min-h-0 flex-1 flex-col overflow-hidden py-0">
-          <div className="min-h-0 flex-1 overflow-auto">
-            <Table>
-              <TableHeader className="sticky top-0 z-10 bg-card">
-                <TableRow>
-                  <TableHead className="w-10">
-                    <Checkbox
-                      aria-label={t("table.selectPage")}
-                      checked={exchanges.length > 0 && exchanges.every((e) => selectedFlows.has(e.id))}
-                      onCheckedChange={(checked) =>
-                        setSelectedFlows((previous) => {
-                          const next = new Set(previous);
-                          for (const e of exchanges) {
-                            if (checked === true) next.add(e.id);
-                            else next.delete(e.id);
-                          }
-                          return next;
-                        })
-                      }
-                    />
-                  </TableHead>
-                  <SortableHead
-                    field="ts"
-                    label={t("table.time")}
-                    activeField={sort.field}
-                    direction={sort.direction}
-                    onSort={toggleSort}
-                    className="w-36"
-                  />
-                  <TableHead className="w-44">host</TableHead>
-                  <TableHead className="w-20">{t("table.method")}</TableHead>
-                  <TableHead>URL</TableHead>
-                  <SortableHead
-                    field="status"
-                    label={t("table.status")}
-                    activeField={sort.field}
-                    direction={sort.direction}
-                    onSort={toggleSort}
-                    className="w-20"
-                  />
-                  <TableHead className="w-36">content-type</TableHead>
-                  <SortableHead
-                    field="resp_len"
-                    label={t("table.respLen")}
-                    activeField={sort.field}
-                    direction={sort.direction}
-                    onSort={toggleSort}
-                    align="right"
-                    className="w-24 text-right"
-                  />
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {exchanges.map((e) => (
-                  <TableRow
-                    key={e.id}
-                    className={cn("cursor-pointer", selected?.id === e.id && "bg-accent hover:bg-accent")}
-                    onClick={() => setSelected(e)}
-                  >
-                    <TableCell>
-                      <Checkbox
-                        aria-label={t("table.selectRow", { id: e.id })}
-                        checked={selectedFlows.has(e.id)}
-                        onClick={(event) => event.stopPropagation()}
-                        onCheckedChange={(checked) =>
-                          setSelectedFlows((previous) => {
-                            const next = new Set(previous);
-                            if (checked === true) next.add(e.id);
-                            else next.delete(e.id);
-                            return next;
-                          })
-                        }
-                      />
-                    </TableCell>
-                    <TableCell className="text-xs text-muted-foreground tabular-nums">{fmtTime(e.ts)}</TableCell>
-                    <TableCell className="font-mono text-xs">{e.host}</TableCell>
-                    <TableCell>
-                      <MethodBadge method={e.method} />
-                    </TableCell>
-                    <TableCell className="max-w-0">
-                      <span className="block truncate font-mono text-xs">{e.url}</span>
-                    </TableCell>
-                    <TableCell>
-                      <span className={cn("font-mono text-xs font-semibold tabular-nums", statusTone(e.status))}>
-                        {e.status}
-                      </span>
-                    </TableCell>
-                    <TableCell className="text-xs text-muted-foreground">{e.content_type}</TableCell>
-                    <TableCell className="text-right text-xs tabular-nums">{fmtBytes(e.resp_len)}</TableCell>
-                  </TableRow>
-                ))}
-                {exchanges.length === 0 && (
-                  <TableRow>
-                    <TableCell colSpan={8} className="py-12 text-center text-sm text-muted-foreground">
-                      {traffic === null ? t("table.loading") : t("table.empty")}
-                    </TableCell>
-                  </TableRow>
-                )}
-              </TableBody>
-            </Table>
-          </div>
-        </Card>
-      </div>
+        </div>
+      ) : null}
+
+      <TrafficTable
+        exchanges={exchanges}
+        selected={selected}
+        selectedFlows={selectedFlows}
+        onSelectedFlowsChange={setSelectedFlows}
+        onSelectExchange={setSelected}
+        sort={sort}
+        onToggleSort={toggleSort}
+        emptyMessage={emptyMessage}
+      />
 
       {linking ? (
         <LinkTrafficDialog
@@ -737,101 +439,32 @@ export default function TrafficPage() {
           onBound={() => setSelectedFlows(new Set())}
         />
       ) : null}
-      <Sheet open={selected !== null} onOpenChange={(open) => !open && setSelected(null)}>
-        <SheetContent className="w-full! max-w-none! gap-0 p-0 sm:w-[48rem]! sm:max-w-[48rem]!">
-          {selected && (
-            <>
-              <SheetHeader className="border-b px-5 py-4">
-                <div className="flex items-center gap-2 pr-8">
-                  <MethodBadge method={selected.method} />
-                  <Badge variant="secondary" className={cn("font-mono tabular-nums", statusTone(selected.status))}>
-                    {selected.status}
-                  </Badge>
-                  <span className="ml-auto text-xs text-muted-foreground tabular-nums">{fmtTime(selected.ts)}</span>
-                </div>
-                <SheetTitle className="break-all font-mono">{selected.host}</SheetTitle>
-                <SheetDescription className="break-all font-mono">{selected.url}</SheetDescription>
-              </SheetHeader>
-              <Tabs defaultValue="request" className="min-h-0 flex-1 gap-0">
-                <TabsList className="mx-5 mt-4 grid w-auto grid-cols-2">
-                  <TabsTrigger value="request">{t("detail.request")}</TabsTrigger>
-                  <TabsTrigger value="response">{t("detail.response")}</TabsTrigger>
-                </TabsList>
-                <TabsContent value="request" className="min-h-0 overflow-auto">
-                  {detailLoading ? (
-                    <div className="flex items-center gap-2 p-5 text-xs text-muted-foreground">
-                      <Loader2Icon className="size-3.5 animate-spin" />
-                      {t("detail.loadingMsg")}
-                    </div>
-                  ) : (
-                    <HttpCodeBlock raw={requestWithHost(detail?.req ?? "", selected)} />
-                  )}
-                </TabsContent>
-                <TabsContent value="response" className="min-h-0 overflow-auto">
-                  {detailLoading ? (
-                    <div className="flex items-center gap-2 p-5 text-xs text-muted-foreground">
-                      <Loader2Icon className="size-3.5 animate-spin" />
-                      {t("detail.loadingMsg")}
-                    </div>
-                  ) : (
-                    <HttpCodeBlock raw={detail?.resp ?? ""} />
-                  )}
-                </TabsContent>
-              </Tabs>
-            </>
-          )}
-        </SheetContent>
-      </Sheet>
 
-      <AlertDialog
-        open={deleteMode !== null}
-        onOpenChange={(o) => {
-          if (!o) setDeleteMode(null);
-        }}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{deleteTitle}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {deleteMode === "all" &&
-                t.rich("dialog.descPurge", {
-                  n: () => <span className="font-semibold tabular-nums">{traffic?.count ?? 0}</span>,
-                  br: () => <br />,
-                  muted: (chunks) => <span className="text-muted-foreground">{chunks}</span>,
-                })}
-              {deleteMode === "selected" &&
-                t.rich("dialog.descSelected", {
-                  n: () => <span className="font-semibold tabular-nums">{selectedHosts.length}</span>,
-                  hosts: () => (
-                    <span className="font-mono">
-                      {selectedHosts.slice(0, 3).join(", ")}
-                      {selectedHosts.length > 3 ? "…" : ""}
-                    </span>
-                  ),
-                })}
-              {deleteMode === "filter" &&
-                t.rich("dialog.descFilter", {
-                  host: () => <span className="font-mono font-semibold">{hostQ}</span>,
-                })}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={deleting}>{t("dialog.cancel")}</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={(e) => {
-                e.preventDefault();
-                confirmDelete();
-              }}
-              disabled={deleting}
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-            >
-              {deleting
-                ? t(deleteMode === "all" ? "dialog.purging" : "dialog.deleting")
-                : t(deleteMode === "all" ? "dialog.confirmPurge" : "dialog.confirmDelete")}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <TrafficDetailSheet
+        selected={selected}
+        detail={detail}
+        loading={detailLoading}
+        onClose={() => setSelected(null)}
+      />
+
+      <TrafficDeleteDialog
+        mode={deleteMode}
+        deleting={deleting}
+        totalCount={traffic?.count ?? 0}
+        selectedHosts={selectedHosts}
+        hostFilter={hostQ}
+        onClose={() => setDeleteMode(null)}
+        onConfirm={confirmDelete}
+      />
     </div>
+  );
+}
+
+// useSearchParams must sit under a Suspense boundary for static export.
+export default function TrafficPage() {
+  return (
+    <React.Suspense fallback={<Skeleton className="h-64 w-full" />}>
+      <TrafficPageContent />
+    </React.Suspense>
   );
 }

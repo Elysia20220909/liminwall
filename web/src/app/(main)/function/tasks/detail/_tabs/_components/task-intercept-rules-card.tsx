@@ -8,10 +8,13 @@ import { useTranslations } from "next-intl";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { api } from "@/lib/api";
+import { toneClasses } from "@/lib/status";
 import type { AssetInterceptKind, AssetInterceptRule } from "@/lib/types";
+import { cn } from "@/lib/utils";
+
 import { TASK_INTERCEPT_RULES_CHANGED } from "../../containment";
 
 const TASK_RULE_KIND_OPTIONS: { value: AssetInterceptKind; placeholder: string }[] = [
@@ -24,8 +27,7 @@ const TASK_RULE_KIND_OPTIONS: { value: AssetInterceptKind; placeholder: string }
   { value: "cidr", placeholder: "192.168.0.0/16" },
 ];
 
-// TaskInterceptRulesCard はタスク詳細の概要で「タスク単位の資産インターセプト / 許可ルール」を管理する:
-// 一覧 + 追加 + インライン編集 + 削除 + 使用トグル。ルールは現在のタスクにだけ適用され、グローバル表には入らない。
+// TaskInterceptRulesCard はタスク詳細の概要で「タスク単位の資産インターセプト / 許可ルール」を管理する。
 export function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
   const t = useTranslations("taskDetail.overviewTab");
   const [rules, setRules] = React.useState<AssetInterceptRule[]>([]);
@@ -40,6 +42,13 @@ export function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
   const [editKind, setEditKind] = React.useState<AssetInterceptKind>("fuzzy_domain");
   const [editPattern, setEditPattern] = React.useState("");
   const [editNote, setEditNote] = React.useState("");
+
+  const saveLabel = t.has("action.save") ? t("action.save") : "変更を保存";
+  const cancelLabel = t.has("action.cancel") ? t("action.cancel") : "編集をキャンセル";
+  const editLabel = t.has("action.edit") ? t("action.edit") : "編集";
+  const deleteLabel = t.has("action.delete") ? t("action.delete") : "削除";
+  const actionAria = t.has("rule.actionAria") ? t("rule.actionAria") : "ルールの動作";
+  const kindAria = t.has("rule.kindAria") ? t("rule.kindAria") : "ルールの種類";
 
   const load = React.useCallback(async () => {
     try {
@@ -123,7 +132,6 @@ export function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
     try {
       await api.toggleTaskInterceptRule(taskId, r.id, !r.enabled);
     } catch (e) {
-      // e.g. switching on an allow rule for a public target whose ownership is not verified yet
       setErr((e as Error).message);
       await load();
     }
@@ -134,27 +142,42 @@ export function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="flex items-center gap-2 text-base">
-          <ShieldCheckIcon className="size-4 text-sky-500" /> {t("rule.title")}
-          <span className="text-muted-foreground text-xs font-normal">{t("rule.hint", { count: rules.length })}</span>
+        <CardTitle className="flex flex-wrap items-center gap-2 text-base">
+          <ShieldCheckIcon className="text-muted-foreground size-4" /> {t("rule.title")}
+          <span className="text-muted-foreground text-xs font-normal tabular-nums">
+            {t("rule.hint", { count: rules.length })}
+          </span>
         </CardTitle>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
-        {/* 追加フォーム */}
         <div className="flex flex-wrap items-center gap-2">
-          <NativeSelect size="sm" value={newAction} onChange={(e) => setNewAction(e.target.value as "block" | "allow")}>
-            <NativeSelectOption value="block">{t("rule.block")}</NativeSelectOption>
-            <NativeSelectOption value="allow">{t("rule.allow")}</NativeSelectOption>
-          </NativeSelect>
-          <NativeSelect size="sm" value={newKind} onChange={(e) => setNewKind(e.target.value as AssetInterceptKind)}>
-            {TASK_RULE_KIND_OPTIONS.map((o) => (
-              <NativeSelectOption key={o.value} value={o.value}>
-                {t(`rule.kind.${o.value}`)}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
+          <Select value={newAction} onValueChange={(v) => setNewAction(v as "block" | "allow")} disabled={busy}>
+            <SelectTrigger size="sm" className="h-8 w-32" aria-label={actionAria}>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectGroup>
+                <SelectItem value="block">{t("rule.block")}</SelectItem>
+                <SelectItem value="allow">{t("rule.allow")}</SelectItem>
+              </SelectGroup>
+            </SelectContent>
+          </Select>
+          <Select value={newKind} onValueChange={(v) => setNewKind(v as AssetInterceptKind)} disabled={busy}>
+            <SelectTrigger size="sm" className="h-8 w-44" aria-label={kindAria}>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectGroup>
+                {TASK_RULE_KIND_OPTIONS.map((o) => (
+                  <SelectItem key={o.value} value={o.value}>
+                    {t(`rule.kind.${o.value}`)}
+                  </SelectItem>
+                ))}
+              </SelectGroup>
+            </SelectContent>
+          </Select>
           <Input
-            className="h-7 min-w-56 flex-1 text-sm"
+            className="h-8 min-w-56 flex-1 text-sm"
             placeholder={placeholder}
             value={newPattern}
             onChange={(e) => setNewPattern(e.target.value)}
@@ -164,44 +187,59 @@ export function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
             disabled={busy}
           />
           <Input
-            className="h-7 w-36 text-sm"
+            className="h-8 w-36 text-sm"
             placeholder={t("rule.notePlaceholder")}
             value={newNote}
             onChange={(e) => setNewNote(e.target.value)}
             disabled={busy}
           />
-          <Button size="sm" variant="outline" disabled={busy || !newPattern.trim()} onClick={() => void add()}>
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-8"
+            disabled={busy || !newPattern.trim()}
+            onClick={() => void add()}
+          >
             <PlusIcon className="size-3.5" /> {t("add")}
           </Button>
-          {err && <span className="text-xs text-red-500">{err}</span>}
+          {err && <span className="text-xs [overflow-wrap:anywhere] text-[var(--tone-red)]">{err}</span>}
         </div>
-        {/* ルール一覧 */}
         {rules.length > 0 ? (
-          <div className="flex flex-col gap-1.5">
+          <div className="divide-border border-border divide-y border-t">
             {rules.map((r) =>
               editId === r.id ? (
-                <div key={r.id} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5">
-                  <NativeSelect
-                    size="sm"
+                <div key={r.id} className="flex flex-wrap items-center gap-2 py-2">
+                  <Select
                     value={editAction}
-                    onChange={(e) => setEditAction(e.target.value as "block" | "allow")}
+                    onValueChange={(v) => setEditAction(v as "block" | "allow")}
+                    disabled={busy}
                   >
-                    <NativeSelectOption value="block">{t("rule.block")}</NativeSelectOption>
-                    <NativeSelectOption value="allow">{t("rule.allow")}</NativeSelectOption>
-                  </NativeSelect>
-                  <NativeSelect
-                    size="sm"
-                    value={editKind}
-                    onChange={(e) => setEditKind(e.target.value as AssetInterceptKind)}
-                  >
-                    {TASK_RULE_KIND_OPTIONS.map((o) => (
-                      <NativeSelectOption key={o.value} value={o.value}>
-                        {t(`rule.kind.${o.value}`)}
-                      </NativeSelectOption>
-                    ))}
-                  </NativeSelect>
+                    <SelectTrigger size="sm" className="h-8 w-32" aria-label={actionAria}>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectGroup>
+                        <SelectItem value="block">{t("rule.block")}</SelectItem>
+                        <SelectItem value="allow">{t("rule.allow")}</SelectItem>
+                      </SelectGroup>
+                    </SelectContent>
+                  </Select>
+                  <Select value={editKind} onValueChange={(v) => setEditKind(v as AssetInterceptKind)} disabled={busy}>
+                    <SelectTrigger size="sm" className="h-8 w-44" aria-label={kindAria}>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectGroup>
+                        {TASK_RULE_KIND_OPTIONS.map((o) => (
+                          <SelectItem key={o.value} value={o.value}>
+                            {t(`rule.kind.${o.value}`)}
+                          </SelectItem>
+                        ))}
+                      </SelectGroup>
+                    </SelectContent>
+                  </Select>
                   <Input
-                    className="h-7 min-w-56 flex-1 text-sm"
+                    className="h-8 min-w-56 flex-1 text-sm"
                     value={editPattern}
                     onChange={(e) => setEditPattern(e.target.value)}
                     onKeyDown={(e) => {
@@ -212,65 +250,84 @@ export function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
                     autoFocus
                   />
                   <Input
-                    className="h-7 w-36 text-sm"
+                    className="h-8 w-36 text-sm"
                     placeholder={t("rule.notePlaceholder")}
                     value={editNote}
                     onChange={(e) => setEditNote(e.target.value)}
                     disabled={busy}
                   />
                   <Button
-                    size="sm"
+                    size="icon-sm"
                     variant="ghost"
-                    className="h-6 shrink-0 px-1.5"
+                    className="size-8 shrink-0"
                     disabled={busy || !editPattern.trim()}
+                    aria-label={saveLabel}
+                    title={saveLabel}
                     onClick={() => void saveEdit(r)}
                   >
-                    <CheckIcon className="size-3.5 text-emerald-500" />
+                    <CheckIcon className="size-3.5 text-[var(--tone-green)]" />
                   </Button>
                   <Button
-                    size="sm"
+                    size="icon-sm"
                     variant="ghost"
-                    className="h-6 shrink-0 px-1.5"
+                    className="size-8 shrink-0"
                     disabled={busy}
+                    aria-label={cancelLabel}
+                    title={cancelLabel}
                     onClick={() => setEditId(null)}
                   >
                     <XIcon className="size-3.5" />
                   </Button>
                 </div>
               ) : (
-                <div key={r.id} className="flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm">
+                <div key={r.id} className="flex items-center gap-2 py-2 text-sm">
                   <span
-                    className={`shrink-0 rounded px-1.5 py-0.5 text-xs ${
-                      r.action === "allow"
-                        ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
-                        : "bg-red-500/15 text-red-600 dark:text-red-400"
-                    }`}
+                    className={cn(
+                      "inline-flex shrink-0 items-center rounded-[4px] border px-2 py-0.5 font-mono text-[11px] font-semibold whitespace-nowrap",
+                      r.action === "allow" ? toneClasses.green : toneClasses.red,
+                    )}
                   >
                     {r.action === "allow" ? t("rule.allow") : t("rule.block")}
                   </span>
                   <span className="text-muted-foreground shrink-0 text-xs">{t(`rule.kind.${r.kind}`)}</span>
-                  <code className="bg-muted min-w-0 flex-1 truncate rounded px-1.5 py-0.5 text-xs">{r.pattern}</code>
+                  <code className="bg-muted min-w-0 flex-1 truncate rounded-[4px] px-1.5 py-0.5 font-mono text-xs">
+                    {r.pattern}
+                  </code>
                   {r.note && (
-                    <span className="text-muted-foreground max-w-[120px] shrink-0 truncate text-xs">{r.note}</span>
+                    <span className="text-muted-foreground max-w-[120px] shrink-0 truncate text-xs" title={r.note}>
+                      {r.note}
+                    </span>
                   )}
-                  <Switch checked={r.enabled} onCheckedChange={() => void toggle(r)} />
+                  <Switch
+                    checked={r.enabled}
+                    aria-label={
+                      t.has("rule.toggleAria")
+                        ? t("rule.toggleAria", { pattern: r.pattern })
+                        : `ルール ${r.pattern} の有効化を切り替え`
+                    }
+                    onCheckedChange={() => void toggle(r)}
+                  />
                   <Button
-                    size="sm"
+                    size="icon-sm"
                     variant="ghost"
-                    className="h-6 shrink-0 px-1.5"
+                    className="size-8 shrink-0"
                     disabled={busy}
+                    aria-label={editLabel}
+                    title={editLabel}
                     onClick={() => startEdit(r)}
                   >
                     <PencilIcon className="size-3.5" />
                   </Button>
                   <Button
-                    size="sm"
+                    size="icon-sm"
                     variant="ghost"
-                    className="h-6 shrink-0 px-1.5"
+                    className="size-8 shrink-0"
                     disabled={busy}
+                    aria-label={deleteLabel}
+                    title={deleteLabel}
                     onClick={() => void remove(r)}
                   >
-                    <Trash2Icon className="size-3.5 text-red-500" />
+                    <Trash2Icon className="text-destructive size-3.5" />
                   </Button>
                 </div>
               ),

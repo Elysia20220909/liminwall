@@ -6,7 +6,9 @@ import { useTranslations } from "next-intl";
 
 import { Button } from "@/components/ui/button";
 import { api } from "@/lib/api";
+import { type Tone, toneDot } from "@/lib/status";
 import type { Activity, InterceptExecution } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
 // Resolve one exact persisted call, independently of transcript pagination.
 export function useApprovalFocus({ taskId, conversationId }: { taskId?: string; conversationId?: number }) {
@@ -72,7 +74,7 @@ export function useApprovalHistory(
   const t = useTranslations("approvalFocus");
   const itemsRef = React.useRef(items);
   itemsRef.current = items;
-  const [result, setResult] = React.useState<{ source: InterceptExecution; error?: string }>();
+  const [result, setResult] = React.useState<{ source: InterceptExecution; error?: string } | null>(null);
   React.useEffect(() => {
     if (!source || !loaded) return;
     let cancelled = false;
@@ -100,11 +102,18 @@ export function useApprovalHistory(
       cancelled = true;
     };
   }, [source, loaded, loadPage, mergePage, t]);
+  const matched = Boolean(source && result && result.source === source);
   return {
-    ready: !!source && result?.source === source && !result.error,
-    error: result?.source === source ? result?.error : undefined,
+    ready: matched && !result?.error,
+    error: matched ? result?.error : undefined,
   };
 }
+
+const FOCUS_RAIL: Record<Extract<Tone, "red" | "green" | "blue">, string> = {
+  red: "border-l-[var(--tone-red)]",
+  green: "border-l-[var(--tone-green)]",
+  blue: "border-l-[var(--tone-blue)]",
+};
 
 export function ApprovalExecutionFocus({
   focus,
@@ -117,26 +126,49 @@ export function ApprovalExecutionFocus({
   const { state } = focus;
   if (!state) return null;
   const error = state.error || history.error;
+
+  let tone: Extract<Tone, "red" | "green" | "blue"> = "blue";
+  let message = t("loading", { id: state.id });
+  if (error) {
+    tone = "red";
+    message = t("locateFail", { error });
+  } else if (history.ready) {
+    tone = "green";
+    message = t("expanded", { id: state.id });
+  }
+
+  let closeLabel = t("cancel");
+  if (history.ready) {
+    closeLabel = t.has("dismiss") ? t("dismiss") : "閉じる";
+  }
+
   return (
     <div
-      role="status"
-      className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-xs"
+      role={error ? "alert" : "status"}
+      className={cn(
+        "border-border bg-card flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-l-2 px-4 py-2 text-xs",
+        FOCUS_RAIL[tone],
+      )}
     >
-      <span className={error ? "text-destructive" : "text-muted-foreground"}>
-        {error
-          ? t("locateFail", { error })
-          : history.ready
-            ? t("expanded", { id: state.id })
-            : t("loading", { id: state.id })}
-      </span>
-      <div className="flex gap-2">
+      <div className="flex min-w-0 items-center gap-2">
+        <span aria-hidden="true" className={cn("size-1.5 shrink-0", toneDot[tone])} />
+        <span
+          className={cn(
+            "min-w-0 [overflow-wrap:anywhere] tabular-nums",
+            error ? "text-[var(--tone-red)]" : "text-muted-foreground",
+          )}
+        >
+          {message}
+        </span>
+      </div>
+      <div className="flex shrink-0 gap-2">
         {error ? (
           <Button size="sm" variant="outline" onClick={focus.retry}>
             {t("retry")}
           </Button>
         ) : null}
         <Button size="sm" variant="ghost" onClick={focus.close}>
-          {t("cancel")}
+          {closeLabel}
         </Button>
       </div>
     </div>

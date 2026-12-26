@@ -6,80 +6,148 @@ import Link from "next/link";
 
 import {
   ActivityIcon,
-  ArrowUpRightIcon,
+  AlertTriangleIcon,
+  ArrowLeftIcon,
   BugIcon,
   NetworkIcon,
+  ShieldIcon,
   TargetIcon,
   ZapIcon,
 } from "lucide-react";
 import { useTranslations } from "next-intl";
 
-import { Badge } from "@/components/ui/badge";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import type { ChartConfig } from "@/components/ui/chart";
+import { OFFENSIVE } from "@/config/app-config";
 import { api } from "@/lib/api";
 import type {
   Activity,
-  Agent,
   ConvTokenSummary,
   Finding,
   InterceptPending,
   LLMProfile,
-  MCPServer,
   Settings,
-  SkillItem,
   Stats,
   Task,
-  TokenTotal,
-  Tool,
   TrafficExchange,
   UsageStats,
 } from "@/lib/types";
-import { cn } from "@/lib/utils";
 
 import { OffensiveBottomRows } from "./_components/offensive-bottom-rows";
 import { fmtRel, fmtTokens, LiveDot, type TokenBucket } from "./_components/offensive-helpers";
 import { OffensiveTokenCard } from "./_components/offensive-token-card";
 
+function errMessage(reason: unknown): string {
+  return reason instanceof Error ? reason.message : String(reason);
+}
 
-export default function OffensivePage() {
+function OffensiveDefenseOnlyGuard() {
+  const t = useTranslations("dashboard");
+  const ta = useTranslations("Aegis");
+  const guardTitle = t.has("defenseOnlyTitle") ? t("defenseOnlyTitle") : "攻撃シミュレーションは無効です";
+  const guardDesc = t.has("defenseOnlyDescription")
+    ? t("defenseOnlyDescription")
+    : "このビルドは Defense-Only（RFC 0003）構成のため、攻撃シミュレーションおよび診断ダッシュボード API の取得を無効化しています。アラート・侵害調査へ移動して防御運用を続けてください。";
+  const backLabel = t.has("backToDefensive") ? t("backToDefensive") : "アラート・侵害調査へ戻る";
+
+  return (
+    <div className="mx-auto flex w-full max-w-4xl min-w-0 flex-1 flex-col gap-5">
+      <div className="lw-spec-bar border-border rounded-[8px] border">
+        <span className="text-foreground inline-flex items-center gap-2 font-semibold">
+          <span aria-hidden="true" className="lw-pip" style={{ ["--badge-accent" as string]: "var(--accent-brand)" }} />
+          <span>DEFENSE-ONLY · RFC 0003</span>
+        </span>
+        <span>OFFENSIVE_ROUTES: DISABLED</span>
+      </div>
+
+      <div className="space-y-1">
+        <h1 className="text-2xl font-semibold tracking-tight">{ta("nav.offensive-overview")}</h1>
+        <p className="text-muted-foreground text-sm">{guardTitle}</p>
+      </div>
+
+      <Card className="border-input border-l-2 border-l-[var(--accent-brand)]">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-base">
+            <ShieldIcon className="size-4 shrink-0 text-[var(--accent-brand)]" aria-hidden="true" />
+            {guardTitle}
+          </CardTitle>
+          <CardDescription className="text-sm leading-relaxed">{guardDesc}</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <Button asChild size="sm">
+            <Link href="/defensive/">
+              <ArrowLeftIcon className="size-4" aria-hidden="true" />
+              {backLabel}
+            </Link>
+          </Button>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+function OffensiveConsoleContent() {
   const t = useTranslations("dashboard");
   const ta = useTranslations("Aegis");
   const tStatus = useTranslations("status");
+
   const rel = (ts?: string | number) => {
     const v = fmtRel(ts);
     return v === null ? "—" : t("ago", { value: v });
   };
+
   const dailyTrendConfig = React.useMemo(
     () =>
       ({
-        input: { label: t("chartInput"), color: "hsl(217 91% 60%)" },
-        output: { label: t("chartOutput"), color: "hsl(263 70% 60%)" },
-        cacheRead: { label: t("chartCacheRead"), color: "hsl(160 60% 45%)" },
+        uncachedInput: { label: t("inputUncached"), color: "var(--chart-1)" },
+        output: { label: t("chartOutput"), color: "var(--tone-violet)" },
+        cacheRead: { label: t("chartCacheRead"), color: "var(--tone-green)" },
       }) satisfies ChartConfig,
     [t],
   );
 
   // data state
   const [tasks, setTasks] = React.useState<Task[]>([]);
+  const [tasksLoaded, setTasksLoaded] = React.useState(false);
   const [findings, setFindings] = React.useState<Finding[]>([]);
+  const [findingsLoaded, setFindingsLoaded] = React.useState(false);
   const [stats, setStats] = React.useState<Stats | null>(null);
+  const [statsLoaded, setStatsLoaded] = React.useState(false);
   const [settings, setSettings] = React.useState<Settings | null>(null);
+  const [settingsLoaded, setSettingsLoaded] = React.useState(false);
   const [pending, setPending] = React.useState<InterceptPending[]>([]);
+  const [pendingLoaded, setPendingLoaded] = React.useState(false);
   const [activity, setActivity] = React.useState<Activity[]>([]);
-  const [tokens, setTokens] = React.useState<TokenTotal | null>(null);
+  const [activityLoaded, setActivityLoaded] = React.useState(false);
   const [convTokens, setConvTokens] = React.useState<ConvTokenSummary[]>([]);
+  const [convTokensLoaded, setConvTokensLoaded] = React.useState(false);
   const [usageStats, setUsageStats] = React.useState<UsageStats | null>(null);
+  const [usageStatsLoaded, setUsageStatsLoaded] = React.useState(false);
   const [assetCounts, setAssetCounts] = React.useState<Record<string, number>>({});
+  const [assetsLoaded, setAssetsLoaded] = React.useState(false);
   const [traffic, setTraffic] = React.useState<TrafficExchange[]>([]);
-  const [agents, setAgents] = React.useState<Agent[]>([]);
-  const [mcpServers, setMcpServers] = React.useState<MCPServer[]>([]);
-  const [skills, setSkills] = React.useState<SkillItem[]>([]);
-  const [tools, setTools] = React.useState<Tool[]>([]);
+  const [trafficLoaded, setTrafficLoaded] = React.useState(false);
   const [llmProfiles, setLLMProfiles] = React.useState<LLMProfile[]>([]);
 
-  // The task list is the most expensive dashboard source. Poll it independently
-  // so a large history cannot hold back every other dashboard panel.
+  // Per-endpoint error tracking so failures are surfaced without silently faking healthy states.
+  const [pollErrors, setPollErrors] = React.useState<Record<string, string>>({});
+
+  const updateError = React.useCallback((key: string, message: string | null) => {
+    setPollErrors((prev) => {
+      if (message === null) {
+        if (!(key in prev)) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      }
+      if (prev[key] === message) return prev;
+      return { ...prev, [key]: message };
+    });
+  }, []);
+
+  // Poll tasks independently so large histories cannot delay fast operational panels.
   React.useEffect(() => {
     let alive = true;
     let loading = false;
@@ -95,21 +163,26 @@ export default function OffensivePage() {
           signature = nextSignature;
           setTasks(tr.tasks);
         }
-      } catch {
-        /* transient errors — next poll retries */
+        setTasksLoaded(true);
+        updateError("tasks", null);
+      } catch (err) {
+        if (!alive) return;
+        updateError("tasks", errMessage(err));
       } finally {
         loading = false;
       }
     };
     void load();
-    const t = setInterval(load, 5000);
+    const timer = setInterval(() => {
+      void load();
+    }, 5000);
     return () => {
       alive = false;
-      clearInterval(t);
+      clearInterval(timer);
     };
-  }, []);
+  }, [updateError]);
 
-  // The remaining fast sources stay batched so one poll causes a single render.
+  // Fast operational sources: settled independently so one failing endpoint cannot blank others.
   React.useEffect(() => {
     let alive = true;
     let loading = false;
@@ -117,78 +190,142 @@ export default function OffensivePage() {
       if (loading) return;
       loading = true;
       try {
-        const [findings, stats, settings, pending, activity, tokens, conversationTokens] = await Promise.all([
+        const [findingsRes, statsRes, settingsRes, pendingRes, activityRes, convTokensRes] = await Promise.allSettled([
           api.findings(),
           api.stats(),
           api.settings(),
           api.interceptPending(),
           api.activity(undefined, { limit: 30 }),
-          api.tokenStats(),
           api.conversationTokens(),
         ]);
         if (!alive) return;
-        setFindings(findings);
-        setStats(stats);
-        setSettings(settings);
-        setPending(pending);
-        setActivity(activity.items);
-        setTokens(tokens.total ?? null);
-        setConvTokens(conversationTokens);
-      } catch {
-        // Preserve stale data and retry on the next interval.
+
+        if (findingsRes.status === "fulfilled") {
+          setFindings(findingsRes.value);
+          setFindingsLoaded(true);
+          updateError("findings", null);
+        } else {
+          updateError("findings", errMessage(findingsRes.reason));
+        }
+
+        if (statsRes.status === "fulfilled") {
+          setStats(statsRes.value);
+          setStatsLoaded(true);
+          updateError("stats", null);
+        } else {
+          updateError("stats", errMessage(statsRes.reason));
+        }
+
+        if (settingsRes.status === "fulfilled") {
+          setSettings(settingsRes.value);
+          setSettingsLoaded(true);
+          updateError("settings", null);
+        } else {
+          updateError("settings", errMessage(settingsRes.reason));
+        }
+
+        if (pendingRes.status === "fulfilled") {
+          setPending(pendingRes.value);
+          setPendingLoaded(true);
+          updateError("pending", null);
+        } else {
+          updateError("pending", errMessage(pendingRes.reason));
+        }
+
+        if (activityRes.status === "fulfilled") {
+          setActivity(activityRes.value.items);
+          setActivityLoaded(true);
+          updateError("activity", null);
+        } else {
+          updateError("activity", errMessage(activityRes.reason));
+        }
+
+        if (convTokensRes.status === "fulfilled") {
+          setConvTokens(convTokensRes.value);
+          setConvTokensLoaded(true);
+          updateError("conversationTokens", null);
+        } else {
+          updateError("conversationTokens", errMessage(convTokensRes.reason));
+        }
       } finally {
         loading = false;
       }
     };
     void load();
-    const timer = setInterval(load, 5000);
+    const timer = setInterval(() => {
+      void load();
+    }, 5000);
     return () => {
       alive = false;
       clearInterval(timer);
     };
-  }, []);
+  }, [updateError]);
 
-  // slow poll: traffic, assets, system-static (every 15s)
+  // Slow poll: traffic, assets, LLM profiles, and usage ledger (every 15s).
   React.useEffect(() => {
     let alive = true;
+    let loading = false;
     const load = async () => {
+      if (loading) return;
+      loading = true;
       try {
-        const [traf, counts, agentList, mcpList, skillList, toolList, profileList, usage] = await Promise.all([
+        const [trafficRes, countsRes, profilesRes, usageRes] = await Promise.allSettled([
           api.traffic(0, 50),
           api.assetCounts(),
-          api.agents(),
-          api.mcpServers(),
-          api.skills(),
-          api.tools(),
           api.llmProfiles(),
           api.usageStats(365),
         ]);
         if (!alive) return;
-        setTraffic(traf.exchanges ?? []);
-        setAssetCounts(counts ?? {});
-        setAgents(agentList);
-        setMcpServers(mcpList);
-        setSkills(skillList);
-        setTools(toolList);
-        setLLMProfiles(profileList);
-        setUsageStats(usage);
-      } catch {
-        /* transient errors */
+
+        if (trafficRes.status === "fulfilled") {
+          setTraffic(trafficRes.value.exchanges ?? []);
+          setTrafficLoaded(true);
+          updateError("traffic", null);
+        } else {
+          updateError("traffic", errMessage(trafficRes.reason));
+        }
+
+        if (countsRes.status === "fulfilled") {
+          setAssetCounts(countsRes.value ?? {});
+          setAssetsLoaded(true);
+          updateError("assets", null);
+        } else {
+          updateError("assets", errMessage(countsRes.reason));
+        }
+
+        if (profilesRes.status === "fulfilled") {
+          setLLMProfiles(profilesRes.value);
+          updateError("llmProfiles", null);
+        } else {
+          updateError("llmProfiles", errMessage(profilesRes.reason));
+        }
+
+        if (usageRes.status === "fulfilled") {
+          setUsageStats(usageRes.value);
+          setUsageStatsLoaded(true);
+          updateError("usageStats", null);
+        } else {
+          updateError("usageStats", errMessage(usageRes.reason));
+        }
+      } finally {
+        loading = false;
       }
     };
     void load();
-    const t = setInterval(load, 15000);
+    const timer = setInterval(() => {
+      void load();
+    }, 15000);
     return () => {
       alive = false;
-      clearInterval(t);
+      clearInterval(timer);
     };
-  }, []);
+  }, [updateError]);
 
   // ── derived ───────────────────────────────────────────────────────────────
 
   const tasksByStatus = React.useMemo(() => {
     const m: Record<string, number> = {};
-    for (const t of tasks) m[t.status] = (m[t.status] ?? 0) + 1;
+    for (const taskItem of tasks) m[taskItem.status] = (m[taskItem.status] ?? 0) + 1;
     return m;
   }, [tasks]);
 
@@ -224,17 +361,17 @@ export default function OffensivePage() {
 
   const totalAssets = React.useMemo(() => Object.values(assetCounts).reduce((a, b) => a + b, 0), [assetCounts]);
 
-  // asset type breakdown
-  const assetByType = React.useMemo(() => {
-    return Object.entries(assetCounts)
-      .filter(([, n]) => n > 0)
-      .sort(([, a], [, b]) => b - a)
-      .slice(0, 8);
-  }, [assetCounts]);
+  const assetByType = React.useMemo(
+    () =>
+      Object.entries(assetCounts)
+        .filter(([, n]) => n > 0)
+        .sort(([, a], [, b]) => b - a)
+        .slice(0, 8),
+    [assetCounts],
+  );
 
   const assetMax = assetByType[0]?.[1] ?? 1;
 
-  // traffic status code breakdown
   const trafficByCodes = React.useMemo(() => {
     const m: Record<number, number> = {};
     for (const e of traffic) {
@@ -247,34 +384,25 @@ export default function OffensivePage() {
   }, [traffic]);
 
   const trafficMax = Math.max(...trafficByCodes.map((x) => x.n), 1);
-  const recentTraffic = [...traffic].sort((a, b) => Date.parse(b.ts) - Date.parse(a.ts)).slice(0, 5);
+  const recentTraffic = React.useMemo(
+    () => [...traffic].sort((a, b) => Date.parse(b.ts) - Date.parse(a.ts)).slice(0, 5),
+    [traffic],
+  );
 
-  // system
   const activeProfile = llmProfiles.find((p) => p.is_default);
-  const enabledTools = tools.filter((t) => t.enabled);
   const pendingCount = pending.length;
-
-  // ── token stats per LLM profile ──────────────────────────────────────────
-  // tasks whose llm_profile_id is null/undefined used the active default profile
   const defaultProfileId = activeProfile ? Number(activeProfile.id) : null;
 
-  // 数据源开关：旧版 = activity（task.tokens + 会话），新版 = llm_usage 计量账本。
   const [tokenVersion, setTokenVersion] = React.useState<"old" | "new">("old");
-  // selected profile tab: "all" = 全部; number = specific profile id
   const [tokenTab, setTokenTab] = React.useState<number | null | "all">("all");
-  // day range for the daily bar chart
   const [tokenDays, setTokenDays] = React.useState<7 | 30 | 90 | 180 | 365>(30);
 
-  // profile 名 → id，用于把 llm_usage 的 profile_name 映射到现有 profile 分栏。
   const profileIdByName = React.useMemo(() => {
     const m = new Map<string, number>();
     for (const p of llmProfiles) m.set(p.name, Number(p.id));
     return m;
   }, [llmProfiles]);
 
-  
-
-  // 旧版：按 profile 归桶（来自 activity 的 task.tokens + 会话用量）。
   const tokenByProfileOld = React.useMemo<Map<number | null, TokenBucket>>(() => {
     const m = new Map<number | null, TokenBucket>();
     const fold = (key: number | null, inp: number, out: number, cr: number, cw: number, addTask: boolean) => {
@@ -287,13 +415,13 @@ export default function OffensivePage() {
         taskCount: prev.taskCount + (addTask ? 1 : 0),
       });
     };
-    for (const t of tasks) {
+    for (const taskItem of tasks) {
       fold(
-        t.llm_profile_id ?? defaultProfileId,
-        t.tokens?.input_tokens ?? 0,
-        t.tokens?.output_tokens ?? 0,
-        t.tokens?.cache_read_tokens ?? 0,
-        t.tokens?.cache_write_tokens ?? 0,
+        taskItem.llm_profile_id ?? defaultProfileId,
+        taskItem.tokens?.input_tokens ?? 0,
+        taskItem.tokens?.output_tokens ?? 0,
+        taskItem.tokens?.cache_read_tokens ?? 0,
+        taskItem.tokens?.cache_write_tokens ?? 0,
         true,
       );
     }
@@ -310,11 +438,9 @@ export default function OffensivePage() {
     return m;
   }, [tasks, convTokens, defaultProfileId]);
 
-  // 新版：按 profile 归桶（来自 llm_usage 全局聚合，逐次调用精确）。
   const tokenByProfileNew = React.useMemo<Map<number | null, TokenBucket>>(() => {
     const m = new Map<number | null, TokenBucket>();
     for (const p of usageStats?.by_profile ?? []) {
-      // 未匹配到现有 profile（改名/删除/空名）→ 落到默认桶，仍计入「全部」。
       const key = profileIdByName.get(p.profile_name) ?? defaultProfileId;
       const prev = m.get(key) ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, taskCount: 0 };
       m.set(key, {
@@ -329,14 +455,15 @@ export default function OffensivePage() {
   }, [usageStats, profileIdByName, defaultProfileId]);
 
   const tokenByProfile = tokenVersion === "new" ? tokenByProfileNew : tokenByProfileOld;
+  const tokenDataLoaded = tokenVersion === "new" ? usageStatsLoaded : tasksLoaded || convTokensLoaded;
 
   const displayedTokens = React.useMemo(() => {
     if (tokenTab === "all") {
-      let input = 0,
-        output = 0,
-        cacheRead = 0,
-        cacheWrite = 0,
-        taskCount = 0;
+      let input = 0;
+      let output = 0;
+      let cacheRead = 0;
+      let cacheWrite = 0;
+      let taskCount = 0;
       for (const v of tokenByProfile.values()) {
         input += v.input;
         output += v.output;
@@ -346,13 +473,12 @@ export default function OffensivePage() {
       }
       return { input, output, cacheRead, cacheWrite, taskCount };
     }
-    const v = tokenByProfile.get(tokenTab as number | null);
+    const v = tokenByProfile.get(tokenTab);
     return v
       ? { input: v.input, output: v.output, cacheRead: v.cacheRead, cacheWrite: v.cacheWrite, taskCount: v.taskCount }
       : { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, taskCount: 0 };
   }, [tokenTab, tokenByProfile]);
 
-  // 旧版每日：把任务/会话的总量按其创建日期归桶（近似，非真实每日消耗）。
   const dailyTokenDataOld = React.useMemo(() => {
     const now = new Date();
     now.setDate(now.getDate() - tokenDays);
@@ -363,13 +489,13 @@ export default function OffensivePage() {
       const prev = m.get(date) ?? { input: 0, output: 0, cacheRead: 0 };
       m.set(date, { input: prev.input + inp, output: prev.output + out, cacheRead: prev.cacheRead + cr });
     };
-    for (const t of tasks) {
-      if (tokenTab !== "all" && (t.llm_profile_id ?? defaultProfileId) !== tokenTab) continue;
+    for (const taskItem of tasks) {
+      if (tokenTab !== "all" && (taskItem.llm_profile_id ?? defaultProfileId) !== tokenTab) continue;
       fold(
-        t.created_at.slice(0, 10),
-        t.tokens?.input_tokens ?? 0,
-        t.tokens?.output_tokens ?? 0,
-        t.tokens?.cache_read_tokens ?? 0,
+        taskItem.created_at.slice(0, 10),
+        taskItem.tokens?.input_tokens ?? 0,
+        taskItem.tokens?.output_tokens ?? 0,
+        taskItem.tokens?.cache_read_tokens ?? 0,
       );
     }
     for (const c of convTokens) {
@@ -379,7 +505,6 @@ export default function OffensivePage() {
     return [...m.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([date, v]) => ({ date: date.slice(5), ...v }));
   }, [tasks, convTokens, tokenDays, tokenTab, defaultProfileId]);
 
-  // 新版每日：来自 llm_usage 的真实每日消耗（ts 是实际调用时刻）。
   const dailyTokenDataNew = React.useMemo(() => {
     const now = new Date();
     now.setDate(now.getDate() - tokenDays);
@@ -400,96 +525,136 @@ export default function OffensivePage() {
 
   const dailyTokenData = tokenVersion === "new" ? dailyTokenDataNew : dailyTokenDataOld;
 
-  // ── render ────────────────────────────────────────────────────────────────
+  const errorEntries = Object.entries(pollErrors);
+  const errorDetail = errorEntries.map(([k, msg]) => `${k}: ${msg}`).join(" / ");
+  const loadErrorMessage =
+    errorEntries.length > 0
+      ? t.has("loadErrorBanner")
+        ? t("loadErrorBanner", { detail: errorDetail })
+        : `一部の診断データの取得に失敗しました（${errorDetail}）。前回の正常データを維持して再試行します。`
+      : null;
+
+  const totalDisplayedTokens = displayedTokens.input + displayedTokens.output;
 
   return (
-    <div className="flex flex-1 flex-col gap-4 pb-6">
-      {/* ── Header ── */}
-      <div>
-        <div>
-          <h1 className="text-lg font-semibold tracking-tight">{ta("nav.offensive-overview")}</h1>
-          <p className="text-muted-foreground text-xs">{t("subtitle")}</p>
-        </div>
+    <div className="mx-auto flex w-full max-w-7xl min-w-0 flex-1 flex-col gap-5">
+      {/* ── Build boundary spec bar ── */}
+      <div className="lw-spec-bar border-border rounded-[8px] border">
+        <span className="text-foreground inline-flex items-center gap-2 font-semibold">
+          <span aria-hidden="true" className="lw-pip" style={{ ["--badge-accent" as string]: "var(--ice-black)" }} />
+          <span>FULL BUILD · RFC 0004</span>
+        </span>
+        <span className="tabular-nums">OFFENSIVE_SIMULATION: ENABLED · POLL: 5s / 15s</span>
       </div>
+
+      {/* ── Header ── */}
+      <div className="space-y-1">
+        <h1 className="text-2xl font-semibold tracking-tight">{ta("nav.offensive-overview")}</h1>
+        <p className="text-muted-foreground text-sm">{t("subtitle")}</p>
+      </div>
+
+      {/* ── Load error banner ── */}
+      {loadErrorMessage ? (
+        <Alert variant="destructive" className="border-input border-l-2 border-l-[var(--tone-red)]">
+          <AlertTriangleIcon className="size-4" aria-hidden="true" />
+          <AlertDescription className="text-xs [overflow-wrap:anywhere]">{loadErrorMessage}</AlertDescription>
+        </Alert>
+      ) : null}
 
       {/* ── Row 1: 5 stat cards ── */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-        {/* 活跃任务 */}
-        <Card className="gap-1">
+        {/* アクティブタスク */}
+        <Card className="min-w-0 gap-1">
           <CardHeader className="pb-0">
-            <div className="text-muted-foreground flex items-center gap-1.5 text-[10px]">
-              <TargetIcon className="size-3" /> {t("activeTasks")}
+            <div className="text-muted-foreground flex items-center gap-1.5 text-[11px]">
+              <TargetIcon className="size-3.5 shrink-0" aria-hidden="true" /> {t("activeTasks")}
             </div>
-            <div className="flex items-baseline gap-1.5">
-              <span className="text-2xl font-semibold tabular-nums">{tasksByStatus.running ?? 0}</span>
-              <span className="text-muted-foreground text-xs">/ {tasks.length}</span>
+            <div className="flex items-baseline gap-1.5 font-mono tabular-nums">
+              <span className="text-2xl font-semibold">{tasksLoaded ? (tasksByStatus.running ?? 0) : "—"}</span>
+              <span className="text-muted-foreground text-xs">/ {tasksLoaded ? tasks.length : "—"}</span>
             </div>
           </CardHeader>
-          <CardContent className="flex flex-wrap gap-x-2.5 gap-y-0.5 text-[10px] tabular-nums">
-            {(tasksByStatus.running ?? 0) > 0 && (
-              <span className="font-medium text-[var(--tone-blue)]">
-                {t("statExplore")} {tasksByStatus.running}
-              </span>
+          <CardContent className="flex flex-wrap gap-x-2.5 gap-y-0.5 text-[11px] tabular-nums">
+            {!tasksLoaded ? (
+              <span className="text-muted-foreground">—</span>
+            ) : (
+              <>
+                {(tasksByStatus.running ?? 0) > 0 ? (
+                  <span className="font-medium text-[var(--tone-blue)]">
+                    {t("statExplore")} {tasksByStatus.running}
+                  </span>
+                ) : null}
+                {(tasksByStatus.paused ?? 0) > 0 ? (
+                  <span className="font-medium text-[var(--tone-amber)]">
+                    {t("statPaused")} {tasksByStatus.paused}
+                  </span>
+                ) : null}
+                {(tasksByStatus.done ?? 0) > 0 ? (
+                  <span className="font-medium text-[var(--tone-green)]">
+                    {t("statDone")} {tasksByStatus.done}
+                  </span>
+                ) : null}
+                {tasks.length === 0 ? <span className="text-muted-foreground">{t("noTasks")}</span> : null}
+              </>
             )}
-            {(tasksByStatus.paused ?? 0) > 0 && (
-              <span className="font-medium text-[var(--tone-amber)]">
-                {t("statPaused")} {tasksByStatus.paused}
-              </span>
-            )}
-            {(tasksByStatus.done ?? 0) > 0 && (
-              <span className="font-medium text-[var(--tone-green)]">
-                {t("statDone")} {tasksByStatus.done}
-              </span>
-            )}
-            {tasks.length === 0 && <span className="text-muted-foreground">{t("noTasks")}</span>}
           </CardContent>
         </Card>
 
-        {/* 确认发现 */}
-        <Card className="gap-1">
+        {/* 確認済みの脆弱性 */}
+        <Card className="min-w-0 gap-1">
           <CardHeader className="pb-0">
-            <div className="text-muted-foreground flex items-center gap-1.5 text-[10px]">
-              <BugIcon className="size-3" /> {t("confirmedFindings")}
+            <div className="text-muted-foreground flex items-center gap-1.5 text-[11px]">
+              <BugIcon className="size-3.5 shrink-0" aria-hidden="true" /> {t("confirmedFindings")}
             </div>
-            <div className="text-2xl font-semibold tabular-nums">{findings.length}</div>
+            <div className="font-mono text-2xl font-semibold tabular-nums">
+              {findingsLoaded ? findings.length : "—"}
+            </div>
           </CardHeader>
-          <CardContent className="flex flex-wrap gap-2.5 text-[10px] tabular-nums">
-            <span className="font-semibold text-[var(--tone-red)]">
-              {tStatus("severity.critical")} {findingsBySev.critical}
-            </span>
-            <span className="font-medium text-[var(--tone-red)]">
-              {tStatus("severity.high")} {findingsBySev.high}
-            </span>
-            <span className="font-medium text-[var(--tone-amber)]">
-              {tStatus("severity.medium")} {findingsBySev.medium}
-            </span>
-            <span className="text-muted-foreground">
-              {tStatus("severity.low")} {findingsBySev.low}
-            </span>
+          <CardContent className="flex flex-wrap gap-x-2.5 gap-y-0.5 text-[11px] tabular-nums">
+            {!findingsLoaded ? (
+              <span className="text-muted-foreground">—</span>
+            ) : (
+              <>
+                <span className="font-semibold text-[var(--tone-rose)]">
+                  {tStatus("severity.critical")} {findingsBySev.critical}
+                </span>
+                <span className="font-medium text-[var(--tone-red)]">
+                  {tStatus("severity.high")} {findingsBySev.high}
+                </span>
+                <span className="font-medium text-[var(--tone-amber)]">
+                  {tStatus("severity.medium")} {findingsBySev.medium}
+                </span>
+                <span className="text-muted-foreground">
+                  {tStatus("severity.low")} {findingsBySev.low}
+                </span>
+              </>
+            )}
           </CardContent>
         </Card>
 
-        {/* 资产节点 */}
-        <Card className="gap-1">
+        {/* 資産ノード */}
+        <Card className="min-w-0 gap-1">
           <CardHeader className="pb-0">
-            <div className="text-muted-foreground flex items-center gap-1.5 text-[10px]">
-              <NetworkIcon className="size-3" /> {t("assetNodes")}
+            <div className="text-muted-foreground flex items-center gap-1.5 text-[11px]">
+              <NetworkIcon className="size-3.5 shrink-0" aria-hidden="true" /> {t("assetNodes")}
             </div>
-            <div className="text-2xl font-semibold tabular-nums">{totalAssets}</div>
+            <div className="font-mono text-2xl font-semibold tabular-nums">{assetsLoaded ? totalAssets : "—"}</div>
           </CardHeader>
-          <CardContent className="text-muted-foreground text-[10px]">{t("crossTaskShared")}</CardContent>
+          <CardContent className="text-muted-foreground text-[11px]">{t("crossTaskShared")}</CardContent>
         </Card>
 
-        {/* 流量交互 */}
-        <Card className="gap-1">
+        {/* トラフィック */}
+        <Card className="min-w-0 gap-1">
           <CardHeader className="pb-0">
-            <div className="text-muted-foreground flex items-center gap-1.5 text-[10px]">
-              <ActivityIcon className="size-3" /> {t("trafficExchanges")}
+            <div className="text-muted-foreground flex items-center gap-1.5 text-[11px]">
+              <ActivityIcon className="size-3.5 shrink-0" aria-hidden="true" /> {t("trafficExchanges")}
             </div>
-            <div className="text-2xl font-semibold tabular-nums">{traffic.length}</div>
+            <div className="font-mono text-2xl font-semibold tabular-nums">{trafficLoaded ? traffic.length : "—"}</div>
           </CardHeader>
-          <CardContent className="text-muted-foreground flex items-center gap-1.5 text-[10px]">
-            {settings?.traffic_capture ? (
+          <CardContent className="text-muted-foreground flex items-center gap-1.5 text-[11px]">
+            {!settingsLoaded ? (
+              <span>—</span>
+            ) : settings?.traffic_capture ? (
               <>
                 <LiveDot />
                 <span>{t("recording")}</span>
@@ -500,26 +665,27 @@ export default function OffensivePage() {
           </CardContent>
         </Card>
 
-        {/* LLM 用量 */}
-        <Card className="gap-1">
+        {/* Token 使用量 */}
+        <Card className="col-span-2 min-w-0 gap-1 sm:col-span-1">
           <CardHeader className="pb-0">
-            <div className="text-muted-foreground flex items-center gap-1.5 text-[10px]">
-              <ZapIcon className="size-3" /> {t("tokenUsage")}
+            <div className="text-muted-foreground flex items-center gap-1.5 text-[11px]">
+              <ZapIcon className="size-3.5 shrink-0" aria-hidden="true" /> {t("tokenUsage")}
             </div>
-            <div className="text-2xl font-semibold tabular-nums">
-              {fmtTokens(displayedTokens.input + displayedTokens.output) || "—"}
+            <div className="font-mono text-2xl font-semibold tabular-nums">
+              {tokenDataLoaded ? fmtTokens(totalDisplayedTokens) : "—"}
             </div>
           </CardHeader>
-          <CardContent className="text-muted-foreground text-[10px]">
-            {t("statTokenDetail", {
-              input: fmtTokens(displayedTokens.input),
-              cache: fmtTokens(displayedTokens.cacheRead),
-              output: fmtTokens(displayedTokens.output),
-            })}
+          <CardContent className="text-muted-foreground text-[11px] [overflow-wrap:anywhere] tabular-nums">
+            {tokenDataLoaded
+              ? t("statTokenDetail", {
+                  input: fmtTokens(displayedTokens.input),
+                  cache: fmtTokens(displayedTokens.cacheRead),
+                  output: fmtTokens(displayedTokens.output),
+                })
+              : "—"}
           </CardContent>
         </Card>
       </div>
-
 
       <OffensiveTokenCard
         tokenVersion={tokenVersion}
@@ -532,6 +698,7 @@ export default function OffensivePage() {
         tokenByProfile={tokenByProfile}
         defaultProfileId={defaultProfileId}
         displayedTokens={displayedTokens}
+        tokenDataLoaded={tokenDataLoaded}
         dailyTokenData={dailyTokenData}
         dailyTrendConfig={dailyTrendConfig}
       />
@@ -539,23 +706,39 @@ export default function OffensivePage() {
       <OffensiveBottomRows
         activity={activity}
         recentActivity={recentActivity}
+        activityLoaded={activityLoaded}
         recentFindings={recentFindings}
+        findingsLoaded={findingsLoaded}
         tasks={tasks}
         sortedTasks={sortedTasks}
+        tasksLoaded={tasksLoaded}
         assetByType={assetByType}
         assetMax={assetMax}
         totalAssets={totalAssets}
+        assetsLoaded={assetsLoaded}
         traffic={traffic}
         trafficByCodes={trafficByCodes}
         trafficMax={trafficMax}
         recentTraffic={recentTraffic}
+        trafficLoaded={trafficLoaded}
         stats={stats}
+        statsLoaded={statsLoaded}
         settings={settings}
+        settingsLoaded={settingsLoaded}
         activeProfile={activeProfile}
         pending={pending}
         pendingCount={pendingCount}
+        pendingLoaded={pendingLoaded}
+        pendingError={pollErrors.pending ?? null}
         rel={rel}
       />
     </div>
   );
+}
+
+export default function OffensivePage() {
+  if (!OFFENSIVE) {
+    return <OffensiveDefenseOnlyGuard />;
+  }
+  return <OffensiveConsoleContent />;
 }

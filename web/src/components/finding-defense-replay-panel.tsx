@@ -7,8 +7,8 @@ import { useTranslations } from "next-intl";
 import { toast } from "sonner";
 
 import { DefenseReplayBadge } from "@/components/defense-state-badge";
+import { StatusBadge } from "@/components/status-badge";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -18,6 +18,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { HttpError } from "@/lib/api";
+import { fmtDateTime } from "@/lib/format";
 import { type DefenseReplay, type FindingDefense, purpleApi } from "@/lib/purple-api";
 
 const MAX_LOG_BYTES = 1024 * 1024;
@@ -35,7 +36,7 @@ function ReplayResultDetails({ run }: { run: DefenseReplay }) {
   );
   return (
     <div className="flex flex-col gap-3">
-      <p className="text-xs text-muted-foreground">{t("scope")}</p>
+      <p className="text-muted-foreground text-xs">{t("scope")}</p>
       <Table>
         <TableHeader>
           <TableRow>
@@ -50,34 +51,44 @@ function ReplayResultDetails({ run }: { run: DefenseReplay }) {
           {(["target", "control"] as const).map((dataset) => (
             <TableRow key={dataset}>
               <TableCell>{t(dataset)}</TableCell>
-              <TableCell>{run.result[dataset].total}</TableCell>
+              <TableCell className="tabular-nums">{run.result[dataset].total}</TableCell>
               <TableCell
-                className={dataset === "control" && run.result[dataset].matched ? "text-destructive" : undefined}
+                className={
+                  dataset === "control" && run.result[dataset].matched
+                    ? "font-semibold text-[var(--tone-red)] tabular-nums"
+                    : "tabular-nums"
+                }
               >
                 {run.result[dataset].matched}
               </TableCell>
               <TableCell
-                className={dataset === "target" && run.result[dataset].missed ? "text-destructive" : undefined}
+                className={
+                  dataset === "target" && run.result[dataset].missed
+                    ? "font-semibold text-[var(--tone-red)] tabular-nums"
+                    : "tabular-nums"
+                }
               >
                 {run.result[dataset].missed}
               </TableCell>
-              <TableCell>{run.result[dataset].inconclusive}</TableCell>
+              <TableCell className="tabular-nums">{run.result[dataset].inconclusive}</TableCell>
             </TableRow>
           ))}
         </TableBody>
       </Table>
-      <p className="text-xs text-muted-foreground">{t("countsHelp")}</p>
+      <p className="text-muted-foreground text-xs">{t("countsHelp")}</p>
       {run.result.reasons.length ? (
         <ul className="list-disc space-y-1 pl-5 text-sm">
           {run.result.reasons.map((reason) => (
-            <li key={reason}>{reason}</li>
+            <li key={reason} className="[overflow-wrap:anywhere]">
+              {reason}
+            </li>
           ))}
         </ul>
       ) : null}
-      {run.evaluations_truncated ? <p className="text-xs text-muted-foreground">{t("limitedPreview")}</p> : null}
+      {run.evaluations_truncated ? <p className="text-muted-foreground text-xs">{t("limitedPreview")}</p> : null}
       {issues.length ? (
         <details>
-          <summary className="cursor-pointer text-sm">
+          <summary className="cursor-pointer text-sm tabular-nums">
             {t(run.evaluations_truncated ? "previewIssues" : "issues", { n: issues.length })}
           </summary>
           <div className="mt-3">
@@ -94,9 +105,9 @@ function ReplayResultDetails({ run }: { run: DefenseReplay }) {
                 {issues.map((event) => (
                   <TableRow key={`${event.dataset}-${event.line}`}>
                     <TableCell>{t(event.dataset)}</TableCell>
-                    <TableCell>{event.line}</TableCell>
+                    <TableCell className="font-mono tabular-nums">{event.line}</TableCell>
                     <TableCell>{t(`outcome.${event.outcome}`)}</TableCell>
-                    <TableCell className="max-w-sm whitespace-normal break-words font-mono text-xs">
+                    <TableCell className="max-w-sm font-mono text-xs [overflow-wrap:anywhere] whitespace-normal">
                       {event.missing_fields?.join(", ") || "—"}
                     </TableCell>
                   </TableRow>
@@ -106,20 +117,24 @@ function ReplayResultDetails({ run }: { run: DefenseReplay }) {
           </div>
         </details>
       ) : null}
-      {run.notes ? <p className="whitespace-pre-wrap break-words text-sm text-muted-foreground">{run.notes}</p> : null}
+      {run.notes ? (
+        <p className="text-muted-foreground text-sm [overflow-wrap:anywhere] whitespace-pre-wrap">{run.notes}</p>
+      ) : null}
       <details>
-        <summary className="cursor-pointer text-sm text-muted-foreground">{t("reproducibility")}</summary>
+        <summary className="text-muted-foreground hover:text-foreground cursor-pointer text-sm">
+          {t("reproducibility")}
+        </summary>
         <div className="mt-3 flex flex-col gap-2 text-xs">
-          <p>{run.evaluator_version}</p>
-          <p>{t("savedRule")}</p>
-          <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted p-3">
+          <p className="font-mono">{run.evaluator_version}</p>
+          <p className="text-muted-foreground">{t("savedRule")}</p>
+          <pre className="border-border bg-secondary max-h-64 overflow-auto rounded-[6px] border p-3 font-mono text-xs [overflow-wrap:anywhere] whitespace-pre-wrap">
             {run.plan_snapshot.rule_text}
           </pre>
           <dl className="grid gap-2">
             {(["rule_sha256", "target_sha256", "control_sha256"] as const).map((key) => (
               <div key={key}>
                 <dt className="text-muted-foreground">{t(key)}</dt>
-                <dd className="break-all font-mono">{run[key]}</dd>
+                <dd className="font-mono [overflow-wrap:anywhere]">{run[key]}</dd>
               </div>
             ))}
           </dl>
@@ -137,6 +152,7 @@ export function FindingDefenseReplayPanel({
   parentBusy,
   onRefresh,
   onRunningChange,
+  isPrimaryPhase = false,
 }: {
   findingId: string;
   data: FindingDefense;
@@ -145,6 +161,7 @@ export function FindingDefenseReplayPanel({
   parentBusy: boolean;
   onRefresh: () => Promise<boolean>;
   onRunningChange: (running: boolean) => void;
+  isPrimaryPhase?: boolean;
 }) {
   const t = useTranslations("purple.replay");
   const tp = useTranslations("purple");
@@ -274,10 +291,10 @@ export function FindingDefenseReplayPanel({
   };
 
   return (
-    <Card className="border-violet-500/30">
+    <Card>
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
-          <FileJsonIcon className="size-5 text-violet-500" />
+          <FileJsonIcon className="size-5 text-[var(--tone-violet)]" aria-hidden="true" />
           {t("title")}
         </CardTitle>
         <CardDescription>{t("scope")}</CardDescription>
@@ -288,13 +305,13 @@ export function FindingDefenseReplayPanel({
             <AlertDescription>{error}</AlertDescription>
           </Alert>
         ) : null}
-        {!data.plan ? <p className="text-sm text-muted-foreground">{tp("savePlanFirst")}</p> : null}
+        {!data.plan ? <p className="text-muted-foreground text-sm">{tp("savePlanFirst")}</p> : null}
         {data.plan && !executable ? (
-          <Alert>
+          <Alert className="border-l-2 border-l-[var(--tone-amber)]">
             <AlertDescription>{t("formatRequired")}</AlertDescription>
           </Alert>
         ) : null}
-        {dirty ? <p className="text-sm text-amber-700 dark:text-amber-300">{tp("saveChangesFirst")}</p> : null}
+        {dirty ? <p className="text-sm text-[var(--tone-amber)]">{tp("saveChangesFirst")}</p> : null}
         {!readOnly ? (
           <form
             onSubmit={(event) => {
@@ -304,7 +321,7 @@ export function FindingDefenseReplayPanel({
           >
             <fieldset className="flex flex-col gap-4" disabled={running || readingFile || parentBusy}>
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <p className="text-xs text-muted-foreground">{t("inputHelp")}</p>
+                <p className="text-muted-foreground text-xs">{t("inputHelp")}</p>
                 <Button
                   type="button"
                   variant="outline"
@@ -319,7 +336,7 @@ export function FindingDefenseReplayPanel({
                 {(["target", "control"] as const).map((dataset) => (
                   <div key={dataset} className="flex min-w-0 flex-col gap-2">
                     <Label htmlFor={`${fieldId}-${dataset}`}>{t(dataset)}</Label>
-                    <p className="text-xs text-muted-foreground">{t(`${dataset}Help`)}</p>
+                    <p className="text-muted-foreground text-xs">{t(`${dataset}Help`)}</p>
                     <Textarea
                       id={`${fieldId}-${dataset}`}
                       className="min-h-44 font-mono text-xs"
@@ -332,7 +349,7 @@ export function FindingDefenseReplayPanel({
                         else setControlLogs(event.target.value);
                       }}
                     />
-                    <Label className="text-xs text-muted-foreground" htmlFor={`${fieldId}-${dataset}-file`}>
+                    <Label className="text-muted-foreground text-xs" htmlFor={`${fieldId}-${dataset}-file`}>
                       {t("file")}
                     </Label>
                     <Input
@@ -349,7 +366,13 @@ export function FindingDefenseReplayPanel({
                   </div>
                 ))}
               </div>
-              <p className={totalBytes > MAX_LOG_BYTES ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
+              <p
+                className={
+                  totalBytes > MAX_LOG_BYTES
+                    ? "font-mono text-xs text-[var(--tone-red)] tabular-nums"
+                    : "text-muted-foreground font-mono text-xs tabular-nums"
+                }
+              >
                 {t("limits", { n: (totalBytes / 1024).toFixed(1) })}
               </p>
               <div className="flex flex-col gap-2">
@@ -362,10 +385,11 @@ export function FindingDefenseReplayPanel({
                   onChange={(event) => setNotes(event.target.value)}
                 />
               </div>
-              <p className="text-xs text-muted-foreground">{t("retention")}</p>
+              <p className="text-muted-foreground text-xs">{t("retention")}</p>
               <Button
                 className="self-start"
                 type="submit"
+                variant={isPrimaryPhase ? "default" : "outline"}
                 disabled={
                   !data.plan ||
                   !executable ||
@@ -374,15 +398,16 @@ export function FindingDefenseReplayPanel({
                   (!targetLogs.trim() && !controlLogs.trim())
                 }
               >
-                {running ? <Spinner /> : <PlayIcon />}
+                {running ? <Spinner aria-hidden="true" /> : <PlayIcon aria-hidden="true" />}
                 {t("run")}
               </Button>
             </fieldset>
           </form>
         ) : null}
-        <div className="flex flex-col gap-3 border-t pt-5">
+
+        <div className="border-border flex flex-col gap-3 border-t pt-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="font-medium">{t("history")}</h3>
+            <h3 className="text-sm font-medium">{t("history")}</h3>
             <Button
               type="button"
               variant="ghost"
@@ -390,51 +415,59 @@ export function FindingDefenseReplayPanel({
               disabled={loading || running}
               onClick={() => void loadRuns()}
             >
-              <RefreshCwIcon className={loading ? "animate-spin" : undefined} />
+              <RefreshCwIcon
+                className={loading ? "animate-spin motion-reduce:animate-none" : undefined}
+                aria-hidden="true"
+              />
               {tp("refresh")}
             </Button>
           </div>
-          <p className="text-xs text-muted-foreground">{t("historyHelp")}</p>
+          <p className="text-muted-foreground text-xs">{t("historyHelp")}</p>
           {historyError ? (
             <Alert variant="destructive">
               <AlertDescription>{historyError}</AlertDescription>
             </Alert>
           ) : null}
           {!runs && loading ? <Skeleton className="h-20 w-full" /> : null}
-          {runs?.length === 0 ? <p className="py-3 text-sm text-muted-foreground">{t("empty")}</p> : null}
-          {runs?.map((run, index) => (
-            <div key={run.id} className="min-w-0 rounded-lg border p-4">
-              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <DefenseReplayBadge verdict={run.result.verdict} />
-                  {run.state === "stale" ? (
-                    <Badge variant="destructive">{t("stale")}</Badge>
-                  ) : (
-                    <Badge variant="secondary">{t("current")}</Badge>
-                  )}
-                  <span className="text-xs text-muted-foreground">
-                    #{run.id} · {tp("revision", { n: run.plan_revision })} · {new Date(run.created_at).toLocaleString()}
-                  </span>
+          {runs?.length === 0 ? <p className="text-muted-foreground py-3 text-sm">{t("empty")}</p> : null}
+          {runs && runs.length > 0 ? (
+            <div className="divide-border border-border divide-y rounded-[8px] border">
+              {runs.map((run, index) => (
+                <div key={run.id} className="min-w-0 p-4">
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <DefenseReplayBadge verdict={run.result.verdict} />
+                      <StatusBadge
+                        domain="freshness"
+                        value={run.state}
+                        label={run.state === "stale" ? t("stale") : t("current")}
+                        dot
+                      />
+                      <span className="text-muted-foreground font-mono text-xs tabular-nums">
+                        #{run.id} · {tp("revision", { n: run.plan_revision })} · {fmtDateTime(run.created_at)}
+                      </span>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={exporting !== null}
+                      onClick={() => void exportRun(run.id)}
+                    >
+                      {exporting === run.id ? <Spinner aria-hidden="true" /> : <DownloadIcon aria-hidden="true" />}
+                      {t("export")}
+                    </Button>
+                  </div>
+                  <details open={index === 0}>
+                    <summary className="cursor-pointer text-sm font-medium">{t("resultDetails")}</summary>
+                    <div className="mt-4">
+                      <ReplayResultDetails run={run} />
+                    </div>
+                  </details>
                 </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={exporting !== null}
-                  onClick={() => void exportRun(run.id)}
-                >
-                  {exporting === run.id ? <Spinner /> : <DownloadIcon />}
-                  {t("export")}
-                </Button>
-              </div>
-              <details open={index === 0}>
-                <summary className="cursor-pointer text-sm">{t("resultDetails")}</summary>
-                <div className="mt-4">
-                  <ReplayResultDetails run={run} />
-                </div>
-              </details>
+              ))}
             </div>
-          ))}
+          ) : null}
         </div>
       </CardContent>
     </Card>

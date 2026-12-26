@@ -4,38 +4,37 @@ import * as React from "react";
 
 import Link from "next/link";
 
-import {
-  ArrowUpRightIcon,
-  DownloadIcon,
-  FileSearchIcon,
-  RefreshCwIcon,
-  SearchIcon,
-  UploadIcon,
-  XIcon,
-} from "lucide-react";
+import { ArrowUpRightIcon, FileSearchIcon, RefreshCwIcon, SearchIcon, UploadIcon, XIcon } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
 
 import { FindingInvestigationAgentPanel } from "@/components/finding-investigation-agent-panel";
+import {
+  InvestigationEvidenceNotice,
+  InvestigationHistoryCard,
+  InvestigationMappingDetails,
+  InvestigationResult,
+  localTime,
+  PlanView,
+  preferredScrollBehavior,
+} from "@/components/finding-investigation-result";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { HttpError } from "@/lib/api";
-import { safeHttpsUrl } from "@/lib/safe-url";
+import { fmtBytes } from "@/lib/format";
 import {
   DEFAULT_INVESTIGATION_MAPPING,
   type FindingInvestigations,
-  type InvestigationEvent,
-  type InvestigationEvidenceRecord,
   type InvestigationInput,
   type InvestigationMapping,
-  type InvestigationPlan,
   type InvestigationPreview,
   type InvestigationRecord,
   investigationApi,
@@ -44,16 +43,19 @@ import { investigationMappingForSource } from "@/lib/investigation-mapping";
 import { downloadSecurityJSON, type SecuritySource, securityApi } from "@/lib/security-api";
 
 const MAX_BYTES = 8 * 1024 * 1024;
-const SELECT_CLASS = "h-9 w-full rounded-md border border-input bg-background px-3 text-sm disabled:opacity-50";
 type LoadedFile = { name: string; content: string; bytes: number };
-
-
-import {
-  InvestigationEvidenceNotice,
-  InvestigationResult,
-  localTime,
-  PlanView,
-} from "@/components/finding-investigation-result";
+const createInitialForm = () => ({
+  title: "",
+  question: "",
+  target: "",
+  pathPrefix: "",
+  start: localTime(Date.now() - 7 * 86400000),
+  end: localTime(Date.now()),
+  fileLabel: "",
+  sourcetypes: "",
+  sourceId: "",
+});
+type FormState = ReturnType<typeof createInitialForm>;
 
 export { InvestigationEvidenceNotice, InvestigationResult };
 
@@ -75,19 +77,10 @@ export function FindingInvestigationPanel({
   const [error, setError] = React.useState("");
   const [busy, setBusy] = React.useState<"load" | "read" | "preview" | "create" | "record" | null>("load");
   const [sourceKind, setSourceKind] = React.useState<"file" | "splunk">("file");
-  const [sourceId, setSourceId] = React.useState("");
-  const [sourcetypes, setSourcetypes] = React.useState("");
-  const [title, setTitle] = React.useState("");
-  const [question, setQuestion] = React.useState("");
-  const [target, setTarget] = React.useState("");
-  const [pathPrefix, setPathPrefix] = React.useState("");
-  const [start, setStart] = React.useState(() => localTime(Date.now() - 7 * 86400000));
-  const [end, setEnd] = React.useState(() => localTime(Date.now()));
+  const [form, setForm] = React.useState<FormState>(createInitialForm);
   const [mapping, setMapping] = React.useState<InvestigationMapping>({ ...DEFAULT_INVESTIGATION_MAPPING });
-  const [fileLabel, setFileLabel] = React.useState("");
   const [files, setFiles] = React.useState<LoadedFile[]>([]);
-  const [coverageConfirmed, setCoverageConfirmed] = React.useState(false);
-  const [targetScopeConfirmed, setTargetScopeConfirmed] = React.useState(false);
+  const [confirmations, setConfirmations] = React.useState({ coverage: false, target: false });
   const [preview, setPreview] = React.useState<{ key: string; result: InvestigationPreview } | null>(null);
   const [record, setRecord] = React.useState<InvestigationRecord | null>(null);
   const [pendingEvidence, setPendingEvidence] = React.useState(false);
@@ -95,53 +88,55 @@ export function FindingInvestigationPanel({
   const initialized = React.useRef(false);
   const requestSeq = React.useRef(0);
   const resultRef = React.useRef<HTMLDivElement>(null);
-  const selectedSource = sources.find((source) => source.id === sourceId);
+
+  const patchForm = React.useCallback((patch: Partial<FormState>) => {
+    setForm((cur) => ({ ...cur, ...patch }));
+  }, []);
+  const resetConfirmations = (both = false) =>
+    setConfirmations((cur) => ({ coverage: false, target: both ? false : cur.target }));
+
+  const selectedSource = sources.find((s) => s.id === form.sourceId);
   const totalBytes = files.reduce((sum, file) => sum + file.bytes, 0);
-  const previewKey = JSON.stringify({
-    sourceId,
-    sourceRevision: selectedSource?.revision,
-    sourcetypes,
-    target,
-    pathPrefix,
-    start,
-    end,
-    mapping,
-  });
+  const previewKey = JSON.stringify({ ...form, sourceRevision: selectedSource?.revision, mapping });
   const validPreview = preview?.key === previewKey ? preview.result : null;
+  const controlsDisabled = !!busy || readOnly;
+  const prepareIsPrimary = !record || pendingEvidence || record.state === "stale";
+  const scrollToResult = () =>
+    requestAnimationFrame(() =>
+      resultRef.current?.scrollIntoView({ behavior: preferredScrollBehavior(), block: "start" }),
+    );
 
   const load = React.useCallback(async () => {
     const seq = ++requestSeq.current;
     setBusy("load");
     setError("");
-    const results = await Promise.allSettled([investigationApi.list(findingId), securityApi.sources()]);
+    const [listRes, sourcesRes] = await Promise.allSettled([investigationApi.list(findingId), securityApi.sources()]);
     if (seq !== requestSeq.current) return;
-    if (results[0].status === "fulfilled") {
-      const loaded = results[0].value;
+    if (listRes.status === "fulfilled") {
+      const loaded = listRes.value;
       setData(loaded);
       if (!initialized.current) {
-        setTarget(loaded.targets?.[0] ?? "");
-        setPathPrefix(loaded.recommended_path ?? "");
+        patchForm({ target: loaded.targets[0] ?? "", pathPrefix: loaded.recommended_path ?? "" });
         if (loaded.mapping) setMapping(loaded.mapping);
         initialized.current = true;
-        const latest = loaded.investigations?.[0];
+        const latest = loaded.investigations[0];
         if (latest) {
           try {
             const saved = await investigationApi.get(findingId, latest.id);
-            if (seq !== requestSeq.current) return;
-            setRecord(saved);
+            if (seq === requestSeq.current) setRecord(saved);
           } catch (caught) {
             if (seq === requestSeq.current) setError((caught as Error).message);
           }
         }
       }
-    } else setError((results[0].reason as Error).message);
+    } else setError((listRes.reason as Error).message);
     if (seq !== requestSeq.current) return;
-    if (results[1].status === "fulfilled") {
-      setSources(results[1].value.sources ?? []);
+    if (sourcesRes.status === "fulfilled") {
+      setSources(sourcesRes.value.sources);
       setSourceError("");
-    } else setSourceError((results[1].reason as Error).message);
+    } else setSourceError((sourcesRes.reason as Error).message);
     setBusy(null);
-  }, [findingId]);
+  }, [findingId, patchForm]);
 
   React.useEffect(() => {
     void load();
@@ -152,51 +147,49 @@ export function FindingInvestigationPanel({
 
   const buildInput = (): InvestigationInput | null => {
     if (!data) return null;
-    const from = new Date(start);
-    const until = new Date(end);
-    if (
+    const fail = (key: "invalidPeriod" | "targetRequired" | "sourceRequired") => {
+      setError(t(key));
+      return null;
+    };
+    const from = new Date(form.start);
+    const until = new Date(form.end);
+    const badRange =
       !Number.isFinite(from.getTime()) ||
       !Number.isFinite(until.getTime()) ||
       until <= from ||
       from.getUTCFullYear() < 1970 ||
       until.getTime() > Date.now() ||
-      until.getTime() - from.getTime() > 31 * 86400000
-    ) {
-      setError(t("invalidPeriod"));
-      return null;
-    }
-    if (!target.trim()) {
-      setError(t("targetRequired"));
-      return null;
-    }
+      until.getTime() - from.getTime() > 31 * 86400000;
+    if (badRange) return fail("invalidPeriod");
+    if (!form.target.trim()) return fail("targetRequired");
     if (sourceKind === "splunk" && (!selectedSource?.enabled || !selectedSource.credential_set)) {
-      setError(t("sourceRequired"));
-      return null;
+      return fail("sourceRequired");
     }
+    const isFile = sourceKind === "file";
+    const scope = {
+      target: form.target.trim(),
+      path_prefix: form.pathPrefix.trim(),
+      start: from.toISOString(),
+      end: until.toISOString(),
+    };
     return {
-      title: title.trim(),
-      question: question.trim(),
-      scope: {
-        target: target.trim(),
-        path_prefix: pathPrefix.trim(),
-        start: from.toISOString(),
-        end: until.toISOString(),
-      },
+      title: form.title.trim(),
+      question: form.question.trim(),
+      scope,
       mapping,
       source_kind: sourceKind,
-      file_label: fileLabel.trim(),
-      files: sourceKind === "file" ? files.map(({ name, content }) => ({ name, content })) : [],
-      source_id: sourceKind === "splunk" ? sourceId : "0",
-      expected_source_revision: sourceKind === "splunk" ? (selectedSource?.revision ?? 0) : 0,
-      sourcetypes:
-        sourceKind === "splunk"
-          ? sourcetypes
-              .split(/[,\n]/)
-              .map((value) => value.trim())
-              .filter(Boolean)
-          : [],
-      coverage_confirmed: sourceKind === "file" && coverageConfirmed,
-      target_scope_confirmed: sourceKind === "file" && targetScopeConfirmed,
+      file_label: form.fileLabel.trim(),
+      files: isFile ? files.map(({ name, content }) => ({ name, content })) : [],
+      source_id: isFile ? "0" : form.sourceId,
+      expected_source_revision: isFile ? 0 : (selectedSource?.revision ?? 0),
+      sourcetypes: isFile
+        ? []
+        : form.sourcetypes
+            .split(/[,\n]/)
+            .map((v) => v.trim())
+            .filter(Boolean),
+      coverage_confirmed: isFile && confirmations.coverage,
+      target_scope_confirmed: isFile && confirmations.target,
       expected_evidence_version: data.evidence_version,
       expected_source_fingerprint: data.source_fingerprint,
     };
@@ -213,17 +206,9 @@ export function FindingInvestigationPanel({
   const readFiles = async (chosen: FileList | null) => {
     if (!chosen?.length) return;
     const additions = Array.from(chosen);
-    if (additions.reduce((sum, file) => sum + file.size, totalBytes) > MAX_BYTES) {
-      setError(t("tooLarge"));
-      return;
-    }
-    if (
-      new Set([...files.map((file) => file.name), ...additions.map((file) => file.name)]).size !==
-      files.length + additions.length
-    ) {
-      setError(t("duplicateFile"));
-      return;
-    }
+    if (additions.reduce((sum, f) => sum + f.size, totalBytes) > MAX_BYTES) return setError(t("tooLarge"));
+    const names = new Set([...files.map((f) => f.name), ...additions.map((f) => f.name)]);
+    if (names.size !== files.length + additions.length) return setError(t("duplicateFile"));
     setBusy("read");
     setError("");
     try {
@@ -234,9 +219,9 @@ export function FindingInvestigationPanel({
           content: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await file.arrayBuffer()),
         })),
       );
-      setFiles((current) => [...current, ...loaded]);
-      setCoverageConfirmed(false);
-      setTargetScopeConfirmed(false);
+      setFiles((cur) => [...cur, ...loaded]);
+      setPendingEvidence(true);
+      resetConfirmations(true);
     } catch {
       setError(t("fileError"));
     } finally {
@@ -265,14 +250,8 @@ export function FindingInvestigationPanel({
     setError("");
     const input = buildInput();
     if (!input) return;
-    if (sourceKind === "file" && (!files.length || !fileLabel.trim())) {
-      setError(t("fileRequired"));
-      return;
-    }
-    if (sourceKind === "splunk" && !validPreview) {
-      setError(t("previewRequired"));
-      return;
-    }
+    if (sourceKind === "file" && (!files.length || !form.fileLabel.trim())) return setError(t("fileRequired"));
+    if (sourceKind === "splunk" && !validPreview) return setError(t("previewRequired"));
     if (validPreview && sourceKind === "splunk") input.expected_source_revision = validPreview.source_revision;
     setBusy("create");
     try {
@@ -285,7 +264,7 @@ export function FindingInvestigationPanel({
       } catch {
         setError(t("historyRefreshError"));
       }
-      requestAnimationFrame(() => resultRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
+      scrollToResult();
     } catch (caught) {
       await handleError(caught);
     } finally {
@@ -299,7 +278,7 @@ export function FindingInvestigationPanel({
     try {
       setRecord(await investigationApi.get(findingId, id));
       setPendingEvidence(false);
-      requestAnimationFrame(() => resultRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
+      scrollToResult();
     } catch (caught) {
       setError((caught as Error).message);
     } finally {
@@ -325,29 +304,43 @@ export function FindingInvestigationPanel({
   const changeMode = (next: "file" | "splunk") => {
     setSourceKind(next);
     setPreview(null);
-    setCoverageConfirmed(false);
-    setTargetScopeConfirmed(false);
+    setPendingEvidence(true);
+    resetConfirmations(true);
     setMapping((current) => investigationMappingForSource(current, sourceKind, next));
   };
 
+  const selectSplunkSource = (id: string) => {
+    const source = sources.find((item) => item.id === id);
+    const types = Array.from(
+      new Set([source?.config.audit_sourcetype, source?.config.alert_sourcetype].filter(Boolean)),
+    ).join(", ");
+    patchForm({ sourceId: id, sourcetypes: types });
+    setPendingEvidence(true);
+  };
+
   return (
-    <div className="mx-auto flex w-full max-w-5xl flex-col gap-5">
+    <div className="flex w-full flex-col gap-5">
       <Card>
         <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3">
           <div className="space-y-1.5">
             <CardTitle className="flex items-center gap-2">
-              <FileSearchIcon className="size-5 text-sky-500" />
+              <FileSearchIcon className="size-5 text-[var(--tone-blue)]" aria-hidden="true" />
               {t("title")}
             </CardTitle>
             <CardDescription>{t("description")}</CardDescription>
           </div>
           <Button variant="outline" size="sm" disabled={!!busy} onClick={() => void load()}>
-            <RefreshCwIcon className={busy === "load" ? "animate-spin" : undefined} />
+            <RefreshCwIcon
+              className={busy === "load" ? "animate-spin motion-reduce:animate-none" : undefined}
+              aria-hidden="true"
+            />
             {t("refresh")}
           </Button>
         </CardHeader>
         <CardContent className="space-y-4">
-          <p className="text-sky-700 text-sm dark:text-sky-300">{ta("workflow")}</p>
+          <p className="border-border bg-secondary text-foreground rounded-[6px] border border-l-2 border-l-[var(--tone-blue)] px-3 py-2 text-xs leading-relaxed">
+            {ta("workflow")}
+          </p>
           {error ? (
             <Alert variant="destructive">
               <AlertDescription>{error}</AlertDescription>
@@ -361,7 +354,7 @@ export function FindingInvestigationPanel({
           {!data && busy ? <Skeleton className="h-32 w-full" /> : null}
           {data ? (
             <details>
-              <summary className="cursor-pointer font-medium text-sm">{ta("initialGuidance")}</summary>
+              <summary className="cursor-pointer text-sm font-medium">{ta("initialGuidance")}</summary>
               <div className="mt-4">
                 <PlanView plan={data.plan} />
               </div>
@@ -370,6 +363,7 @@ export function FindingInvestigationPanel({
           {!record ? <p className="text-muted-foreground text-sm">{ta("prepareHint")}</p> : null}
         </CardContent>
       </Card>
+
       {data ? (
         <Card>
           <CardHeader>
@@ -378,7 +372,7 @@ export function FindingInvestigationPanel({
           </CardHeader>
           <CardContent>
             <fieldset
-              disabled={!!busy || readOnly}
+              disabled={controlsDisabled}
               onChangeCapture={() => setPendingEvidence(true)}
               className="space-y-5 disabled:opacity-70"
             >
@@ -387,31 +381,35 @@ export function FindingInvestigationPanel({
                   <Label htmlFor={`${fieldId}-title`}>{t("caseTitle")}</Label>
                   <Input
                     id={`${fieldId}-title`}
-                    value={title}
-                    onChange={(event) => setTitle(event.target.value)}
+                    value={form.title}
+                    onChange={(e) => patchForm({ title: e.target.value })}
                     maxLength={200}
                     placeholder={t("titlePlaceholder")}
                   />
                 </div>
                 <div className="space-y-2">
                   <Label htmlFor={`${fieldId}-mode`}>{t("source")}</Label>
-                  <select
-                    id={`${fieldId}-mode`}
-                    className={SELECT_CLASS}
+                  <Select
                     value={sourceKind}
-                    onChange={(event) => changeMode(event.target.value as "file" | "splunk")}
+                    disabled={controlsDisabled}
+                    onValueChange={(v) => changeMode(v as "file" | "splunk")}
                   >
-                    <option value="file">{t("fileSource")}</option>
-                    <option value="splunk">{t("splunkSource")}</option>
-                  </select>
+                    <SelectTrigger id={`${fieldId}-mode`} className="w-full">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="file">{t("fileSource")}</SelectItem>
+                      <SelectItem value="splunk">{t("splunkSource")}</SelectItem>
+                    </SelectContent>
+                  </Select>
                 </div>
               </div>
               <div className="space-y-2">
                 <Label htmlFor={`${fieldId}-question`}>{t("question")}</Label>
                 <Textarea
                   id={`${fieldId}-question`}
-                  value={question}
-                  onChange={(event) => setQuestion(event.target.value)}
+                  value={form.question}
+                  onChange={(e) => patchForm({ question: e.target.value })}
                   maxLength={4000}
                   rows={2}
                   placeholder={t("questionPlaceholder")}
@@ -424,16 +422,15 @@ export function FindingInvestigationPanel({
                   <Input
                     id={`${fieldId}-target`}
                     list={`${fieldId}-targets`}
-                    value={target}
-                    onChange={(event) => {
-                      setTarget(event.target.value);
-                      setTargetScopeConfirmed(false);
-                      setCoverageConfirmed(false);
+                    value={form.target}
+                    onChange={(e) => {
+                      patchForm({ target: e.target.value });
+                      resetConfirmations(true);
                     }}
                     placeholder={t("targetPlaceholder")}
                   />
                   <datalist id={`${fieldId}-targets`}>
-                    {data.targets?.map((value) => (
+                    {data.targets.map((value) => (
                       <option key={value} value={value} />
                     ))}
                   </datalist>
@@ -443,10 +440,10 @@ export function FindingInvestigationPanel({
                   <Label htmlFor={`${fieldId}-path`}>{t("pathPrefix")}</Label>
                   <Input
                     id={`${fieldId}-path`}
-                    value={pathPrefix}
-                    onChange={(event) => {
-                      setPathPrefix(event.target.value);
-                      setCoverageConfirmed(false);
+                    value={form.pathPrefix}
+                    onChange={(e) => {
+                      patchForm({ pathPrefix: e.target.value });
+                      resetConfirmations();
                     }}
                     placeholder="/ftp"
                   />
@@ -454,42 +451,33 @@ export function FindingInvestigationPanel({
                 </div>
               </div>
               <div className="grid gap-4 md:grid-cols-2">
-                <div className="space-y-2">
-                  <Label htmlFor={`${fieldId}-start`}>{t("start")}</Label>
-                  <Input
-                    id={`${fieldId}-start`}
-                    type="datetime-local"
-                    step="1"
-                    value={start}
-                    onChange={(event) => {
-                      setStart(event.target.value);
-                      setCoverageConfirmed(false);
-                    }}
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor={`${fieldId}-end`}>{t("end")}</Label>
-                  <Input
-                    id={`${fieldId}-end`}
-                    type="datetime-local"
-                    step="1"
-                    value={end}
-                    onChange={(event) => {
-                      setEnd(event.target.value);
-                      setCoverageConfirmed(false);
-                    }}
-                  />
-                </div>
+                {(["start", "end"] as const).map((key) => (
+                  <div key={key} className="space-y-2">
+                    <Label htmlFor={`${fieldId}-${key}`}>{t(key)}</Label>
+                    <Input
+                      id={`${fieldId}-${key}`}
+                      type="datetime-local"
+                      step="1"
+                      className="tabular-nums"
+                      value={form[key]}
+                      onChange={(e) => {
+                        patchForm({ [key]: e.target.value });
+                        resetConfirmations();
+                      }}
+                    />
+                  </div>
+                ))}
               </div>
               <p className="text-muted-foreground text-xs">{t("timeHelp")}</p>
+
               {sourceKind === "file" ? (
-                <div className="space-y-4 rounded-lg border p-4">
+                <div className="border-border bg-secondary space-y-4 rounded-[8px] border p-4">
                   <div className="space-y-2">
                     <Label htmlFor={`${fieldId}-label`}>{t("fileLabel")}</Label>
                     <Input
                       id={`${fieldId}-label`}
-                      value={fileLabel}
-                      onChange={(event) => setFileLabel(event.target.value)}
+                      value={form.fileLabel}
+                      onChange={(e) => patchForm({ fileLabel: e.target.value })}
                       maxLength={120}
                       placeholder={t("fileLabelPlaceholder")}
                     />
@@ -501,66 +489,65 @@ export function FindingInvestigationPanel({
                       type="file"
                       multiple
                       accept=".json,.jsonl,.ndjson,.csv,application/json,text/csv"
-                      onChange={(event) => {
-                        void readFiles(event.target.files);
-                        event.target.value = "";
+                      onChange={(e) => {
+                        void readFiles(e.target.files);
+                        e.target.value = "";
                       }}
                     />
-                    <p className="text-muted-foreground text-xs leading-relaxed">
+                    <p className="text-muted-foreground font-mono text-xs leading-relaxed tabular-nums">
                       {t("fileLimits", { n: Math.ceil(totalBytes / 1024) })}
                     </p>
                   </div>
                   {files.length ? (
-                    <div className="space-y-2">
+                    <div className="border-border bg-card divide-border divide-y rounded-[6px] border">
                       {files.map((file) => (
-                        <div
-                          key={file.name}
-                          className="flex items-center justify-between gap-2 rounded-md bg-muted/50 px-3 py-2"
-                        >
-                          <span className="min-w-0 truncate text-sm">
-                            {file.name}{" "}
-                            <span className="text-muted-foreground text-xs">({Math.ceil(file.bytes / 1024)} KiB)</span>
+                        <div key={file.name} className="flex items-center justify-between gap-2 px-3 py-2">
+                          <span className="min-w-0 truncate font-mono text-xs tabular-nums">
+                            {file.name} <span className="text-muted-foreground">({fmtBytes(file.bytes)})</span>
                           </span>
                           <Button
                             type="button"
                             variant="ghost"
-                            size="icon"
+                            size="icon-sm"
                             aria-label={t("removeFile", { name: file.name })}
                             onClick={() => {
                               setPendingEvidence(true);
-                              setFiles((current) => current.filter((item) => item.name !== file.name));
-                              setCoverageConfirmed(false);
-                              setTargetScopeConfirmed(false);
+                              setFiles((cur) => cur.filter((item) => item.name !== file.name));
+                              resetConfirmations(true);
                             }}
                           >
-                            <XIcon />
+                            <XIcon aria-hidden="true" />
                           </Button>
                         </div>
                       ))}
                     </div>
                   ) : null}
-                  <label className="flex items-start gap-2 text-sm leading-relaxed">
-                    <input
-                      type="checkbox"
-                      className="mt-1"
-                      checked={coverageConfirmed}
-                      onChange={(event) => setCoverageConfirmed(event.target.checked)}
-                    />
-                    <span>{t("confirmCoverage")}</span>
-                  </label>
-                  <label className="flex items-start gap-2 text-sm leading-relaxed">
-                    <input
-                      type="checkbox"
-                      className="mt-1"
-                      checked={targetScopeConfirmed}
-                      onChange={(event) => setTargetScopeConfirmed(event.target.checked)}
-                    />
-                    <span>{t("confirmTarget")}</span>
-                  </label>
+                  {(
+                    [
+                      ["coverage", "confirmCoverage"],
+                      ["target", "confirmTarget"],
+                    ] as const
+                  ).map(([key, labelKey]) => (
+                    <div key={key} className="flex items-start gap-2.5">
+                      <Checkbox
+                        id={`${fieldId}-${key}`}
+                        className="mt-0.5"
+                        checked={confirmations[key]}
+                        disabled={controlsDisabled}
+                        onCheckedChange={(v) => {
+                          setConfirmations((cur) => ({ ...cur, [key]: v === true }));
+                          setPendingEvidence(true);
+                        }}
+                      />
+                      <Label htmlFor={`${fieldId}-${key}`} className="text-sm leading-relaxed font-normal">
+                        {t(labelKey)}
+                      </Label>
+                    </div>
+                  ))}
                   <p className="text-muted-foreground text-xs leading-relaxed">{t("attestationHelp")}</p>
                 </div>
               ) : (
-                <div className="space-y-4 rounded-lg border p-4">
+                <div className="border-border bg-secondary space-y-4 rounded-[8px] border p-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <Label htmlFor={`${fieldId}-splunk`}>{t("splunkConnection")}</Label>
                     <Link
@@ -568,7 +555,7 @@ export function FindingInvestigationPanel({
                       className="inline-flex items-center gap-1 text-xs underline underline-offset-2"
                     >
                       {t("manageSources")}
-                      <ArrowUpRightIcon className="size-3" />
+                      <ArrowUpRightIcon className="size-3" aria-hidden="true" />
                     </Link>
                   </div>
                   {sourceError ? (
@@ -576,36 +563,34 @@ export function FindingInvestigationPanel({
                       <AlertDescription>{sourceError}</AlertDescription>
                     </Alert>
                   ) : null}
-                  <select
-                    id={`${fieldId}-splunk`}
-                    className={SELECT_CLASS}
-                    value={sourceId}
-                    onChange={(event) => {
-                      const id = event.target.value;
-                      setSourceId(id);
-                      const source = sources.find((item) => item.id === id);
-                      setSourcetypes(
-                        Array.from(
-                          new Set([source?.config.audit_sourcetype, source?.config.alert_sourcetype].filter(Boolean)),
-                        ).join(", "),
-                      );
-                    }}
+                  <Select
+                    value={form.sourceId || undefined}
+                    disabled={controlsDisabled || sources.length === 0}
+                    onValueChange={selectSplunkSource}
                   >
-                    <option value="">{t("chooseSource")}</option>
-                    {sources.map((source) => (
-                      <option key={source.id} value={source.id} disabled={!source.enabled || !source.credential_set}>
-                        {source.name}
-                        {!source.enabled || !source.credential_set ? ` · ${t("unavailableSource")}` : ""}
-                      </option>
-                    ))}
-                  </select>
+                    <SelectTrigger id={`${fieldId}-splunk`} className="w-full">
+                      <SelectValue placeholder={t("chooseSource")} />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {sources.map((source) => (
+                        <SelectItem
+                          key={source.id}
+                          value={source.id}
+                          disabled={!source.enabled || !source.credential_set}
+                        >
+                          {source.name}
+                          {!source.enabled || !source.credential_set ? ` · ${t("unavailableSource")}` : ""}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                   {!sources.length ? <p className="text-muted-foreground text-sm">{t("noSources")}</p> : null}
                   <div className="space-y-2">
                     <Label htmlFor={`${fieldId}-sourcetypes`}>{t("sourcetypes")}</Label>
                     <Input
                       id={`${fieldId}-sourcetypes`}
-                      value={sourcetypes}
-                      onChange={(event) => setSourcetypes(event.target.value)}
+                      value={form.sourcetypes}
+                      onChange={(e) => patchForm({ sourcetypes: e.target.value })}
                     />
                     <p className="text-muted-foreground text-xs">{t("sourcetypesHelp")}</p>
                   </div>
@@ -613,28 +598,16 @@ export function FindingInvestigationPanel({
                   <p className="text-sm leading-relaxed">{t("splunkTargetMappingHelp", { field: mapping.target })}</p>
                 </div>
               )}
-              <details className="rounded-lg border p-4">
-                <summary className="cursor-pointer font-medium text-sm">{t("mapping")}</summary>
-                <p className="mt-3 text-muted-foreground text-xs leading-relaxed">{t("mappingHelp")}</p>
-                <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                  {(Object.keys(mapping) as (keyof InvestigationMapping)[]).map((key) => (
-                    <div key={key} className="space-y-1.5">
-                      <Label htmlFor={`${fieldId}-map-${key}`}>{t(`fields.${key}`)}</Label>
-                      <Input
-                        id={`${fieldId}-map-${key}`}
-                        value={mapping[key]}
-                        onChange={(event) => {
-                          setMapping((current) => ({ ...current, [key]: event.target.value }));
-                          setCoverageConfirmed(false);
-                          setTargetScopeConfirmed(false);
-                        }}
-                        maxLength={128}
-                      />
-                    </div>
-                  ))}
-                </div>
-                <p className="mt-3 text-muted-foreground text-xs leading-relaxed">{t("actionHelp")}</p>
-              </details>
+
+              <InvestigationMappingDetails
+                fieldId={fieldId}
+                mapping={mapping}
+                onChange={(key, value) => {
+                  setMapping((cur) => ({ ...cur, [key]: value }));
+                  resetConfirmations(true);
+                }}
+              />
+
               {sourceKind === "splunk" ? (
                 <div className="space-y-3">
                   <Button
@@ -643,16 +616,16 @@ export function FindingInvestigationPanel({
                     onClick={() => void previewQuery()}
                     disabled={!selectedSource?.enabled || !selectedSource.credential_set}
                   >
-                    {busy === "preview" ? <Spinner /> : <SearchIcon />}
+                    {busy === "preview" ? <Spinner aria-hidden="true" /> : <SearchIcon aria-hidden="true" />}
                     {t("preview")}
                   </Button>
                   {validPreview ? (
-                    <div className="space-y-2 rounded-lg border border-sky-500/30 p-4">
-                      <p className="font-medium text-xs">{t("previewReady")}</p>
-                      <pre className="overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted p-3 text-xs">
+                    <div className="border-border bg-card space-y-2 rounded-[8px] border border-l-2 border-l-[var(--tone-blue)] p-4">
+                      <p className="text-xs font-medium">{t("previewReady")}</p>
+                      <pre className="border-border bg-secondary overflow-auto rounded-[6px] border p-3 font-mono text-xs [overflow-wrap:anywhere] whitespace-pre-wrap">
                         {validPreview.query}
                       </pre>
-                      <p className="text-muted-foreground text-xs">
+                      <p className="text-muted-foreground font-mono text-xs tabular-nums">
                         {t("previewHelp", { revision: validPreview.source_revision })}
                       </p>
                     </div>
@@ -661,27 +634,30 @@ export function FindingInvestigationPanel({
                   )}
                 </div>
               ) : null}
+
               <div className="flex flex-wrap items-center gap-3">
                 <Button
                   type="button"
+                  variant={prepareIsPrimary ? "default" : "outline"}
                   onClick={() => void create()}
-                  disabled={sourceKind === "file" ? !files.length || !fileLabel.trim() : !validPreview}
+                  disabled={sourceKind === "file" ? !files.length || !form.fileLabel.trim() : !validPreview}
                 >
-                  {busy === "create" ? <Spinner /> : <UploadIcon />}
+                  {busy === "create" ? <Spinner aria-hidden="true" /> : <UploadIcon aria-hidden="true" />}
                   {t(sourceKind === "file" ? "analyzeFile" : "analyzeSplunk")}
                 </Button>
                 <p className="text-muted-foreground text-xs">{t("privacy")}</p>
               </div>
             </fieldset>
             {busy === "create" ? (
-              <p role="status" className="mt-4 flex items-center gap-2 text-muted-foreground text-sm">
-                <Spinner />
+              <p role="status" className="text-muted-foreground mt-4 flex items-center gap-2 text-sm">
+                <Spinner aria-hidden="true" />
                 {t(sourceKind === "splunk" ? "searching" : "analyzing")}
               </p>
             ) : null}
           </CardContent>
         </Card>
       ) : null}
+
       {record ? (
         <div ref={resultRef} className="scroll-mt-28 space-y-3">
           <InvestigationEvidenceNotice record={record} />
@@ -691,67 +667,31 @@ export function FindingInvestigationPanel({
             record={record}
             readOnly={readOnly}
             pendingEvidence={pendingEvidence}
+            isPrimaryAction={!prepareIsPrimary}
           />
+          <InvestigationResult
+            key={record.id}
+            record={record}
+            exporting={exporting}
+            onExport={() => void exportRecord()}
+          />
+          <div className="border-border bg-card flex flex-wrap items-center gap-3 rounded-[8px] border p-4">
+            <Button variant="outline" onClick={onOpenDefense}>
+              {t("openDefense")}
+              <ArrowUpRightIcon aria-hidden="true" />
+            </Button>
+            <p className="text-muted-foreground text-xs">{t("defenseHelp")}</p>
+          </div>
         </div>
       ) : null}
-      <div className="space-y-3">
-        {record ? (
-          <>
-            <InvestigationResult
-              key={record.id}
-              record={record}
-              exporting={exporting}
-              onExport={() => void exportRecord()}
-            />
-            <div className="flex flex-wrap items-center gap-3 rounded-lg border p-4">
-              <Button variant="outline" onClick={onOpenDefense}>
-                {t("openDefense")}
-                <ArrowUpRightIcon />
-              </Button>
-              <p className="text-muted-foreground text-xs">{t("defenseHelp")}</p>
-            </div>
-          </>
-        ) : null}
-      </div>
+
       {data ? (
-        <Card>
-          <CardHeader>
-            <CardTitle>{t("history")}</CardTitle>
-            <CardDescription>{t("historyHelp")}</CardDescription>
-          </CardHeader>
-          <CardContent>
-            {data.history_truncated ? (
-              <p className="mb-3 text-muted-foreground text-xs">{t("historyTruncated")}</p>
-            ) : null}
-            {data.investigations?.length ? (
-              <div className="space-y-2">
-                {data.investigations.map((item) => (
-                  <button
-                    type="button"
-                    key={item.id}
-                    disabled={!!busy}
-                    onClick={() => void openRecord(item.id)}
-                    className={`w-full space-y-2 rounded-lg border p-4 text-left transition-colors hover:bg-muted/50 disabled:opacity-50 ${record?.id === item.id ? "border-sky-500/50 bg-sky-500/5" : ""}`}
-                  >
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-medium text-sm">{item.title || t("resultTitle")}</span>
-                      <Badge variant="outline">
-                        {t(item.source_kind === "splunk" ? "splunkSource" : "fileSource")}
-                      </Badge>
-                      {item.state === "stale" ? <Badge variant="secondary">{t("staleShort")}</Badge> : null}
-                      <span className="text-muted-foreground text-xs">
-                        {new Date(item.created_at).toLocaleString()}
-                      </span>
-                    </div>
-                    <p className="text-muted-foreground text-sm">{item.summary}</p>
-                  </button>
-                ))}
-              </div>
-            ) : (
-              <p className="text-muted-foreground text-sm">{t("emptyHistory")}</p>
-            )}
-          </CardContent>
-        </Card>
+        <InvestigationHistoryCard
+          data={data}
+          activeId={record?.id}
+          disabled={!!busy}
+          onOpen={(id) => void openRecord(id)}
+        />
       ) : null}
     </div>
   );

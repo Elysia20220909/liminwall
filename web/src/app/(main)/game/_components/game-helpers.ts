@@ -12,37 +12,37 @@ export function iceAccentMeta(level: GameICELevel): ICEVisualMeta {
       return {
         label: "LEVEL 5 · ABSOLUTE ICE",
         badgeClass: "border-input border-l-2 border-l-[var(--ice-absolute)] bg-card text-[var(--ice-absolute)]",
-        borderClass: "border-[var(--ice-absolute)]",
+        borderClass: "border-border border-l-2 border-l-[var(--ice-absolute)]",
       };
     case "BLACK_ICE":
       return {
         label: "LEVEL 4 · BLACK ICE",
         badgeClass: "border-input border-l-2 border-l-[var(--ice-black)] bg-card text-[var(--ice-black)]",
-        borderClass: "border-[var(--ice-black)]",
+        borderClass: "border-border border-l-2 border-l-[var(--ice-black)]",
       };
     case "RED_ICE":
       return {
         label: "LEVEL 3 · RED ICE",
         badgeClass: "border-input border-l-2 border-l-[var(--ice-red)] bg-card text-[var(--ice-red)]",
-        borderClass: "border-[var(--ice-red)]",
+        borderClass: "border-border border-l-2 border-l-[var(--ice-red)]",
       };
     case "BLUE_ICE":
       return {
         label: "LEVEL 2 · BLUE ICE",
         badgeClass: "border-input border-l-2 border-l-[var(--ice-blue)] bg-card text-[var(--ice-blue)]",
-        borderClass: "border-[var(--ice-blue)]",
+        borderClass: "border-border border-l-2 border-l-[var(--ice-blue)]",
       };
     case "WHITE_ICE":
       return {
         label: "LEVEL 1 · WHITE ICE",
         badgeClass: "border-input border-l-2 border-l-[var(--ice-white)] bg-card text-[var(--ice-white)]",
-        borderClass: "border-[var(--ice-white)]",
+        borderClass: "border-border border-l-2 border-l-[var(--ice-white)]",
       };
     default:
       return {
         label: "NORMAL",
         badgeClass: "border-input border-l-2 border-l-[var(--tone-green)] bg-card text-[var(--tone-green)]",
-        borderClass: "border-[var(--tone-green)]",
+        borderClass: "border-border border-l-2 border-l-[var(--tone-green)]",
       };
   }
 }
@@ -50,15 +50,15 @@ export function iceAccentMeta(level: GameICELevel): ICEVisualMeta {
 export function rankBadgeClass(rank: string): string {
   switch (rank) {
     case "S":
-      return "border-amber-700 bg-card text-amber-800 dark:border-amber-400 dark:text-amber-300";
+      return "border-input border-l-2 border-l-[var(--tone-amber)] bg-card text-[var(--tone-amber)]";
     case "A":
-      return "border-emerald-700 bg-card text-emerald-800 dark:border-emerald-400 dark:text-emerald-300";
+      return "border-input border-l-2 border-l-[var(--tone-green)] bg-card text-[var(--tone-green)]";
     case "B":
-      return "border-blue-700 bg-card text-blue-800 dark:border-blue-400 dark:text-blue-300";
+      return "border-input border-l-2 border-l-[var(--tone-blue)] bg-card text-[var(--tone-blue)]";
     case "C":
-      return "border-slate-600 bg-card text-slate-700 dark:border-slate-400 dark:text-slate-300";
+      return "border-input border-l-2 border-l-[var(--tone-slate)] bg-card text-[var(--tone-slate)]";
     default:
-      return "border-red-700 bg-card text-red-800 dark:border-red-400 dark:text-red-300";
+      return "border-input border-l-2 border-l-[var(--tone-red)] bg-card text-[var(--tone-red)]";
   }
 }
 

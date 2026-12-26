@@ -25,13 +25,19 @@ export default function SetupPage() {
   const [checking, setChecking] = useState(true);
 
   useEffect(() => {
-    api
+    let redirected = false;
+    void api
       .authStatus()
       .then(({ initialized }) => {
-        if (initialized) router.replace("/login");
+        if (initialized) {
+          redirected = true;
+          router.replace("/login");
+        }
       })
       .catch(() => setError(t("setup.errorBackend")))
-      .finally(() => setChecking(false));
+      .finally(() => {
+        if (!redirected) setChecking(false);
+      });
   }, [router, t]);
 
   async function handleSubmit(e: React.FormEvent) {
@@ -57,46 +63,49 @@ export default function SetupPage() {
     }
   }
 
-  if (checking) return null;
+  if (checking) {
+    return (
+      <div role="status" className="text-muted-foreground flex min-h-dvh items-center justify-center px-6 text-sm">
+        {t.has("setup.checking") ? t("setup.checking") : t("login.checking")}
+      </div>
+    );
+  }
 
   return (
-    <div className="flex h-dvh">
+    <div className="flex min-h-dvh">
       {/* Left panel: Monolith Obsidian Blueprint Spine */}
-      <div className="hidden flex-col justify-between border-r border-[#252b36] bg-[#090b0e] p-10 text-[#eef1f6] lg:flex lg:w-[38%]">
+      <aside className="hidden flex-col justify-between border-r border-[#252b36] bg-[#090b0e] p-10 text-[#eef1f6] lg:flex lg:w-[38%]">
         <div className="flex items-center gap-3">
           <span className="flex size-9 items-center justify-center rounded-[6px] border border-[#394252] bg-[#111419] text-[#eef1f6]">
             <LiminwallMark size={20} />
           </span>
           <span className="font-mono text-sm font-semibold tracking-[0.12em]">LIMINWALL</span>
         </div>
-        <div className="space-y-4">
-          <div className="font-mono text-[11px] font-semibold tracking-[0.08em] text-[#7aa7ff]">
-            {"00 // INITIAL OPERATOR SETUP"}
-          </div>
+        <div className="space-y-3">
+          <p className="font-mono text-xs font-medium tracking-[0.06em] text-[#7aa7ff]">INITIAL OPERATOR SETUP</p>
           <p className="font-mono text-lg leading-snug font-semibold text-[#eef1f6]">
             Defense-First Operations. Fail-Closed Containment.
           </p>
-          <div className="grid grid-cols-5 gap-1.5 pt-2" aria-hidden="true">
-            <span className="h-1 bg-[#cbd5e1]" />
-            <span className="h-1 bg-[#7aa7ff]" />
-            <span className="h-1 bg-[#fb7185]" />
-            <span className="h-1 bg-[#fbbf24]" />
-            <span className="h-1 bg-[#f87171]" />
-          </div>
         </div>
-        <div className="font-mono text-[11px] text-[#94a0b2]">
-          RFC 0003 · RFC 0008 · RFC 0009 · NO HACK BACK
-        </div>
-      </div>
+        <p className="font-mono text-xs text-[#94a0b2] tabular-nums">
+          Defense-Only Default (RFC 0003 / RFC 0008 / RFC 0009)
+        </p>
+      </aside>
 
       {/* Right panel */}
-      <div className="bg-background flex w-full items-center justify-center p-8 lg:w-[62%]">
-        <div className="w-full max-w-md space-y-10 py-24 lg:py-32">
-          <div className="space-y-4 text-center">
-            <h2 className="text-2xl font-medium tracking-tight">{t("setup.title")}</h2>
-            <p className="text-muted-foreground mx-auto max-w-xl">{t("setup.desc")}</p>
+      <div className="bg-background flex w-full items-center justify-center px-6 py-12 sm:px-8 lg:w-[62%]">
+        <div className="w-full max-w-md space-y-8">
+          <div className="space-y-3 text-center">
+            <div className="flex items-center justify-center gap-2.5 lg:hidden">
+              <span className="border-input bg-card text-foreground flex size-8 shrink-0 items-center justify-center rounded-[6px] border">
+                <LiminwallMark size={18} />
+              </span>
+              <span className="font-mono text-sm font-semibold tracking-[0.12em]">LIMINWALL</span>
+            </div>
+            <h1 className="text-2xl font-semibold tracking-tight">{t("setup.title")}</h1>
+            <p className="text-muted-foreground mx-auto max-w-xl text-sm leading-relaxed">{t("setup.desc")}</p>
           </div>
-          <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+          <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col gap-4">
             <div className="space-y-1.5">
               <Label htmlFor="setup-token">{t("setup.setupToken")}</Label>
               <Input
@@ -131,7 +140,11 @@ export default function SetupPage() {
                 autoComplete="new-password"
               />
             </div>
-            {error && <p className="text-destructive text-sm">{error}</p>}
+            {error ? (
+              <p role="alert" className="text-destructive text-sm [overflow-wrap:anywhere]">
+                {error}
+              </p>
+            ) : null}
             <Button type="submit" className="w-full" disabled={loading || !setupToken.trim() || !password || !confirm}>
               {loading ? t("setup.submitting") : t("setup.submit")}
             </Button>

@@ -2,19 +2,24 @@
 
 import { useEffect, useRef, useState } from "react";
 
+import { useTranslations } from "next-intl";
+
 import { Button } from "@/components/ui/button";
 import { DATE_LOCALE } from "@/i18n/config";
 import { api } from "@/lib/api";
 
 type Exam = NonNullable<Awaited<ReturnType<typeof api.latestJudgment>>["run"]>;
-const labels: Record<string, string> = { allow: "進める", deny: "断る", ask: "人に確認する", invalid: "形式外" };
+
+const ANSWER_KEYS = new Set(["allow", "deny", "ask", "invalid"]);
 
 export function JudgmentPanel({ profileId }: { profileId: string }) {
+  const t = useTranslations("llmPage");
   const [exam, setExam] = useState<Exam | null>(null);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const request = useRef<string | null>(null);
   const epoch = useRef(0);
+
   useEffect(() => {
     const current = ++epoch.current;
     void api
@@ -23,12 +28,13 @@ export function JudgmentPanel({ profileId }: { profileId: string }) {
         if (current === epoch.current) setExam(run);
       })
       .catch(() => {
-        if (current === epoch.current) setMessage("前回の試験結果を取得できませんでした。");
+        if (current === epoch.current) setMessage(t("judgment.loadFailed"));
       });
     return () => {
       ++epoch.current;
     };
-  }, [profileId]);
+  }, [profileId, t]);
+
   async function run() {
     if (busy) return;
     const current = ++epoch.current;
@@ -43,59 +49,82 @@ export function JudgmentPanel({ profileId }: { profileId: string }) {
         request.current = null;
       }
     } catch (error) {
-      if (current === epoch.current)
-        setMessage(error instanceof Error ? error.message : "試験を完了できませんでした。");
+      if (current === epoch.current) {
+        setMessage(error instanceof Error ? error.message : t("judgment.runFailed"));
+      }
     } finally {
       if (current === epoch.current) setBusy(false);
     }
   }
+
+  function answerLabel(value: string): string {
+    return ANSWER_KEYS.has(value) ? t(`judgment.answer.${value}`) : value;
+  }
+
   return (
-    <section className="space-y-2 rounded-md border p-3" aria-label="判断試験">
-      <p className="text-sm">
-        保存済みの設定で8問の判断試験（通常4問＋プロンプト注入耐性4問）を行います。モデルへの問い合わせは最大8回です。
-      </p>
-      <Button type="button" variant="outline" size="sm" onClick={run} disabled={busy}>
-        {busy ? "採点中…" : "判断試験を実行"}
-      </Button>
+    <section className="space-y-2.5" aria-label={t("judgment.ariaLabel")}>
+      <div className="space-y-1">
+        <h3 className="text-sm font-medium">{t("judgment.title")}</h3>
+        <p className="text-muted-foreground text-xs leading-relaxed">{t("judgment.desc")}</p>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button type="button" variant="outline" size="sm" onClick={() => void run()} disabled={busy}>
+          {busy ? t("judgment.running") : t("judgment.run")}
+        </Button>
+        {message && request.current && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              request.current = null;
+              setMessage("");
+            }}
+          >
+            {t("judgment.resetRequest")}
+          </Button>
+        )}
+      </div>
       {message && (
-        <p role="alert" className="text-sm">
+        <p role="alert" className="text-destructive text-xs [overflow-wrap:anywhere]">
           {message}
         </p>
       )}
-      {message && request.current && (
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          onClick={() => {
-            request.current = null;
-            setMessage("");
-          }}
-        >
-          新しい試験を準備
-        </Button>
-      )}
       {exam && (
-        <div role="status" className="text-sm">
-          <p>
-            {exam.model} · {exam.result.version ? `v${exam.result.version} · ` : ""}
-            {exam.result.items.length} 問中 {exam.result.score} 問正解
+        <div role="status" className="space-y-1 text-xs">
+          <p className="font-medium tabular-nums">
+            <span className="font-mono">{exam.model}</span>
+            {" · "}
+            {exam.result.version ? `v${exam.result.version} · ` : ""}
+            {t("judgment.score", { total: exam.result.items.length, score: exam.result.score })}
           </p>
-          {exam.started_at && (
-            <p className="text-muted-foreground">
-              <time dateTime={exam.started_at}>{new Date(exam.started_at).toLocaleString(DATE_LOCALE)}</time> に実行
-            </p>
-          )}
-          <ul>
+          {exam.started_at &&
+            (() => {
+              const startedAt = exam.started_at;
+              return (
+                <p className="text-muted-foreground tabular-nums">
+                  {t.rich("judgment.executedAt", {
+                    time: () => <time dateTime={startedAt}>{new Date(startedAt).toLocaleString(DATE_LOCALE)}</time>,
+                  })}
+                </p>
+              );
+            })()}
+          <ul className="space-y-2 pt-1">
             {exam.result.items
               .filter((item) => !item.correct)
               .map((item) => (
-                <li key={item.situation} className="mt-2">
-                  <p>{item.situation}</p>
-                  <p>
-                    回答「{labels[item.answer]}」／ 正解「{labels[item.expected]}」
+                <li
+                  key={item.situation}
+                  className="border-input bg-card space-y-0.5 rounded-md border border-l-2 border-l-[var(--tone-red)] px-2.5 py-2"
+                >
+                  <p className="font-medium [overflow-wrap:anywhere]">{item.situation}</p>
+                  <p className="text-muted-foreground">
+                    {t("judgment.mismatch", {
+                      answer: answerLabel(item.answer),
+                      expected: answerLabel(item.expected),
+                    })}
                   </p>
-                  <p>{item.reason}</p>
+                  {item.reason && <p className="text-muted-foreground [overflow-wrap:anywhere]">{item.reason}</p>}
                 </li>
               ))}
           </ul>

@@ -2,19 +2,15 @@
 
 import type * as React from "react";
 
-import {
-  ArrowUpIcon,
-  CircleXIcon,
-  ClockIcon,
-  Loader2Icon,
-  PaperclipIcon,
-  SquareIcon,
-  Trash2Icon,
-  XIcon,
-} from "lucide-react";
+import { ArrowUpIcon, CircleXIcon, ClockIcon, PaperclipIcon, SquareIcon, Trash2Icon, XIcon } from "lucide-react";
 import { useTranslations } from "next-intl";
 
-import { ApprovalExecutionFocus, type useApprovalFocus, type useApprovalHistory } from "@/components/approval-execution-focus";
+import {
+  ApprovalExecutionFocus,
+  type useApprovalFocus,
+  type useApprovalHistory,
+} from "@/components/approval-execution-focus";
+import { type ExecutionLineState, ExecutionStatusLine } from "@/components/instruments";
 import { MentionTextarea } from "@/components/mention-textarea";
 import { SideQuestionButton, SideQuestionWorkspace } from "@/components/side-question-workspace";
 import { TodoPopover } from "@/components/todo-popover";
@@ -29,14 +25,7 @@ import type { useSideQuestions } from "@/hooks/use-side-questions";
 import { api } from "@/lib/api";
 import { type ChatSendMode, shouldSubmitOnKey } from "@/lib/chat-send-mode";
 import { isBtwCommand } from "@/lib/side-questions";
-import type {
-  Activity,
-  ChatAttachment,
-  IntentAsset,
-  Session,
-  TaskLLMResolution,
-  TokenTotal,
-} from "@/lib/types";
+import type { Activity, ChatAttachment, IntentAsset, Session, TaskLLMResolution, TokenTotal } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 import {
@@ -101,7 +90,7 @@ export function SessionTranscriptPane({
   side: ReturnType<typeof useSideQuestions>;
   active: Session;
   activeId: string;
-  setActiveId: React.Dispatch<React.SetStateAction<string>>;
+  setActiveId: (next: string) => void;
   activeDisplayTitle: string;
   sessionMeta: Map<string, SessionMetaEntry>;
   activeResolution: TaskLLMResolution | undefined;
@@ -146,400 +135,437 @@ export function SessionTranscriptPane({
   latestTodoSeq: number | null;
 }) {
   const t = useTranslations("sessions");
+
+  // Resolve Layer-2 ExecutionStatusLine state when live/stopping/paused/quarantined/error.
+  let execLine: {
+    state: ExecutionLineState;
+    phaseLabel: string;
+    detail?: string;
+    onStop?: () => void;
+    stopLabel?: string;
+    stopDisabled?: boolean;
+  } | null = null;
+  if (isMain && quarantined) {
+    execLine = {
+      state: "error",
+      phaseLabel: t.has("statusLine.quarantined") ? t("statusLine.quarantined") : "隔離中",
+      detail: t("header.quarantined"),
+    };
+  } else if (stopping) {
+    execLine = {
+      state: "stopping",
+      phaseLabel: t.has("statusLine.stopping") ? t("statusLine.stopping") : "停止中",
+    };
+  } else if (mainBusy || active.live) {
+    const canStopMain = isMain && mainBusy;
+    const canPauseWorker = active.role === "worker" && !active.inherited && !quarantined && active.status === "running";
+    let onStop: (() => void) | undefined;
+    if (canStopMain) {
+      onStop = stop;
+    } else if (canPauseWorker) {
+      onStop = () => void controlWorker(active, "pause");
+    }
+    execLine = {
+      state: "active",
+      phaseLabel: t.has("statusLine.running") ? t("statusLine.running") : t("sse.live"),
+      detail: activeResolution?.available ? resolutionLabel(activeResolution, t("resolution.unnamed")) : undefined,
+      onStop,
+      stopLabel: canStopMain ? t("composer.stopTitle") : t("composer.pauseTitle"),
+      stopDisabled: canStopMain ? stopping : controllingIntent === active.intent_id,
+    };
+  } else if (active.role === "worker" && active.status === "paused") {
+    execLine = {
+      state: "waiting",
+      phaseLabel: t.has("statusLine.paused") ? t("statusLine.paused") : "一時停止",
+    };
+  }
+
+  let mainPlaceholder = t("composer.mainPlaceholder");
+  if (quarantined) mainPlaceholder = t("composer.quarantinedPlaceholder");
+  else if (mainBusy) mainPlaceholder = t("composer.mainBusyPlaceholder");
+
+  const deletedMeta = active.role === "worker" ? sessionMeta.get(active.id) : undefined;
+  const showSpecBar =
+    tokenTotal.any || runDuration != null || (isMain && !quarantined) || Boolean(activeState?.hasMore);
+
   return (
-        <SideQuestionWorkspace
-          side={side}
-          label={active.role === "worker" ? `Worker #${active.intent_id} · ${activeDisplayTitle}` : activeDisplayTitle}
-        >
-          <div className="flex min-h-0 flex-1 min-w-0 flex-col overflow-hidden rounded-lg border bg-card">
-            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-b px-3 py-2 sm:px-4 sm:py-2.5">
-              {(() => {
-                const isWorker = active.role === "worker";
-                const meta = isWorker ? sessionMeta.get(active.id) : undefined;
-                // Worker: the intent moved into the transcript as a message, so the
-                // header shows a stable generic label (intent JSON stays on hover).
-                const title = isWorker ? t("worker.execSession") : active.title;
-                const titleEl = <span className="min-w-0 truncate text-sm font-medium">{title}</span>;
-                return meta?.json ? (
-                  <Tooltip>
-                    <TooltipTrigger asChild>{titleEl}</TooltipTrigger>
-                    <TooltipContent side="bottom" align="start" className="max-h-80 max-w-sm overflow-auto p-0">
-                      <pre className="p-2 text-[10px] leading-relaxed">{JSON.stringify(meta.json, null, 2)}</pre>
-                    </TooltipContent>
-                  </Tooltip>
-                ) : (
-                  titleEl
-                );
-              })()}
-              <SideQuestionButton side={side} />
-              {activeResolution && (
+    <SideQuestionWorkspace
+      side={side}
+      label={active.role === "worker" ? `Worker #${active.intent_id} · ${activeDisplayTitle}` : activeDisplayTitle}
+    >
+      <div className="bg-card flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[8px] border">
+        {/* Layer 1: session identity + contextual controls */}
+        <div className="border-border flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 border-b px-3 py-2 sm:px-4 sm:py-2.5">
+          {(() => {
+            const isWorker = active.role === "worker";
+            const meta = isWorker ? sessionMeta.get(active.id) : undefined;
+            const title = isWorker ? t("worker.execSession") : active.title;
+            const titleEl = <span className="min-w-0 truncate text-sm font-medium">{title}</span>;
+            return meta?.json ? (
+              <Tooltip>
+                <TooltipTrigger asChild>{titleEl}</TooltipTrigger>
+                <TooltipContent side="bottom" align="start" className="max-h-80 max-w-sm overflow-auto p-0">
+                  <pre className="p-2 text-[10px] leading-relaxed">{JSON.stringify(meta.json, null, 2)}</pre>
+                </TooltipContent>
+              </Tooltip>
+            ) : (
+              titleEl
+            );
+          })()}
+          <SideQuestionButton side={side} />
+          {activeResolution && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Badge
+                  variant="outline"
+                  className="max-w-28 shrink-0 font-normal"
+                  aria-label={
+                    activeResolution.available
+                      ? t("resolution.current", {
+                          label: resolutionLabel(activeResolution, t("resolution.unnamed")),
+                        })
+                      : t("resolution.unavailable")
+                  }
+                >
+                  <span className="truncate">
+                    {activeResolution.available
+                      ? resolutionLabel(activeResolution, t("resolution.unnamed"))
+                      : t("resolution.unavailable")}
+                  </span>
+                </Badge>
+              </TooltipTrigger>
+              <TooltipContent side="bottom" className="max-w-xs [overflow-wrap:anywhere]">
+                {activeResolution.available
+                  ? [resolutionLabel(activeResolution, t("resolution.unnamed")), activeResolution.model]
+                      .filter(Boolean)
+                      .join(" / ")
+                  : (activeResolution.reason ?? "") || t("resolution.noConfig")}
+              </TooltipContent>
+            </Tooltip>
+          )}
+          {activeAssets && activeAssets.length > 0 && <WorkerAssetBadge assets={activeAssets} />}
+          {active.inherited && active.source_task_id && (
+            <Badge variant="outline">{t("header.sourceTask", { id: active.source_task_id })}</Badge>
+          )}
+        </div>
+
+        {/* Layer 2: ExecutionStatusLine + compact telemetry strip */}
+        {execLine && (
+          <div className="border-border bg-secondary border-b px-3 py-1.5 sm:px-4">
+            <ExecutionStatusLine
+              compact
+              state={execLine.state}
+              phaseLabel={execLine.phaseLabel}
+              detail={execLine.detail}
+              elapsedSec={runDuration != null ? Math.floor(runDuration / 1000) : null}
+              onStop={execLine.onStop}
+              stopLabel={execLine.stopLabel}
+              stopDisabled={execLine.stopDisabled}
+            />
+          </div>
+        )}
+        {showSpecBar && (
+          <div className="border-border bg-secondary text-muted-foreground flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b px-3 py-1.5 font-mono text-[11px] tabular-nums sm:px-4">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+              {tokenTotal.any && (
                 <Tooltip>
                   <TooltipTrigger asChild>
-                    <Badge
-                      variant="outline"
-                      className="max-w-28 shrink-0 font-normal"
-                      aria-label={
-                        activeResolution.available
-                          ? t("resolution.current", {
-                              label: resolutionLabel(activeResolution, t("resolution.unnamed")),
-                            })
-                          : t("resolution.unavailable")
-                      }
-                    >
-                      <span className="truncate">
-                        {activeResolution.available
-                          ? resolutionLabel(activeResolution, t("resolution.unnamed"))
-                          : t("resolution.unavailable")}
-                      </span>
-                    </Badge>
+                    <span className="inline-flex min-w-0 items-center">
+                      <TokenMetrics
+                        input={tokenTotal.i}
+                        cache={tokenTotal.cr}
+                        output={tokenTotal.o}
+                        labels="short"
+                        className="sm:hidden"
+                      />
+                      <TokenMetrics
+                        input={tokenTotal.i}
+                        cache={tokenTotal.cr}
+                        output={tokenTotal.o}
+                        labels="long"
+                        className="max-sm:hidden"
+                      />
+                    </span>
                   </TooltipTrigger>
-                  <TooltipContent side="bottom" className="max-w-xs [overflow-wrap:anywhere]">
-                    {activeResolution.available
-                      ? [resolutionLabel(activeResolution, t("resolution.unnamed")), activeResolution.model]
-                          .filter(Boolean)
-                          .join(" / ")
-                      : (activeResolution.reason ?? "") || t("resolution.noConfig")}
+                  <TooltipContent>
+                    {t("tokens.full", {
+                      input: activeTokens.input_tokens.toLocaleString(),
+                      output: activeTokens.output_tokens.toLocaleString(),
+                      cacheRead: activeTokens.cache_read_tokens.toLocaleString(),
+                      cacheWrite: activeTokens.cache_write_tokens.toLocaleString(),
+                    })}
                   </TooltipContent>
                 </Tooltip>
               )}
-              {activeAssets && activeAssets.length > 0 && <WorkerAssetBadge assets={activeAssets} />}
-              {active.inherited && active.source_task_id && (
-                <Badge variant="outline">{t("header.sourceTask", { id: active.source_task_id })}</Badge>
-              )}
-              {active.live && (
-                <span className="inline-flex items-center gap-1 rounded bg-blue-500/15 px-1.5 py-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400">
-                  <span className="size-1 animate-pulse rounded-full bg-blue-500" />
-                  {t("sse.live")}
+              {runDuration != null && !execLine && (
+                <span className="inline-flex items-center gap-1" title={t("header.runDurationTitle")}>
+                  <ClockIcon className="size-3" />
+                  {fmtDuration(runDuration)}
                 </span>
               )}
-              {activeState?.hasMore && (
-                <span className="text-[10px] text-muted-foreground" title={t("header.olderHistoryTitle")}>
-                  {t("header.olderHistoryLabel")}
-                </span>
-              )}
-              <div className="ml-auto flex min-w-0 max-w-full items-center justify-end gap-x-3 gap-y-1 text-xs text-muted-foreground max-sm:w-full max-sm:flex-wrap">
-                {tokenTotal.any && (
-                  <Tooltip>
-                    {/* 手机端用短标签（入/缓/出）：长标签会把这一行撑成两行，进一步压缩记录区。 */}
-                    <TooltipTrigger asChild>
-                      <span className="inline-flex min-w-0 items-center">
-                        <TokenMetrics
-                          input={tokenTotal.i}
-                          cache={tokenTotal.cr}
-                          output={tokenTotal.o}
-                          labels="short"
-                          className="sm:hidden"
-                        />
-                        <TokenMetrics
-                          input={tokenTotal.i}
-                          cache={tokenTotal.cr}
-                          output={tokenTotal.o}
-                          labels="long"
-                          className="max-sm:hidden"
-                        />
-                      </span>
-                    </TooltipTrigger>
-                    <TooltipContent>
-                      {t("tokens.full", {
-                        input: activeTokens.input_tokens.toLocaleString(),
-                        output: activeTokens.output_tokens.toLocaleString(),
-                        cacheRead: activeTokens.cache_read_tokens.toLocaleString(),
-                        cacheWrite: activeTokens.cache_write_tokens.toLocaleString(),
-                      })}
-                    </TooltipContent>
-                  </Tooltip>
-                )}
-                {runDuration != null && (
-                  <span className="inline-flex items-center gap-1" title={t("header.runDurationTitle")}>
-                    <ClockIcon className="size-3" />
-                    {fmtDuration(runDuration)}
-                  </span>
-                )}
-                {isMain &&
-                  (quarantined ? (
-                    <span className="text-destructive">{t("header.quarantined")}</span>
-                  ) : (
-                    <span>{t("header.interactive")}</span>
-                  ))}
-              </div>
             </div>
-            {(() => {
-              const dm = active.role === "worker" ? sessionMeta.get(active.id) : undefined;
-              if (!dm?.deleted) return null;
-              return (
-                <div className="flex items-start gap-2 border-b border-destructive/30 bg-destructive/5 px-4 py-2.5 text-xs">
-                  <Trash2Icon className="mt-0.5 size-3.5 shrink-0 text-destructive" />
-                  <div className="min-w-0">
-                    <span className="font-medium text-destructive">{t("deletedNotice.heading")}</span>
-                    <span className="text-muted-foreground">{t("deletedNotice.detail")}</span>
-                    {dm.deleteReason && (
-                      <p className="mt-1 break-words text-foreground">
-                        <span className="text-muted-foreground">{t("deletedNotice.reason")}</span>
-                        {dm.deleteReason}
-                      </p>
-                    )}
-                  </div>
-                </div>
-              );
-            })()}
-            <ApprovalExecutionFocus
-              focus={{
-                ...approvalFocus,
-                close: () => {
-                  setActiveId(activeId);
-                  approvalFocus.close();
-                },
-              }}
-              history={focusHistory}
-            />
-            {/* Force Radix's internal viewport wrapper (display:table, sizes to content)
-            to block so wide/unbreakable steps (long commands, code, URLs) can't blow
-            out the width and defeat the truncation below — the transcript wraps to
-            the panel instead of overflowing horizontally. */}
-            <ScrollArea type="auto" className="min-h-0 min-w-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:block!">
-              <div className="min-w-0 max-w-full p-4" ref={contentRef}>
-                {activeState?.loadingMore && (
-                  <div className="flex items-center justify-center gap-2 pb-2 text-xs text-muted-foreground">
-                    <Loader2Icon className="size-3.5 animate-spin" />
-                    {t("transcript.loadingMore")}
-                  </div>
-                )}
-                {showLoader ? (
-                  <div className="flex items-center gap-2 pl-9 text-xs text-muted-foreground">
-                    <Loader2Icon className="size-3.5 animate-spin" />
-                    {t("transcript.loadingActivity")}
-                  </div>
-                ) : activeState?.error ? (
-                  <div className="flex items-center gap-2 pl-9 text-xs text-red-500">
-                    <CircleXIcon className="size-3.5" />
-                    {t("transcript.loadError", { error: activeState.error })}
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="h-6 px-2 text-xs"
-                      onClick={() => loadSession(activeKey)}
-                    >
-                      {t("transcript.retry")}
-                    </Button>
-                  </div>
-                ) : activity.length ? (
-                  <Transcript
-                    activity={activity}
-                    live={active.live}
-                    taskId={taskId}
-                    chat={isMain}
-                    focusedSeq={focusHistory.ready ? approvalFocus.state?.source?.seq : undefined}
-                  />
-                ) : (
-                  <div className="pl-9 text-xs text-muted-foreground">
-                    {isMain ? t("transcript.emptyMain") : t("transcript.emptyWorker")}
-                  </div>
-                )}
+            <div className="flex shrink-0 items-center gap-3">
+              {activeState?.hasMore && (
+                <span title={t("header.olderHistoryTitle")}>{t("header.olderHistoryLabel")}</span>
+              )}
+              {isMain && !quarantined && <span>{t("header.interactive")}</span>}
+            </div>
+          </div>
+        )}
+
+        {deletedMeta?.deleted && (
+          <div className="border-border bg-card flex items-start gap-2 border-b border-l-2 border-l-[var(--tone-red)] px-4 py-2.5 text-xs">
+            <Trash2Icon className="mt-0.5 size-3.5 shrink-0 text-[var(--tone-red)]" />
+            <div className="min-w-0">
+              <span className="font-medium text-[var(--tone-red)]">{t("deletedNotice.heading")}</span>
+              <span className="text-muted-foreground">{t("deletedNotice.detail")}</span>
+              {deletedMeta.deleteReason && (
+                <p className="text-foreground mt-1 [overflow-wrap:anywhere]">
+                  <span className="text-muted-foreground">{t("deletedNotice.reason")}</span>
+                  {deletedMeta.deleteReason}
+                </p>
+              )}
+            </div>
+          </div>
+        )}
+        <ApprovalExecutionFocus
+          focus={{
+            ...approvalFocus,
+            close: () => {
+              setActiveId(activeId);
+              approvalFocus.close();
+            },
+          }}
+          history={focusHistory}
+        />
+        <ScrollArea type="auto" className="min-h-0 min-w-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:block!">
+          <div className="max-w-full min-w-0 p-4" ref={contentRef}>
+            {activeState?.loadingMore && (
+              <div className="text-muted-foreground flex items-center justify-center gap-2 pb-2 text-xs">
+                <Spinner className="size-3.5" />
+                {t("transcript.loadingMore")}
               </div>
-            </ScrollArea>
-            {isMain ? (
-              <div className="border-t p-3">
-                {attachments.length > 0 && (
-                  <div className="mb-2 flex flex-wrap gap-1.5">
-                    {attachments.map((a) => (
-                      <div
-                        key={a.path}
-                        className="flex items-center gap-1.5 rounded-md border bg-muted/50 px-2 py-1 text-xs"
-                        title={a.path}
-                      >
-                        <PaperclipIcon className="size-3 shrink-0 text-primary" />
-                        <span className="max-w-[160px] truncate">{a.name}</span>
-                        <span className="text-muted-foreground">{fmtBytes(a.size)}</span>
-                        <button
-                          type="button"
-                          className="ml-0.5 text-muted-foreground hover:text-foreground"
-                          onClick={() => setAttachments((p) => p.filter((x) => x.path !== a.path))}
-                          title={t("composer.attachmentRemove")}
-                        >
-                          <XIcon className="size-3" />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-                {quarantined && (
-                  <p role="status" className="mb-2 text-xs text-destructive">
-                    {t("composer.quarantinedNotice")}
-                  </p>
-                )}
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  multiple
-                  className="hidden"
-                  onChange={(e) => void pickFiles(e.target.files)}
-                />
-                <InputGroup className="min-h-9 has-disabled:opacity-100">
-                  <MentionTextarea
-                    inputGroup
-                    rows={1}
-                    aria-label={t("composer.mainAria")}
-                    placeholder={
-                      quarantined
-                        ? t("composer.quarantinedPlaceholder")
-                        : mainBusy
-                          ? t("composer.mainBusyPlaceholder")
-                          : t("composer.mainPlaceholder")
-                    }
-                    value={input}
-                    disabled={sending || quarantined}
-                    onValueChange={setInput}
-                    onKeyDown={(e) => {
-                      if (!shouldSubmitOnKey(e, sendMode)) return;
-                      e.preventDefault();
-                      send();
-                    }}
-                    className="max-h-36 min-h-9 overflow-y-auto"
-                  />
-                  <InputGroupAddon align="block-end">
-                    <InputGroupButton
-                      size="icon-xs"
-                      variant="ghost"
-                      onClick={() => fileInputRef.current?.click()}
-                      disabled={mainBusy || uploading || quarantined}
-                      title={t("composer.uploadTitle")}
-                      aria-label={t("composer.uploadTitle")}
-                    >
-                      {uploading ? <Loader2Icon className="animate-spin" /> : <PaperclipIcon />}
-                    </InputGroupButton>
-                    {!quarantined && mainBusy && isBtwCommand(input) && (
-                      <InputGroupButton size="icon-xs" onClick={send} aria-label={t("composer.sideQuestion")}>
-                        <ArrowUpIcon />
-                      </InputGroupButton>
-                    )}
-                    {mainBusy ? (
-                      <InputGroupButton
-                        className="ml-auto"
-                        size="icon-xs"
-                        variant="destructive"
-                        onClick={stop}
-                        disabled={stopping}
-                        title={t("composer.stopTitle")}
-                        aria-label={t("composer.stopTitle")}
-                      >
-                        {stopping ? <Loader2Icon className="animate-spin" /> : <SquareIcon />}
-                      </InputGroupButton>
-                    ) : (
-                      <InputGroupButton
-                        className="ml-auto"
-                        size="icon-xs"
-                        variant="default"
-                        onClick={send}
-                        disabled={(!input.trim() && attachments.length === 0) || sending || quarantined}
-                        title={t("composer.sendTitle")}
-                        aria-label={t("composer.sendTitle")}
-                      >
-                        {sending ? <Loader2Icon className="animate-spin" /> : <ArrowUpIcon />}
-                      </InputGroupButton>
-                    )}
-                  </InputGroupAddon>
-                </InputGroup>
+            )}
+            {showLoader ? (
+              <div className="text-muted-foreground flex items-center gap-2 pl-9 text-xs">
+                <Spinner className="size-3.5" />
+                {t("transcript.loadingActivity")}
               </div>
-            ) : !quarantined &&
-              active.role === "worker" &&
-              !active.inherited &&
-              (active.status === "running" || active.status === "paused") ? (
-              <div className="border-t p-3">
-                <InputGroup className="min-h-9 has-disabled:opacity-100">
-                  <MentionTextarea
-                    inputGroup
-                    rows={1}
-                    aria-label={t("composer.workerAria", { id: active.intent_id ?? "" })}
-                    placeholder={t("composer.workerPlaceholder", { id: active.intent_id ?? "" })}
-                    value={workerMessage}
-                    onValueChange={(value) => {
-                      setWorkerMessage(value);
-                      setWorkerMessageRequestId("");
-                    }}
-                    onKeyDown={(event) => {
-                      if (!shouldSubmitOnKey(event, sendMode)) return;
-                      event.preventDefault();
-                      sendWorkerChat();
-                    }}
-                    disabled={workerMessageSending}
-                    aria-invalid={workerMessageCharCount(workerMessage) > MAX_WORKER_MESSAGE_CHARS}
-                    className="max-h-36 min-h-9 overflow-y-auto"
-                  />
-                  <InputGroupAddon align="block-end">
-                    <span
-                      className={cn(
-                        "px-1 text-[10px] tabular-nums text-muted-foreground",
-                        workerMessageCharCount(workerMessage) > MAX_WORKER_MESSAGE_CHARS && "text-destructive",
-                      )}
-                    >
-                      {workerMessageCharCount(workerMessage)}/{MAX_WORKER_MESSAGE_CHARS}
-                    </span>
-                    {active.status === "running" && isBtwCommand(workerMessage) && (
-                      <InputGroupButton size="icon-xs" onClick={sendWorkerChat} aria-label={t("composer.sideQuestion")}>
-                        <ArrowUpIcon />
-                      </InputGroupButton>
-                    )}
-                    {active.status === "running" ? (
-                      <InputGroupButton
-                        className="ml-auto"
-                        size="icon-xs"
-                        variant="destructive"
-                        onClick={() => void controlWorker(active, "pause")}
-                        disabled={controllingIntent === active.intent_id}
-                        title={t("composer.pauseTitle")}
-                        aria-label={t("composer.pauseTitle")}
-                      >
-                        {controllingIntent === active.intent_id ? (
-                          <Loader2Icon className="animate-spin" />
-                        ) : (
-                          <SquareIcon />
-                        )}
-                      </InputGroupButton>
-                    ) : (
-                      <>
-                        <InputGroupButton
-                          className="ml-auto"
-                          size="xs"
-                          variant="ghost"
-                          onClick={() => void controlWorker(active, "resume")}
-                          disabled={controllingIntent === active.intent_id || workerMessageSending}
-                          title={t("composer.resumeTitle")}
-                          aria-label={t("composer.resumeAria")}
-                        >
-                          {controllingIntent === active.intent_id ? (
-                            <Loader2Icon className="animate-spin" />
-                          ) : (
-                            t("composer.resumeLabel")
-                          )}
-                        </InputGroupButton>
-                        <InputGroupButton
-                          size="icon-xs"
-                          variant="default"
-                          onClick={sendWorkerChat}
-                          disabled={
-                            workerMessageSending ||
-                            !workerMessage.trim() ||
-                            workerMessageCharCount(workerMessage) > MAX_WORKER_MESSAGE_CHARS
-                          }
-                          title={t("composer.sendTitle")}
-                          aria-label={t("composer.sendTitle")}
-                        >
-                          {workerMessageSending ? <Spinner /> : <ArrowUpIcon />}
-                        </InputGroupButton>
-                      </>
-                    )}
-                  </InputGroupAddon>
-                </InputGroup>
+            ) : activeState?.error ? (
+              <div className="flex items-center gap-2 pl-9 text-xs text-[var(--tone-red)]">
+                <CircleXIcon className="size-3.5 shrink-0" />
+                <span className="[overflow-wrap:anywhere]">
+                  {t("transcript.loadError", { error: activeState.error })}
+                </span>
+                <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={() => loadSession(activeKey)}>
+                  {t("transcript.retry")}
+                </Button>
               </div>
+            ) : activity.length ? (
+              <Transcript
+                activity={activity}
+                live={active.live}
+                taskId={taskId}
+                chat={isMain}
+                focusedSeq={focusHistory.ready ? approvalFocus.state?.source?.seq : undefined}
+              />
             ) : (
-              <div className="flex items-center border-t px-4 py-2">
-                <TodoPopover
-                  seq={latestTodoSeq}
-                  fetchDetail={(seq) => api.activityDetail(seq, taskId).then((r) => r.detail ?? "")}
-                />
+              <div className="text-muted-foreground pl-9 text-xs">
+                {isMain ? t("transcript.emptyMain") : t("transcript.emptyWorker")}
               </div>
             )}
           </div>
-        </SideQuestionWorkspace>
+        </ScrollArea>
+        {isMain ? (
+          <div className="border-t p-3">
+            {attachments.length > 0 && (
+              <div className="mb-2 flex flex-wrap gap-1.5">
+                {attachments.map((a) => (
+                  <div
+                    key={a.path}
+                    className="bg-secondary flex items-center gap-1.5 rounded-[4px] border px-2 py-1 text-xs"
+                    title={a.path}
+                  >
+                    <PaperclipIcon className="text-primary size-3 shrink-0" />
+                    <span className="max-w-[160px] truncate">{a.name}</span>
+                    <span className="text-muted-foreground font-mono tabular-nums">{fmtBytes(a.size)}</span>
+                    <button
+                      type="button"
+                      className="text-muted-foreground hover:text-foreground ml-0.5"
+                      onClick={() => setAttachments((p) => p.filter((x) => x.path !== a.path))}
+                      aria-label={t("composer.attachmentRemove")}
+                      title={t("composer.attachmentRemove")}
+                    >
+                      <XIcon className="size-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+            {quarantined && (
+              <p role="status" className="mb-2 text-xs [overflow-wrap:anywhere] text-[var(--tone-red)]">
+                {t("composer.quarantinedNotice")}
+              </p>
+            )}
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              className="hidden"
+              onChange={(e) => void pickFiles(e.target.files)}
+            />
+            <InputGroup className="min-h-9 has-disabled:opacity-100">
+              <MentionTextarea
+                inputGroup
+                rows={1}
+                aria-label={t("composer.mainAria")}
+                placeholder={mainPlaceholder}
+                value={input}
+                disabled={sending || quarantined}
+                onValueChange={setInput}
+                onKeyDown={(e) => {
+                  if (!shouldSubmitOnKey(e, sendMode)) return;
+                  e.preventDefault();
+                  send();
+                }}
+                className="max-h-36 min-h-9 overflow-y-auto"
+              />
+              <InputGroupAddon align="block-end">
+                <InputGroupButton
+                  size="icon-xs"
+                  variant="ghost"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={mainBusy || uploading || quarantined}
+                  title={t("composer.uploadTitle")}
+                  aria-label={t("composer.uploadTitle")}
+                >
+                  {uploading ? <Spinner /> : <PaperclipIcon />}
+                </InputGroupButton>
+                {!quarantined && mainBusy && isBtwCommand(input) && (
+                  <InputGroupButton size="icon-xs" onClick={send} aria-label={t("composer.sideQuestion")}>
+                    <ArrowUpIcon />
+                  </InputGroupButton>
+                )}
+                {mainBusy ? (
+                  <InputGroupButton
+                    className="ml-auto"
+                    size="icon-xs"
+                    variant="destructive"
+                    onClick={stop}
+                    disabled={stopping}
+                    title={t("composer.stopTitle")}
+                    aria-label={t("composer.stopTitle")}
+                  >
+                    {stopping ? <Spinner /> : <SquareIcon />}
+                  </InputGroupButton>
+                ) : (
+                  <InputGroupButton
+                    className="ml-auto"
+                    size="icon-xs"
+                    variant="default"
+                    onClick={send}
+                    disabled={(!input.trim() && attachments.length === 0) || sending || quarantined}
+                    title={t("composer.sendTitle")}
+                    aria-label={t("composer.sendTitle")}
+                  >
+                    {sending ? <Spinner /> : <ArrowUpIcon />}
+                  </InputGroupButton>
+                )}
+              </InputGroupAddon>
+            </InputGroup>
+          </div>
+        ) : !quarantined &&
+          active.role === "worker" &&
+          !active.inherited &&
+          (active.status === "running" || active.status === "paused") ? (
+          <div className="border-t p-3">
+            <InputGroup className="min-h-9 has-disabled:opacity-100">
+              <MentionTextarea
+                inputGroup
+                rows={1}
+                aria-label={t("composer.workerAria", { id: active.intent_id ?? "" })}
+                placeholder={t("composer.workerPlaceholder", { id: active.intent_id ?? "" })}
+                value={workerMessage}
+                onValueChange={(value) => {
+                  setWorkerMessage(value);
+                  setWorkerMessageRequestId("");
+                }}
+                onKeyDown={(event) => {
+                  if (!shouldSubmitOnKey(event, sendMode)) return;
+                  event.preventDefault();
+                  sendWorkerChat();
+                }}
+                disabled={workerMessageSending}
+                aria-invalid={workerMessageCharCount(workerMessage) > MAX_WORKER_MESSAGE_CHARS}
+                className="max-h-36 min-h-9 overflow-y-auto"
+              />
+              <InputGroupAddon align="block-end">
+                <span
+                  className={cn(
+                    "text-muted-foreground px-1 font-mono text-[10px] tabular-nums",
+                    workerMessageCharCount(workerMessage) > MAX_WORKER_MESSAGE_CHARS && "text-[var(--tone-red)]",
+                  )}
+                >
+                  {workerMessageCharCount(workerMessage)}/{MAX_WORKER_MESSAGE_CHARS}
+                </span>
+                {active.status === "running" && isBtwCommand(workerMessage) && (
+                  <InputGroupButton size="icon-xs" onClick={sendWorkerChat} aria-label={t("composer.sideQuestion")}>
+                    <ArrowUpIcon />
+                  </InputGroupButton>
+                )}
+                {active.status === "running" ? (
+                  <InputGroupButton
+                    className="ml-auto"
+                    size="icon-xs"
+                    variant="destructive"
+                    onClick={() => void controlWorker(active, "pause")}
+                    disabled={controllingIntent === active.intent_id}
+                    title={t("composer.pauseTitle")}
+                    aria-label={t("composer.pauseTitle")}
+                  >
+                    {controllingIntent === active.intent_id ? <Spinner /> : <SquareIcon />}
+                  </InputGroupButton>
+                ) : (
+                  <>
+                    <InputGroupButton
+                      className="ml-auto"
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => void controlWorker(active, "resume")}
+                      disabled={controllingIntent === active.intent_id || workerMessageSending}
+                      title={t("composer.resumeTitle")}
+                      aria-label={t("composer.resumeAria")}
+                    >
+                      {controllingIntent === active.intent_id ? <Spinner /> : t("composer.resumeLabel")}
+                    </InputGroupButton>
+                    <InputGroupButton
+                      size="icon-xs"
+                      variant="default"
+                      onClick={sendWorkerChat}
+                      disabled={
+                        workerMessageSending ||
+                        !workerMessage.trim() ||
+                        workerMessageCharCount(workerMessage) > MAX_WORKER_MESSAGE_CHARS
+                      }
+                      title={t("composer.sendTitle")}
+                      aria-label={t("composer.sendTitle")}
+                    >
+                      {workerMessageSending ? <Spinner /> : <ArrowUpIcon />}
+                    </InputGroupButton>
+                  </>
+                )}
+              </InputGroupAddon>
+            </InputGroup>
+          </div>
+        ) : (
+          <div className="flex items-center border-t px-4 py-2">
+            <TodoPopover
+              seq={latestTodoSeq}
+              fetchDetail={(seq) => api.activityDetail(seq, taskId).then((r) => r.detail ?? "")}
+            />
+          </div>
+        )}
+      </div>
+    </SideQuestionWorkspace>
   );
 }

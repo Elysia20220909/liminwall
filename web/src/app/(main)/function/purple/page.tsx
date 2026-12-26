@@ -3,24 +3,24 @@
 import * as React from "react";
 
 import Link from "next/link";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 
-import { ArrowUpRightIcon, RefreshCwIcon, ShieldCheckIcon } from "lucide-react";
+import { AlertCircleIcon, ArrowUpRightIcon, RefreshCwIcon, ShieldCheckIcon } from "lucide-react";
 import { useTranslations } from "next-intl";
 
 import { DefenseReplayBadge, DefenseStateBadge } from "@/components/defense-state-badge";
 import { StatusBadge } from "@/components/status-badge";
 import { TablePagination } from "@/components/table-pagination";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
-import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { type PurpleOverview, purpleApi } from "@/lib/purple-api";
+import { cn } from "@/lib/utils";
 
-const METRICS = [
+const MANUAL_METRICS = [
   "total_findings",
   "planned",
   "validated",
@@ -37,15 +37,43 @@ const EXECUTION_METRICS = [
   "execution_blocked",
   "execution_inconclusive",
 ] as const;
+const PAGE_LIMITS = [10, 20, 50] as const;
 
-export default function PurplePage() {
+function parsePositiveInt(raw: string | null, fallback: number): number {
+  if (!raw) return fallback;
+  const n = Number.parseInt(raw, 10);
+  return Number.isFinite(n) && n >= 1 ? n : fallback;
+}
+
+function parseLimit(raw: string | null): number {
+  const n = parsePositiveInt(raw, 20);
+  return (PAGE_LIMITS as readonly number[]).includes(n) ? n : 20;
+}
+
+function PurplePageContent() {
   const t = useTranslations("purple");
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+
   const [data, setData] = React.useState<PurpleOverview | null>(null);
-  const [page, setPage] = React.useState(1);
-  const [limit, setLimit] = React.useState(20);
+  const [page, setPage] = React.useState(() => parsePositiveInt(searchParams.get("page"), 1));
+  const [limit, setLimit] = React.useState(() => parseLimit(searchParams.get("limit")));
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState("");
   const [refresh, setRefresh] = React.useState(0);
+
+  // Sync pagination state to URL search params.
+  const currentSearch = searchParams.toString();
+  React.useEffect(() => {
+    const sp = new URLSearchParams();
+    if (page > 1) sp.set("page", String(page));
+    if (limit !== 20) sp.set("limit", String(limit));
+    const nextSearch = sp.toString();
+    if (nextSearch !== currentSearch) {
+      router.replace(nextSearch ? `${pathname}?${nextSearch}` : pathname, { scroll: false });
+    }
+  }, [currentSearch, limit, page, pathname, router]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: refresh explicitly reloads the same page at the user's request.
   React.useEffect(() => {
@@ -71,149 +99,196 @@ export default function PurplePage() {
   const coverage = data?.stats.total_findings
     ? Math.round((data.stats.validated / data.stats.total_findings) * 100)
     : 0;
+  const retryLabel = t.has("retry") ? t("retry") : t("refresh");
 
   return (
-    <div className="flex flex-1 flex-col">
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3 lg:px-6">
-        <div className="flex items-center gap-3">
-          <SidebarTrigger className="-ml-1" />
-          <ShieldCheckIcon className="size-5 text-violet-500" />
-          <h1 className="font-semibold">{t("title")}</h1>
-          <Badge variant="outline">PURPLE</Badge>
+    <div className="flex min-h-0 flex-1 flex-col gap-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 space-y-1">
+          <div className="flex items-center gap-2">
+            <ShieldCheckIcon className="text-muted-foreground size-5 shrink-0" aria-hidden="true" />
+            <h1 className="text-xl font-semibold tracking-tight">{t("title")}</h1>
+          </div>
+          <p className="text-foreground text-sm font-medium">{t("boardTitle")}</p>
+          <p className="text-muted-foreground max-w-3xl text-xs leading-relaxed [overflow-wrap:anywhere]">
+            {t("boardDescription")}
+          </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="outline" size="sm" asChild>
             <Link href="/function/purple/sources">
               {t("sources.title")}
-              <ArrowUpRightIcon />
+              <ArrowUpRightIcon aria-hidden="true" />
             </Link>
           </Button>
           <Button variant="outline" size="sm" disabled={loading} onClick={() => setRefresh((value) => value + 1)}>
-            <RefreshCwIcon className={loading ? "animate-spin" : undefined} />
+            <RefreshCwIcon className={cn(loading && "animate-spin motion-reduce:animate-none")} aria-hidden="true" />
             {t("refresh")}
           </Button>
         </div>
-      </header>
-      <div className="flex flex-col gap-6 p-4 lg:p-6">
-        <div className="flex flex-col gap-2">
-          <h2 className="text-xl font-semibold tracking-tight">{t("boardTitle")}</h2>
-          <p className="max-w-3xl text-sm leading-relaxed text-muted-foreground">{t("boardDescription")}</p>
-        </div>
-        {error ? (
-          <Alert variant="destructive">
-            <AlertDescription>{error}</AlertDescription>
-          </Alert>
-        ) : null}
-        {!data && loading ? (
-          <div className="grid gap-3 sm:grid-cols-3">
-            {[1, 2, 3].map((item) => (
-              <Skeleton key={item} className="h-28" />
-            ))}
+      </div>
+
+      {error ? (
+        <Alert variant="destructive" className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <AlertCircleIcon className="size-4 shrink-0" aria-hidden="true" />
+            <AlertDescription className="text-destructive/90 [overflow-wrap:anywhere]">{error}</AlertDescription>
           </div>
-        ) : null}
-        {data ? (
-          <>
-            <Card className="border-violet-500/40 bg-violet-500/5">
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-7 shrink-0"
+            disabled={loading}
+            onClick={() => setRefresh((value) => value + 1)}
+          >
+            <RefreshCwIcon className="size-3.5" aria-hidden="true" />
+            {retryLabel}
+          </Button>
+        </Alert>
+      ) : null}
+
+      {!data && loading ? (
+        <div className="grid gap-3 lg:grid-cols-12">
+          <Skeleton className="h-28 lg:col-span-7" />
+          <Skeleton className="h-28 lg:col-span-5" />
+          <Skeleton className="h-24 lg:col-span-12" />
+        </div>
+      ) : null}
+
+      {data ? (
+        <>
+          {/* Compact 2-band metric strip: Execution + Replay on row 1, Manual + Coverage on row 2 */}
+          <div className="grid gap-3 lg:grid-cols-12" aria-busy={loading}>
+            <Card size="sm" className="bg-card border-border lg:col-span-7">
               <CardHeader>
-                <CardTitle>{t("execution.boardTitle")}</CardTitle>
-                <CardDescription>{t("execution.boardDescription")}</CardDescription>
+                <CardTitle>
+                  <h2 className="text-sm font-semibold">{t("execution.boardTitle")}</h2>
+                </CardTitle>
+                <CardDescription className="text-xs [overflow-wrap:anywhere]">
+                  {t("execution.boardDescription")}
+                </CardDescription>
               </CardHeader>
-              <CardContent className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+              <CardContent className="grid grid-cols-2 gap-2 sm:grid-cols-5">
                 {EXECUTION_METRICS.map((key) => (
-                  <div key={key} className="rounded-lg bg-background/70 p-4">
-                    <p className="text-xs text-muted-foreground">{t(`execution.metrics.${key}`)}</p>
-                    <p className="mt-2 text-2xl font-semibold tabular-nums">{data.stats[key].toLocaleString()}</p>
+                  <div key={key} className="border-border bg-secondary/50 rounded-md border px-2.5 py-2">
+                    <p className="text-muted-foreground text-[11px] leading-snug">{t(`execution.metrics.${key}`)}</p>
+                    <p className="mt-1 font-mono text-lg font-semibold tabular-nums">
+                      {data.stats[key].toLocaleString()}
+                    </p>
                   </div>
                 ))}
               </CardContent>
             </Card>
-            <Card className="border-violet-500/30">
+
+            <Card size="sm" className="bg-card border-border lg:col-span-5">
               <CardHeader>
-                <CardTitle>{t("replay.boardTitle")}</CardTitle>
-                <CardDescription>{t("replay.scope")}</CardDescription>
+                <CardTitle>
+                  <h2 className="text-sm font-semibold">{t("replay.boardTitle")}</h2>
+                </CardTitle>
+                <CardDescription className="text-xs [overflow-wrap:anywhere]">{t("replay.scope")}</CardDescription>
               </CardHeader>
-              <CardContent className="grid gap-4 sm:grid-cols-3">
+              <CardContent className="grid grid-cols-3 gap-2">
                 {REPLAY_METRICS.map((key) => (
-                  <div key={key} className="rounded-lg bg-muted/50 p-4">
-                    <p className="text-xs text-muted-foreground">{t(`replay.metrics.${key}`)}</p>
-                    <p className="mt-2 text-2xl font-semibold tabular-nums">{data.stats[key].toLocaleString()}</p>
+                  <div key={key} className="border-border bg-secondary/50 rounded-md border px-2.5 py-2">
+                    <p className="text-muted-foreground text-[11px] leading-snug">{t(`replay.metrics.${key}`)}</p>
+                    <p className="mt-1 font-mono text-lg font-semibold tabular-nums">
+                      {data.stats[key].toLocaleString()}
+                    </p>
                   </div>
                 ))}
               </CardContent>
             </Card>
-            <h3 className="text-sm font-medium">{t("manualRecord")}</h3>
-            <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-7" aria-busy={loading}>
-              {METRICS.map((key) => (
-                <Card
-                  key={key}
-                  className={key === "needs_revalidation" && data.stats[key] > 0 ? "border-amber-500/50" : undefined}
-                >
-                  <CardHeader className="pb-2">
-                    <CardDescription>{t(`metrics.${key}`)}</CardDescription>
-                  </CardHeader>
-                  <CardContent>
-                    <p className="text-2xl font-semibold tabular-nums">{data.stats[key].toLocaleString()}</p>
-                  </CardContent>
-                </Card>
-              ))}
-            </div>
-            <Card className="border-violet-500/20 bg-violet-500/5">
-              <CardContent className="flex flex-col gap-3 pt-6 sm:flex-row sm:items-center sm:justify-between">
-                <div className="flex flex-col gap-1">
-                  <p className="font-medium">{t("coverage", { n: coverage })}</p>
-                  <p className="text-xs text-muted-foreground">{t("coverageDescription")}</p>
+
+            <Card size="sm" className="bg-card border-border lg:col-span-12">
+              <CardHeader className="flex flex-col gap-1 sm:flex-row sm:items-baseline sm:justify-between">
+                <div className="min-w-0">
+                  <CardTitle>
+                    <h2 className="text-sm font-semibold">{t("manualRecord")}</h2>
+                  </CardTitle>
+                  <CardDescription className="text-xs [overflow-wrap:anywhere]">
+                    {t("coverageDescription")}
+                  </CardDescription>
                 </div>
-                <Badge variant="outline" className="self-start sm:self-auto">
-                  {t("manualRecord")}
-                </Badge>
+                <span className="text-foreground shrink-0 font-mono text-xs font-semibold tabular-nums">
+                  {t("coverage", { n: coverage })}
+                </span>
+              </CardHeader>
+              <CardContent className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
+                {MANUAL_METRICS.map((key) => {
+                  const needsRevalidationAlert = key === "needs_revalidation" && data.stats[key] > 0;
+                  return (
+                    <div
+                      key={key}
+                      className={cn(
+                        "border-border bg-card rounded-md border px-2.5 py-2",
+                        needsRevalidationAlert && "border-l-2 border-l-[var(--tone-amber)]",
+                      )}
+                    >
+                      <p className="text-muted-foreground text-[11px] leading-snug">{t(`metrics.${key}`)}</p>
+                      <p
+                        className={cn(
+                          "mt-1 font-mono text-lg font-semibold tabular-nums",
+                          needsRevalidationAlert && "text-[var(--tone-amber)]",
+                        )}
+                      >
+                        {data.stats[key].toLocaleString()}
+                      </p>
+                    </div>
+                  );
+                })}
               </CardContent>
             </Card>
-            <Card className="gap-0 overflow-hidden py-0">
-              <CardHeader className="py-5">
-                <CardTitle>{t("findingsTitle")}</CardTitle>
-                <CardDescription>{t("findingsDescription")}</CardDescription>
-              </CardHeader>
-              {data.total === 0 ? (
-                <Empty className="border-t py-14">
-                  <EmptyHeader>
-                    <ShieldCheckIcon className="mx-auto mb-2 size-8 text-muted-foreground" />
-                    <EmptyTitle>{t("emptyTitle")}</EmptyTitle>
-                    <EmptyDescription>{t("emptyDescription")}</EmptyDescription>
-                  </EmptyHeader>
-                  <Button variant="outline" asChild>
-                    <Link href="/function/tasks">
-                      {t("viewTasks")}
-                      <ArrowUpRightIcon />
-                    </Link>
-                  </Button>
-                </Empty>
-              ) : (
-                <>
+          </div>
+
+          <Card className="bg-card border-border gap-0 overflow-hidden py-0">
+            <CardHeader className="py-4">
+              <CardTitle>
+                <h2 className="text-base font-semibold">{t("findingsTitle")}</h2>
+              </CardTitle>
+              <CardDescription className="[overflow-wrap:anywhere]">{t("findingsDescription")}</CardDescription>
+            </CardHeader>
+            {data.total === 0 ? (
+              <Empty className="border-t py-14">
+                <EmptyHeader>
+                  <ShieldCheckIcon className="text-muted-foreground mx-auto mb-2 size-8" aria-hidden="true" />
+                  <EmptyTitle>{t("emptyTitle")}</EmptyTitle>
+                  <EmptyDescription>{t("emptyDescription")}</EmptyDescription>
+                </EmptyHeader>
+                <Button variant="outline" asChild>
+                  <Link href="/function/tasks">
+                    {t("viewTasks")}
+                    <ArrowUpRightIcon aria-hidden="true" />
+                  </Link>
+                </Button>
+              </Empty>
+            ) : (
+              <>
+                <div className="w-full overflow-x-auto border-t">
                   <Table aria-busy={loading}>
                     <TableHeader>
                       <TableRow>
-                        <TableHead className="pl-6">{t("finding")}</TableHead>
+                        <TableHead className="pl-4 lg:pl-6">{t("finding")}</TableHead>
                         <TableHead>{t("severity")}</TableHead>
                         <TableHead>{t("execution.tableTitle")}</TableHead>
                         <TableHead>{t("replay.title")}</TableHead>
                         <TableHead>{t("execution.manualState")}</TableHead>
                         <TableHead>{t("execution.manualDetection")}</TableHead>
                         <TableHead>{t("execution.manualPrevention")}</TableHead>
-                        <TableHead className="pr-6 text-right">{t("action")}</TableHead>
+                        <TableHead className="pr-4 text-right lg:pr-6">{t("action")}</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
                       {data.items.map((item) => (
                         <TableRow key={item.finding_id}>
-                          <TableCell className="max-w-xs pl-6">
+                          <TableCell className="max-w-xs pl-4 whitespace-normal lg:pl-6">
                             <Link
-                              className="block truncate font-medium hover:underline"
+                              className="block font-medium [overflow-wrap:anywhere] hover:underline"
                               href={`/function/findings/detail?id=${encodeURIComponent(item.finding_id)}&tab=defense`}
                             >
                               {item.name || item.vulnclass || t("unnamedFinding")}
                             </Link>
-                            <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                              <span>#{item.finding_id}</span>
+                            <div className="text-muted-foreground mt-1 flex flex-wrap items-center gap-2 text-xs">
+                              <span className="font-mono tabular-nums">#{item.finding_id}</span>
                               <StatusBadge domain="finding" value={item.finding_status} />
                             </div>
                           </TableCell>
@@ -226,7 +301,7 @@ export default function PurplePage() {
                                 className="flex flex-col gap-1 text-xs hover:underline"
                                 href={`/function/findings/detail?id=${encodeURIComponent(item.finding_id)}&tab=defense`}
                               >
-                                <span className="font-medium">
+                                <span className="font-medium [overflow-wrap:anywhere] tabular-nums">
                                   #{item.execution_id} ·{" "}
                                   {item.execution_status
                                     ? t(`execution.status.${item.execution_status}`)
@@ -235,7 +310,7 @@ export default function PurplePage() {
                                 {item.execution_state === "stale" ? (
                                   <span className="text-muted-foreground">{t("execution.stale")}</span>
                                 ) : (
-                                  <span className="text-muted-foreground">
+                                  <span className="text-muted-foreground [overflow-wrap:anywhere]">
                                     {item.execution_detection
                                       ? `${t(`execution.detection.${item.execution_detection}`)} · ${item.execution_prevention ? t(`execution.prevention.${item.execution_prevention}`) : t("execution.waitingEvidence")}`
                                       : t("execution.waitingEvidence")}
@@ -243,41 +318,44 @@ export default function PurplePage() {
                                 )}
                               </Link>
                             ) : (
-                              <span className="text-xs text-muted-foreground">{t("execution.notStarted")}</span>
+                              <span className="text-muted-foreground text-xs">{t("execution.notStarted")}</span>
                             )}
                           </TableCell>
                           <TableCell>
                             {item.replay_verdict ? (
                               <DefenseReplayBadge verdict={item.replay_verdict} stale={item.replay_state === "stale"} />
                             ) : (
-                              <span className="text-xs text-muted-foreground">{t("replay.none")}</span>
+                              <span className="text-muted-foreground text-xs">{t("replay.none")}</span>
                             )}
                           </TableCell>
                           <TableCell>
                             <DefenseStateBadge state={item.state} />
                             {item.plan_revision > 0 ? (
-                              <p className="mt-1 text-xs text-muted-foreground">
+                              <p className="text-muted-foreground mt-1 font-mono text-xs tabular-nums">
                                 {t("revision", { n: item.plan_revision })}
                               </p>
                             ) : null}
                           </TableCell>
                           <TableCell
-                            className={
-                              item.state === "current" && item.detection === "missed" ? "text-destructive" : undefined
-                            }
+                            className={cn(
+                              "text-xs",
+                              item.state === "current" &&
+                                item.detection === "missed" &&
+                                "font-medium text-[var(--tone-red)]",
+                            )}
                           >
                             {item.state === "current" ? t(`detectionResult.${item.detection}`) : "—"}
                           </TableCell>
-                          <TableCell>
+                          <TableCell className="text-xs">
                             {item.state === "current" ? t(`preventionResult.${item.prevention}`) : "—"}
                           </TableCell>
-                          <TableCell className="pr-6 text-right">
+                          <TableCell className="pr-4 text-right lg:pr-6">
                             <Button variant="ghost" size="sm" asChild>
                               <Link
                                 href={`/function/findings/detail?id=${encodeURIComponent(item.finding_id)}&tab=defense`}
                               >
                                 {t("openFinding")}
-                                <ArrowUpRightIcon />
+                                <ArrowUpRightIcon aria-hidden="true" />
                               </Link>
                             </Button>
                           </TableCell>
@@ -285,22 +363,31 @@ export default function PurplePage() {
                       ))}
                     </TableBody>
                   </Table>
-                  <TablePagination
-                    page={page}
-                    pageSize={limit}
-                    total={data.total}
-                    onPageChange={setPage}
-                    onPageSizeChange={(size) => {
-                      setLimit(size);
-                      setPage(1);
-                    }}
-                  />
-                </>
-              )}
-            </Card>
-          </>
-        ) : null}
-      </div>
+                </div>
+                <TablePagination
+                  page={page}
+                  pageSize={limit}
+                  total={data.total}
+                  onPageChange={setPage}
+                  onPageSizeChange={(size) => {
+                    setLimit(size);
+                    setPage(1);
+                  }}
+                />
+              </>
+            )}
+          </Card>
+        </>
+      ) : null}
     </div>
+  );
+}
+
+// useSearchParams must sit under a Suspense boundary for static export.
+export default function PurplePage() {
+  return (
+    <React.Suspense fallback={<Skeleton className="h-64 w-full" />}>
+      <PurplePageContent />
+    </React.Suspense>
   );
 }

@@ -1,14 +1,15 @@
 "use client";
 
 import * as React from "react";
+
 import Link from "next/link";
+
 import {
   ArchiveIcon,
   ArrowDownIcon,
   ArrowUpDownIcon,
   ArrowUpIcon,
   EyeIcon,
-  Loader2Icon,
   PauseIcon,
   PencilIcon,
   PinIcon,
@@ -16,9 +17,11 @@ import {
   PlayIcon,
   SlidersHorizontalIcon,
   StarIcon,
+  Trash2Icon,
 } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
+
 import { StatusBadge } from "@/components/status-badge";
 import {
   AlertDialog,
@@ -51,12 +54,21 @@ import { Switch } from "@/components/ui/switch";
 import { TableCell, TableHead, TableRow } from "@/components/ui/table";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { api } from "@/lib/api";
-import { type SortDirection } from "@/lib/sort-preference";
-import type { DeleteTaskOptions, Task } from "@/lib/types";
+import type { SortDirection } from "@/lib/sort-preference";
+import type { Task } from "@/lib/types";
 import { cn } from "@/lib/utils";
-import { ARCHIVABLE_STATUSES, POLL_MS, fmtDateTime, fmtDuration, fmtTokens, taskControlAction, taskDuration, taskIsPinned } from "./task-helpers";
-import type { TaskSortField, Translator } from "./task-helpers";
-import { DeleteTaskDialog } from "./task-dialogs";
+
+import {
+  ARCHIVABLE_STATUSES,
+  fmtDateTime,
+  fmtDuration,
+  fmtTokens,
+  type TaskSortField,
+  type Translator,
+  taskControlAction,
+  taskDuration,
+  taskIsPinned,
+} from "./task-helpers";
 
 export function taskSortIcon(active: boolean, direction: SortDirection) {
   if (!active) {
@@ -123,7 +135,7 @@ export function ConcurrencySettingsDialog() {
     api
       .settings()
       .then((settings) => {
-        setEnabled(!!settings.task_concurrency_enabled);
+        setEnabled(Boolean(settings.task_concurrency_enabled));
         setLimit(String(settings.task_concurrency_limit ?? 5));
       })
       .catch(() => {
@@ -173,7 +185,7 @@ export function ConcurrencySettingsDialog() {
                 id="task-concurrency-limit"
                 type="number"
                 min={1}
-                className="w-32"
+                className="w-32 tabular-nums"
                 value={limit}
                 onChange={(event) => setLimit(event.target.value)}
                 disabled={loading}
@@ -185,8 +197,8 @@ export function ConcurrencySettingsDialog() {
           <DialogClose asChild>
             <Button variant="outline">{t("concurrency.cancel")}</Button>
           </DialogClose>
-          <Button onClick={save} disabled={loading || saving}>
-            {saving && <Loader2Icon className="animate-spin" />} {t("concurrency.save")}
+          <Button onClick={() => void save()} disabled={loading || saving}>
+            {saving && <Spinner data-icon="inline-start" />} {t("concurrency.save")}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -195,31 +207,31 @@ export function ConcurrencySettingsDialog() {
 }
 
 // TaskRow renders one row of the task table. Memoized so the per-second 运行时长 tick and
-// the POLL_MS list refresh only re-render the rows whose data actually moved — a table page
-// is 20 rows × (StatusBadge + Link + a Radix AlertDialog tree), far too heavy to rebuild
-// wholesale on every parent render.
+// the POLL_MS list refresh only re-render the rows whose data actually moved; delete/archive
+// dialogs are lifted to TasksPage so rows stay lightweight.
 export const TaskRow = React.memo(function TaskRow({
   task,
   nowSec,
-  onDelete,
+  onRequestDelete,
+  onRequestArchive,
   onControl,
   onRename,
   onTogglePinned,
-  onArchive,
   selected,
   onSelectedChange,
 }: {
   task: Task;
   nowSec: number;
-  onDelete: (id: string, options: DeleteTaskOptions) => Promise<void>;
+  onRequestDelete: (task: Task) => void;
+  onRequestArchive: (task: Task) => void;
   onControl: (id: string, action: "pause" | "resume") => Promise<void>;
   onRename: (task: Task, name: string) => Promise<void>;
   onTogglePinned: (task: Task) => Promise<void>;
-  onArchive: (task: Task) => Promise<void>;
   selected: boolean;
   onSelectedChange: (id: string, checked: boolean) => void;
 }) {
   const t = useTranslations("tasksPage");
+  const activeBadgeLabel = t.has("row.activeBadge") ? t("row.activeBadge") : "アクティブなタスク";
   return (
     <TableRow className="group border-border/60" data-state={selected ? "selected" : undefined}>
       <TableCell>
@@ -230,19 +242,27 @@ export const TaskRow = React.memo(function TaskRow({
         />
       </TableCell>
       <TableCell>
-        <code className="bg-muted rounded px-1.5 py-0.5 font-mono text-xs">{task.id}</code>
+        <code className="bg-muted rounded px-1.5 py-0.5 font-mono text-xs tabular-nums">{task.id}</code>
       </TableCell>
       <TableCell className="font-medium">
         <div className="flex max-w-xs items-center gap-2">
           <TaskNameEditor task={task} onRename={onRename} />
-          {task.active && <StarIcon className="size-4 shrink-0 fill-amber-400 text-amber-400" />}
-          {taskIsPinned(task) && <PinIcon className="text-primary size-4 shrink-0" aria-label={t("row.pinnedBadge")} />}
+          {task.active && (
+            <StarIcon
+              role="img"
+              aria-label={activeBadgeLabel}
+              className="size-4 shrink-0 fill-[var(--tone-amber)] text-[var(--tone-amber)]"
+            />
+          )}
+          {taskIsPinned(task) && (
+            <PinIcon role="img" className="text-primary size-4 shrink-0" aria-label={t("row.pinnedBadge")} />
+          )}
         </div>
       </TableCell>
       <TableCell className="text-muted-foreground max-w-40">
         <Link
           href={`/function/tasks/detail?id=${encodeURIComponent(task.id)}`}
-          className="block truncate rounded-sm hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="hover:text-foreground focus-visible:ring-ring block truncate rounded-sm hover:underline focus-visible:ring-2 focus-visible:outline-none"
           title={task.description}
         >
           {task.description}
@@ -273,14 +293,14 @@ export const TaskRow = React.memo(function TaskRow({
           if (!f || total === 0) return <span className="text-muted-foreground">0</span>;
           const seg = (n: number, cls: string) => <span className={n > 0 ? cls : "text-muted-foreground"}>{n}</span>;
           return (
-            <span className="font-medium whitespace-nowrap" title={t("table.findingsTitle")}>
-              {seg(f.critical, "text-rose-600 dark:text-rose-400")}
+            <span className="font-mono font-medium whitespace-nowrap" title={t("table.findingsTitle")}>
+              {seg(f.critical, "text-[var(--tone-rose)]")}
               <span className="text-muted-foreground">/</span>
-              {seg(f.high, "text-red-600 dark:text-red-400")}
+              {seg(f.high, "text-[var(--tone-red)]")}
               <span className="text-muted-foreground">/</span>
-              {seg(f.medium, "text-amber-600 dark:text-amber-400")}
+              {seg(f.medium, "text-[var(--tone-amber)]")}
               <span className="text-muted-foreground">/</span>
-              {seg(f.low, "text-slate-600 dark:text-slate-400")}
+              {seg(f.low, "text-[var(--tone-slate)]")}
             </span>
           );
         })()}
@@ -307,7 +327,7 @@ export const TaskRow = React.memo(function TaskRow({
         })()}
       </TableCell>
       <TableCell
-        className="text-right text-xs whitespace-nowrap tabular-nums"
+        className="text-right font-mono text-xs whitespace-nowrap tabular-nums"
         title={
           task.tokens
             ? t("row.tokenTitle", {
@@ -330,7 +350,7 @@ export const TaskRow = React.memo(function TaskRow({
           "—"
         )}
       </TableCell>
-      <TableCell className="sticky right-0 z-10 bg-card text-right shadow-[-1px_0_0_0_hsl(var(--border))] group-hover:bg-muted/50">
+      <TableCell className="bg-card group-hover:bg-muted/50 sticky right-0 z-10 text-right shadow-[-1px_0_0_0_var(--border)]">
         <div className="flex items-center justify-end gap-0.5">
           <Button size="icon" variant="ghost" asChild aria-label={t("row.viewDetail")} title={t("row.viewDetail")}>
             <Link href={`/function/tasks/detail?id=${encodeURIComponent(task.id)}`}>
@@ -339,15 +359,29 @@ export const TaskRow = React.memo(function TaskRow({
           </Button>
           <TaskControlButton task={task} onControl={onControl} />
           <TaskPinAction task={task} onTogglePinned={onTogglePinned} />
-          <TaskArchiveAction task={task} onArchive={onArchive} />
-          <DeleteTaskDialog task={task} onDelete={onDelete} />
+          <TaskArchiveAction task={task} onRequestArchive={onRequestArchive} />
+          <Button
+            size="icon"
+            variant="ghost"
+            aria-label={t("deleteDialog.aria")}
+            title={t("deleteDialog.aria")}
+            onClick={() => onRequestDelete(task)}
+          >
+            <Trash2Icon className="text-destructive" />
+          </Button>
         </div>
       </TableCell>
     </TableRow>
   );
 });
 
-export function TaskNameEditor({ task, onRename }: { task: Task; onRename: (task: Task, name: string) => Promise<void> }) {
+export function TaskNameEditor({
+  task,
+  onRename,
+}: {
+  task: Task;
+  onRename: (task: Task, name: string) => Promise<void>;
+}) {
   const t = useTranslations("tasksPage");
   const [editing, setEditing] = React.useState(false);
   const [name, setName] = React.useState(task.name ?? "");
@@ -395,7 +429,7 @@ export function TaskNameEditor({ task, onRename }: { task: Task; onRename: (task
           autoFocus
           disabled={saving}
           aria-label={t("row.nameAria", { id: task.id })}
-          className="h-7 min-w-28 max-w-48 px-2 font-medium"
+          className="h-7 max-w-48 min-w-28 px-2 font-medium"
           onFocus={(event) => event.currentTarget.select()}
           onChange={(event) => setName(event.target.value)}
           onBlur={() => void finishEditing()}
@@ -419,7 +453,7 @@ export function TaskNameEditor({ task, onRename }: { task: Task; onRename: (task
     <div className="flex min-w-0 items-center gap-1">
       <Link
         href={`/function/tasks/detail?id=${encodeURIComponent(task.id)}`}
-        className="min-w-0 truncate rounded-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="focus-visible:ring-ring min-w-0 truncate rounded-sm hover:underline focus-visible:ring-2 focus-visible:outline-none"
         title={task.name?.trim() ? task.name : task.description}
       >
         {task.name?.trim() ? task.name : <span className="text-muted-foreground">{t("row.unnamed")}</span>}
@@ -461,13 +495,9 @@ export function TaskPinAction({ task, onTogglePinned }: { task: Task; onTogglePi
       disabled={pinning}
       aria-label={pinned ? t("row.unpinAria", { id: task.id }) : t("row.pinAria", { id: task.id })}
       title={pinned ? t("row.unpinTitle") : t("row.pinTitle")}
-      onClick={async () => {
+      onClick={() => {
         setPinning(true);
-        try {
-          await onTogglePinned(task);
-        } finally {
-          setPinning(false);
-        }
+        void onTogglePinned(task).finally(() => setPinning(false));
       }}
     >
       {taskPinIcon(pinning, pinned)}
@@ -477,7 +507,7 @@ export function TaskPinAction({ task, onTogglePinned }: { task: Task; onTogglePi
 
 // 三态图标分开写而非嵌套三元:仓库 Biome 基线禁 noNestedTernary。
 export function taskControlIcon(pending: boolean, action: "pause" | "resume" | null) {
-  if (pending) return <Loader2Icon className="animate-spin" />;
+  if (pending) return <Spinner />;
   if (action === "resume") return <PlayIcon />;
   return <PauseIcon />;
 }
@@ -504,14 +534,10 @@ export function TaskControlButton({
       aria-label={label}
       title={action ? label : disabledTitle}
       disabled={!action || pending}
-      onClick={async () => {
+      onClick={() => {
         if (!action) return;
         setPending(true);
-        try {
-          await onControl(task.id, action);
-        } finally {
-          setPending(false);
-        }
+        void onControl(task.id, action).finally(() => setPending(false));
       }}
     >
       {taskControlIcon(pending, action)}
@@ -554,15 +580,12 @@ export function ArchiveConfirmDialog({
           <AlertDialogCancel disabled={pending}>{t("archiveDialog.cancel")}</AlertDialogCancel>
           <AlertDialogAction
             disabled={pending}
-            onClick={async (event) => {
+            onClick={(event) => {
               event.preventDefault();
               setPending(true);
-              try {
-                await onConfirm();
-                setOpen(false);
-              } finally {
-                setPending(false);
-              }
+              void onConfirm()
+                .then(() => setOpen(false))
+                .finally(() => setPending(false));
             }}
           >
             {pending && <Spinner data-icon="inline-start" />}
@@ -574,11 +597,20 @@ export function ArchiveConfirmDialog({
   );
 }
 
-export function TaskArchiveAction({ task, onArchive }: { task: Task; onArchive: (task: Task) => Promise<void> }) {
+export function TaskArchiveAction({ task, onRequestArchive }: { task: Task; onRequestArchive: (task: Task) => void }) {
   const t = useTranslations("tasksPage");
   const reason = archiveBlockReason(t, task);
-  const trigger = (
-    <Button size="icon" variant="ghost" disabled={Boolean(reason)} aria-label={t("row.archiveAria", { id: task.id })}>
+  const button = (
+    <Button
+      size="icon"
+      variant="ghost"
+      disabled={Boolean(reason)}
+      aria-label={t("row.archiveAria", { id: task.id })}
+      title={reason || t("row.archiveAria", { id: task.id })}
+      onClick={() => {
+        if (!reason) onRequestArchive(task);
+      }}
+    >
       <ArchiveIcon />
     </Button>
   );
@@ -586,11 +618,11 @@ export function TaskArchiveAction({ task, onArchive }: { task: Task; onArchive: 
     return (
       <Tooltip>
         <TooltipTrigger asChild>
-          <span className="inline-flex">{trigger}</span>
+          <span className="inline-flex">{button}</span>
         </TooltipTrigger>
         <TooltipContent>{reason}</TooltipContent>
       </Tooltip>
     );
   }
-  return <ArchiveConfirmDialog count={1} trigger={trigger} onConfirm={() => onArchive(task)} />;
+  return button;
 }

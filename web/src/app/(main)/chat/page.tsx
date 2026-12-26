@@ -1,48 +1,33 @@
 "use client";
 
 import * as React from "react";
-import {
-  Bot,
-  ListChecksIcon,
-  Loader2Icon,
-  PlusIcon,
-  Trash2Icon,
-} from "lucide-react";
+
+import { PanelLeftIcon, PlusIcon, XIcon } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
+
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
-import { ScrollArea } from "@/components/ui/scroll-area";
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import { DATE_LOCALE } from "@/i18n/config";
+import { byLocale, DATE_LOCALE } from "@/i18n/config";
 import { api } from "@/lib/api";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
-import type {
-  Agent,
-  ChatAttachment,
-  Conversation,
-  LLMProfile,
-} from "@/lib/types";
-import { COLLAPSED_AGENTS_KEY, CONVERSATION_LIST_PAGE, conversationIsPinned, groupByAgent } from "./_components/chat-composer";
+import type { Agent, ChatAttachment, Conversation, LLMProfile } from "@/lib/types";
+import { cn } from "@/lib/utils";
+
+import {
+  COLLAPSED_AGENTS_KEY,
+  CONVERSATION_LIST_PAGE,
+  conversationIsPinned,
+  groupByAgent,
+} from "./_components/chat-composer";
 import { ChatView, DraftChat } from "./_components/chat-view";
-import { AgentGroupHeader, ConversationItem } from "./_components/conversation-list-items";
+import { ConversationDeleteDialogs, ConversationRail } from "./_components/conversation-rail";
+
+function parsePositiveIntParam(raw: string | null): number | null {
+  const trimmed = raw?.trim() ?? "";
+  if (!/^\d+$/.test(trimmed)) return null;
+  const parsed = Number(trimmed);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+}
 
 export default function ChatPage() {
   const t = useTranslations("chat");
@@ -51,83 +36,130 @@ export default function ChatPage() {
   const [convs, setConvs] = React.useState<Conversation[]>([]);
   const [agentFilter, setAgentFilter] = React.useState<string | null>(null);
   const [selectedId, setSelectedId] = React.useState<number | null>(null);
+  const [urlHydrated, setUrlHydrated] = React.useState(false);
   const [sourceRequested, setSourceRequested] = React.useState(false);
   const [convsLoaded, setConvsLoaded] = React.useState(false);
+  const [loadError, setLoadError] = React.useState<string | null>(null);
+  const [mobileListOpen, setMobileListOpen] = React.useState(false);
+
+  const clearApprovalParam = React.useCallback(() => {
+    const url = new URL(window.location.href);
+    if (url.searchParams.has("approval")) {
+      url.searchParams.delete("approval");
+      window.history.replaceState(null, "", url);
+    }
+    setSourceRequested(false);
+  }, []);
+
   const selectConversation = React.useCallback(
     (id: number | null) => {
-      if (id !== selectedId) {
-        const url = new URL(window.location.href);
-        url.searchParams.delete("approval");
-        setSourceRequested(false);
-        window.history.replaceState(null, "", url);
-      }
+      if (id !== selectedId) clearApprovalParam();
       setSelectedId(id);
+      setMobileListOpen(false);
     },
-    [selectedId],
+    [selectedId, clearApprovalParam],
   );
 
   const [renamingId, setRenamingId] = React.useState<number | null>(null);
   const [renameText, setRenameText] = React.useState("");
   const [selectedConversationIds, setSelectedConversationIds] = React.useState<Set<number>>(() => new Set());
-  // selectionMode gates the multi-select UI: off by default (clean list, no
-  // checkboxes); the header "複数選択" button turns it on, "完了" turns it off and
-  // clears the selection.
   const [selectionMode, setSelectionMode] = React.useState(false);
+  const [deleteTarget, setDeleteTarget] = React.useState<Conversation | null>(null);
+  const [deletingSingle, setDeletingSingle] = React.useState(false);
   const [bulkDeleteOpen, setBulkDeleteOpen] = React.useState(false);
   const [bulkDeleting, setBulkDeleting] = React.useState(false);
   const [visibleConversationCount, setVisibleConversationCount] = React.useState(CONVERSATION_LIST_PAGE);
-  // Collapsed agent groups. Hydrated from localStorage after mount (not a lazy
-  // useState init) so the server and client render the same first pass.
   const [collapsedAgents, setCollapsedAgents] = React.useState<Set<string>>(() => new Set());
-  // Pending text + uploaded attachments handed off from a draft that created a
-  // conversation via the paperclip, keyed by the new conversation id (consumed once
-  // by ChatView on mount; ids never repeat, so leftover entries are harmless).
   const [pendingByConv, setPendingByConv] = React.useState<
     Record<number, { input?: string; attachments?: ChatAttachment[] }>
   >({});
 
   const conversationListSeq = React.useRef(0);
+  const convsLoadedRef = React.useRef<boolean>(false);
+
   const reloadConvs = React.useCallback(async () => {
     const seq = ++conversationListSeq.current;
     try {
       const items = await api.conversations();
       if (seq === conversationListSeq.current) {
+        convsLoadedRef.current = true;
         setConvs(items);
         setConvsLoaded(true);
+        setLoadError(null);
       }
-    } catch {
-      // Preserve the selected transcript and list on a transient poll failure.
+    } catch (error) {
+      if (seq === conversationListSeq.current && !convsLoadedRef.current) {
+        setLoadError((error as Error).message || byLocale("対話一覧を読み込めませんでした"));
+      }
     }
   }, []);
+
+  const triggerReloadConvs = React.useCallback(() => {
+    void reloadConvs();
+  }, [reloadConvs]);
+
   React.useEffect(() => {
     api
       .agents()
       .then(setAgents)
       .catch(() => {
-        /* Agent metadata is optional for rendering an existing conversation. */
+        // Agent metadata is optional for rendering an existing conversation.
       });
     api
       .llmProfiles()
       .then(setProfiles)
       .catch(() => {
-        /* The conversation remains usable without profile labels. */
+        // The conversation remains usable without profile labels.
       });
   }, []);
 
-  // One list poll supplies runtime state for all sidebar rows, including the
-  // unselected ones. Await completion so slow requests do not overlap.
+  // Poll the conversation list only while the document tab is visible.
   React.useEffect(() => {
     let disposed = false;
-    let timer: ReturnType<typeof setTimeout>;
-    async function poll() {
-      await reloadConvs();
-      if (!disposed) timer = setTimeout(() => void poll(), 2000);
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let inFlight = false;
+
+    const clearTimer = () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    };
+
+    const poll = async () => {
+      if (disposed || inFlight || document.visibilityState !== "visible") return;
+      inFlight = true;
+      try {
+        await reloadConvs();
+      } finally {
+        inFlight = false;
+        if (!disposed && document.visibilityState === "visible") {
+          clearTimer();
+          timer = setTimeout(() => void poll(), 2000);
+        }
+      }
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        clearTimer();
+        void poll();
+      } else {
+        clearTimer();
+      }
+    };
+
+    if (document.visibilityState === "visible") {
+      void poll();
+    } else {
+      void reloadConvs();
     }
-    void poll();
+    document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       disposed = true;
       conversationListSeq.current++;
-      clearTimeout(timer);
+      clearTimer();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, [reloadConvs]);
 
@@ -145,8 +177,9 @@ export default function ChatPage() {
     if (!raw) return;
     try {
       const keys = JSON.parse(raw);
-      if (Array.isArray(keys))
+      if (Array.isArray(keys)) {
         setCollapsedAgents(new Set(keys.filter((key): key is string => typeof key === "string")));
+      }
     } catch {
       // Corrupted entry → start with everything expanded.
     }
@@ -161,26 +194,36 @@ export default function ChatPage() {
     });
   }, []);
 
-  // Restore the open conversation from the URL (?c=<id>) on mount, so a refresh
-  // returns to the same thread instead of the empty draft view. Runs after
-  // hydration (not a lazy useState init) to avoid a server/client mismatch.
+  // Hydrate URL query state (?c=, ?agent=, ?approval=) once on mount before allowing writes.
   React.useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     setSourceRequested(params.has("approval"));
-    const c = params.get("c");
-    const id = c ? Number(c) : NaN;
-    if (Number.isFinite(id)) setSelectedId(id);
+    const id = parsePositiveIntParam(params.get("c"));
+    if (id !== null) setSelectedId(id);
+    const agentParam = params.get("agent")?.trim() ?? "";
+    if (agentParam) setAgentFilter(agentParam);
+    setUrlHydrated(true);
   }, []);
-  // Mirror the current selection into the URL (replaceState → no history spam). A
-  // selectedId with no matching conversation (e.g. a stale ?c=, or a just-created
-  // one before reloadConvs lands) simply renders the draft view — harmless — so we
-  // deliberately do NOT auto-clear it here (that raced new-conversation creation).
+
+  // Sync selectedId (?c=) and agentFilter (?agent=) back to URL only after initial hydration.
   React.useEffect(() => {
+    if (!urlHydrated) return;
     const url = new URL(window.location.href);
-    if (selectedId != null) url.searchParams.set("c", String(selectedId));
-    else url.searchParams.delete("c");
-    window.history.replaceState(null, "", url);
-  }, [selectedId]);
+    const before = url.toString();
+    if (selectedId != null && Number.isInteger(selectedId) && selectedId > 0) {
+      url.searchParams.set("c", String(selectedId));
+    } else {
+      url.searchParams.delete("c");
+    }
+    if (agentFilter !== null && agentFilter.length > 0) {
+      url.searchParams.set("agent", agentFilter);
+    } else {
+      url.searchParams.delete("agent");
+    }
+    if (url.toString() !== before) {
+      window.history.replaceState(null, "", url);
+    }
+  }, [urlHydrated, selectedId, agentFilter]);
 
   const selected = React.useMemo(() => convs.find((c) => c.id === selectedId) ?? null, [convs, selectedId]);
   const agentByKey = React.useMemo(() => new Map(agents.map((agent) => [agent.key, agent])), [agents]);
@@ -192,8 +235,6 @@ export default function ChatPage() {
     () => filteredConversations.slice(0, visibleConversationCount),
     [filteredConversations, visibleConversationCount],
   );
-  // Pinned rows stay a flat block above the groups (server order = pinned_at DESC);
-  // everything else is bucketed per agent, most-recently-active agent first.
   const pinnedConversations = React.useMemo(
     () => visibleConversations.filter(conversationIsPinned),
     [visibleConversations],
@@ -206,34 +247,31 @@ export default function ChatPage() {
       ),
     [visibleConversations, agentByKey],
   );
-  // conversation agents: custom agents + conversational built-ins (role=assistant,
-  // e.g. Auto / ペネトレーションテスト). The orchestration built-ins (goals/planner/mainagent/worker)
-  // are task-specific and stay hidden from the chat page.
   const chatAgents = React.useMemo(() => agents.filter((a) => !a.builtin || a.role === "assistant"), [agents]);
   const agentFilterOptions = React.useMemo(() => {
     const counts = new Map<string, number>();
     for (const conversation of convs) {
       counts.set(conversation.agent_key, (counts.get(conversation.agent_key) ?? 0) + 1);
     }
-    // Include historical sources even if their Agent has since been disabled or deleted.
     const keys = new Set([...chatAgents.map((agent) => agent.key), ...counts.keys()]);
     if (agentFilter !== null) keys.add(agentFilter);
     return [...keys]
       .map((key) => ({ key, name: agentByKey.get(key)?.name || key, count: counts.get(key) ?? 0 }))
       .sort((a, b) => a.name.localeCompare(b.name, DATE_LOCALE));
   }, [convs, chatAgents, agentByKey, agentFilter]);
+
   const conversationCountLabel =
     agentFilter === null
       ? t("totalCount", { count: convs.length })
       : t("filteredCount", { shown: filteredConversations.length, total: convs.length });
 
-  function changeAgentFilter(key: string | null) {
+  const changeAgentFilter = React.useCallback((key: string | null) => {
     setAgentFilter(key);
     setVisibleConversationCount(CONVERSATION_LIST_PAGE);
     setSelectedConversationIds(new Set());
     setBulkDeleteOpen(false);
     setRenamingId(null);
-  }
+  }, []);
 
   const selectedConversationCount = selectedConversationIds.size;
   const allConversationsSelected =
@@ -263,24 +301,31 @@ export default function ChatPage() {
     setSelectedConversationIds(new Set());
   }
 
-  const del = React.useCallback(
-    async (id: number) => {
-      try {
-        await api.deleteConversation(id);
-        setSelectedId((current) => (current === id ? null : current));
-        setSelectedConversationIds((current) => {
-          if (!current.has(id)) return current;
-          const next = new Set(current);
-          next.delete(id);
-          return next;
-        });
-        void reloadConvs();
-      } catch (e) {
-        toast.error(t("toast.deleteFailed", { msg: (e as Error).message }));
-      }
-    },
-    [reloadConvs, t],
-  );
+  const requestDelete = React.useCallback((conversation: Conversation) => {
+    setDeleteTarget(conversation);
+  }, []);
+
+  async function confirmSingleDelete() {
+    if (!deleteTarget || deletingSingle) return;
+    const id = deleteTarget.id;
+    setDeletingSingle(true);
+    try {
+      await api.deleteConversation(id);
+      setSelectedId((current) => (current === id ? null : current));
+      setSelectedConversationIds((current) => {
+        if (!current.has(id)) return current;
+        const next = new Set(current);
+        next.delete(id);
+        return next;
+      });
+      setDeleteTarget(null);
+      void reloadConvs();
+    } catch (e) {
+      toast.error(t("toast.deleteFailed", { msg: (e as Error).message }));
+    } finally {
+      setDeletingSingle(false);
+    }
+  }
 
   async function deleteSelectedConversations() {
     const ids = [...selectedConversationIds];
@@ -311,8 +356,6 @@ export default function ChatPage() {
         toast.error(t("bulkDeleteFailed", { count: failed.length, details }) + (failed.length > 3 ? t("andMore") : ""));
       }
       setBulkDeleteOpen(false);
-      // Fully successful → return to the clean list; keep selection mode on if
-      // some failed so the user can retry the remaining ones.
       if (failed.length === 0) setSelectionMode(false);
       void reloadConvs();
     } catch (error) {
@@ -324,15 +367,14 @@ export default function ChatPage() {
   }
 
   const togglePinned = React.useCallback(
-    async (conversation: Conversation) => {
+    (conversation: Conversation) => {
       const pinned = conversationIsPinned(conversation);
-      try {
-        await api.pinConversation(conversation.id, !pinned);
-        void reloadConvs();
-      } catch (e) {
-        const msg = (e as Error).message;
-        toast.error(pinned ? t("toast.unpinFailed", { msg }) : t("toast.pinFailed", { msg }));
-      }
+      void api
+        .pinConversation(conversation.id, !pinned)
+        .then(() => reloadConvs())
+        .catch((e: Error) => {
+          toast.error(pinned ? t("toast.unpinFailed", { msg: e.message }) : t("toast.pinFailed", { msg: e.message }));
+        });
     },
     [reloadConvs, t],
   );
@@ -341,243 +383,164 @@ export default function ChatPage() {
     setRenamingId(c.id);
     setRenameText(c.title || "");
   }, []);
+
   const commitRename = React.useCallback(
-    async (id: number, value: string) => {
+    (id: number, value: string) => {
       const title = value.trim();
       setRenamingId(null);
       if (!title) return;
-      try {
-        await api.renameConversation(id, title);
-        void reloadConvs();
-      } catch (e) {
-        toast.error(t("toast.renameFailed", { msg: (e as Error).message }));
-      }
+      void api
+        .renameConversation(id, title)
+        .then(() => reloadConvs())
+        .catch((e: Error) => {
+          toast.error(t("toast.renameFailed", { msg: e.message }));
+        });
     },
     [reloadConvs, t],
   );
   const cancelRename = React.useCallback(() => setRenamingId(null), []);
 
+  const mobileShowLabel = t.has("mobileListShow") ? t("mobileListShow") : "対話一覧";
+  const mobileHideLabel = t.has("mobileListHide") ? t("mobileListHide") : "対話に戻る";
+  const mobileTitle = selected ? selected.title || t("untitledConversation") : t("newConversation");
+
+  let mainPane: React.ReactNode;
+  if (selected) {
+    mainPane = (
+      <ChatView
+        key={selected.id}
+        conv={selected}
+        agents={agents}
+        profiles={profiles}
+        initial={pendingByConv[selected.id]}
+        onTitleMaybeChanged={triggerReloadConvs}
+        onConvUpdated={triggerReloadConvs}
+      />
+    );
+  } else if (sourceRequested) {
+    mainPane = (
+      <div role="status" className="text-muted-foreground p-6 text-sm">
+        {convsLoaded ? t("deletedConversation") : t("loadingConversation")}
+      </div>
+    );
+  } else {
+    mainPane = (
+      <DraftChat
+        agents={chatAgents}
+        profiles={profiles}
+        onStarted={(c, pending) => {
+          clearApprovalParam();
+          if (agentFilter !== null && agentFilter !== c.agent_key) changeAgentFilter(null);
+          if (pending) setPendingByConv((p) => ({ ...p, [c.id]: pending }));
+          setConvs((prev) => {
+            if (prev.some((item) => item.id === c.id)) return prev;
+            const firstUnpinned = prev.findIndex((item) => !conversationIsPinned(item));
+            const insertAt = firstUnpinned < 0 ? prev.length : firstUnpinned;
+            return [...prev.slice(0, insertAt), c, ...prev.slice(insertAt)];
+          });
+          setSelectedId(c.id);
+          setMobileListOpen(false);
+          void reloadConvs();
+        }}
+      />
+    );
+  }
+
   return (
     <div
       data-content-padding="false"
-      className="flex h-[calc(100svh-3rem)] min-w-0 flex-col overflow-hidden p-3 sm:p-4 md:h-[calc(100svh-4rem)] md:p-6"
+      className="flex h-[calc(100svh-3rem)] min-w-0 flex-col gap-2 overflow-hidden p-2.5 sm:p-4 md:h-[calc(100svh-4rem)] md:gap-0 md:p-6"
     >
-      <div className="grid min-h-0 min-w-0 flex-1 grid-cols-1 grid-rows-[minmax(10rem,15rem)_minmax(0,1fr)] gap-3 md:grid-cols-[18rem_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)] md:gap-4">
-        {/* left: conversation list */}
-        <div className="bg-card flex flex-col overflow-hidden rounded-lg border">
-          <div className="flex flex-col gap-2 border-b p-2">
-            <Button size="sm" className="w-full" onClick={() => selectConversation(null)}>
-              <PlusIcon /> {t("newConversation")}
-            </Button>
-            <Select
-              value={agentFilter === null ? "all" : `agent:${agentFilter}`}
-              onValueChange={(value) => changeAgentFilter(value === "all" ? null : value.slice(6))}
-              disabled={bulkDeleting}
-            >
-              <SelectTrigger size="sm" className="w-full min-w-0" aria-label={t("filterByAgentAria")}>
-                <Bot />
-                <SelectValue placeholder={t("allAgents")} />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectGroup>
-                  <SelectItem value="all">{t("allAgents")}</SelectItem>
-                  {agentFilterOptions.map((agent) => (
-                    <SelectItem key={agent.key} value={`agent:${agent.key}`}>
-                      {t("agentOption", { name: agent.name, count: agent.count })}
-                    </SelectItem>
-                  ))}
-                </SelectGroup>
-              </SelectContent>
-            </Select>
-            {convs.length > 0 &&
-              (selectionMode ? (
-                <div className="flex items-center gap-2 px-1">
-                  <Checkbox
-                    checked={conversationHeaderChecked}
-                    onCheckedChange={(checked) => toggleAllConversations(checked === true)}
-                    aria-label={t("selectAllAria")}
-                    disabled={filteredConversations.length === 0 || bulkDeleting}
-                  />
-                  <span className="text-muted-foreground min-w-0 flex-1 text-xs tabular-nums">
-                    {selectedConversationCount > 0
-                      ? t("selectedCount", { count: selectedConversationCount })
-                      : conversationCountLabel}
-                  </span>
-                  {selectedConversationCount > 0 && (
-                    <Button
-                      size="sm"
-                      variant="destructive"
-                      disabled={bulkDeleting}
-                      onClick={() => setBulkDeleteOpen(true)}
-                    >
-                      <Trash2Icon data-icon="inline-start" />
-                      {t("item.delete")}
-                    </Button>
-                  )}
-                  <Button size="sm" variant="ghost" onClick={exitSelectionMode}>
-                    {t("done")}
-                  </Button>
-                </div>
-              ) : (
-                <div className="flex items-center gap-2 px-1">
-                  <span className="text-muted-foreground min-w-0 flex-1 text-xs tabular-nums">
-                    {conversationCountLabel}
-                  </span>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="text-muted-foreground"
-                    onClick={() => setSelectionMode(true)}
-                    disabled={filteredConversations.length === 0}
-                  >
-                    <ListChecksIcon data-icon="inline-start" />
-                    {t("multiSelect")}
-                  </Button>
-                </div>
-              ))}
-          </div>
-          <ScrollArea
-            key={agentFilter === null ? "all" : `agent:${agentFilter}`}
-            type="auto"
-            className="min-h-0 min-w-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:block!"
-          >
-            <div className="flex min-w-0 flex-col gap-0.5 p-2">
-              {filteredConversations.length === 0 && (
-                <p className="text-muted-foreground px-2 py-6 text-center text-xs">
-                  {agentFilter === null ? t("emptyAll") : t("emptyForAgent")}
-                </p>
-              )}
-              {pinnedConversations.map((c) => (
-                <ConversationItem
-                  key={c.id}
-                  conv={c}
-                  agent={agentByKey.get(c.agent_key)}
-                  active={selectedId === c.id}
-                  renaming={renamingId === c.id}
-                  renameText={renamingId === c.id ? renameText : ""}
-                  onSelect={selectConversation}
-                  onStartRename={startRename}
-                  onRenameText={setRenameText}
-                  onCommitRename={commitRename}
-                  onCancelRename={cancelRename}
-                  onTogglePinned={togglePinned}
-                  onDelete={del}
-                  selectionMode={selectionMode}
-                  selectedForDelete={selectedConversationIds.has(c.id)}
-                  onSelectedForDeleteChange={toggleConversationSelected}
-                />
-              ))}
-              {agentGroups.map((group) => {
-                const collapsed = collapsedAgents.has(group.key);
-                return (
-                  <React.Fragment key={group.key}>
-                    <AgentGroupHeader
-                      group={group}
-                      collapsed={collapsed}
-                      hasActive={group.conversations.some((c) => c.id === selectedId)}
-                      onToggle={toggleAgentCollapsed}
-                    />
-                    {!collapsed &&
-                      group.conversations.map((c) => (
-                        <ConversationItem
-                          key={c.id}
-                          conv={c}
-                          agent={agentByKey.get(c.agent_key)}
-                          showAgent={false}
-                          active={selectedId === c.id}
-                          renaming={renamingId === c.id}
-                          renameText={renamingId === c.id ? renameText : ""}
-                          onSelect={selectConversation}
-                          onStartRename={startRename}
-                          onRenameText={setRenameText}
-                          onCommitRename={commitRename}
-                          onCancelRename={cancelRename}
-                          onTogglePinned={togglePinned}
-                          onDelete={del}
-                          selectionMode={selectionMode}
-                          selectedForDelete={selectedConversationIds.has(c.id)}
-                          onSelectedForDeleteChange={toggleConversationSelected}
-                        />
-                      ))}
-                  </React.Fragment>
-                );
-              })}
-              {visibleConversationCount < filteredConversations.length && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="mt-1 w-full"
-                  onClick={() => setVisibleConversationCount((count) => count + CONVERSATION_LIST_PAGE)}
-                >
-                  {t("loadMore")}
-                </Button>
-              )}
-            </div>
-          </ScrollArea>
-        </div>
-
-        {/* right: chat view */}
-        <div className="bg-card flex min-w-0 flex-col overflow-hidden rounded-lg border">
-          {selected ? (
-            <ChatView
-              key={selected.id}
-              conv={selected}
-              agents={agents}
-              profiles={profiles}
-              initial={pendingByConv[selected.id]}
-              onTitleMaybeChanged={reloadConvs}
-              onConvUpdated={reloadConvs}
-            />
-          ) : sourceRequested ? (
-            <div role="status" className="text-muted-foreground p-6 text-sm">
-              {convsLoaded ? t("deletedConversation") : t("loadingConversation")}
-            </div>
+      <div className="bg-card border-border flex shrink-0 items-center gap-2 rounded-[8px] border px-2.5 py-1.5 md:hidden">
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          aria-expanded={mobileListOpen}
+          aria-controls="chat-conversation-rail"
+          onClick={() => setMobileListOpen((open) => !open)}
+        >
+          {mobileListOpen ? (
+            <XIcon data-icon="inline-start" aria-hidden="true" />
           ) : (
-            <DraftChat
-              agents={chatAgents}
-              profiles={profiles}
-              onStarted={(c, pending) => {
-                if (agentFilter !== null && agentFilter !== c.agent_key) changeAgentFilter(null);
-                // Insert the new conversation immediately so `selected` resolves to
-                // it on this render (switching to ChatView right away, before the
-                // async reloadConvs lands); reloadConvs then reconciles titles etc.
-                if (pending) setPendingByConv((p) => ({ ...p, [c.id]: pending }));
-                setConvs((prev) => {
-                  if (prev.some((item) => item.id === c.id)) return prev;
-                  const firstUnpinned = prev.findIndex((item) => !conversationIsPinned(item));
-                  const insertAt = firstUnpinned < 0 ? prev.length : firstUnpinned;
-                  return [...prev.slice(0, insertAt), c, ...prev.slice(insertAt)];
-                });
-                setSelectedId(c.id);
-                void reloadConvs();
-              }}
-            />
+            <PanelLeftIcon data-icon="inline-start" aria-hidden="true" />
           )}
+          {mobileListOpen ? mobileHideLabel : mobileShowLabel}
+          <span className="text-muted-foreground font-mono text-[11px] tabular-nums">({convs.length})</span>
+        </Button>
+        <span className="text-foreground min-w-0 flex-1 truncate text-xs font-medium">{mobileTitle}</span>
+        <Button
+          type="button"
+          size="icon-sm"
+          variant="outline"
+          aria-label={t("newConversation")}
+          title={t("newConversation")}
+          onClick={() => selectConversation(null)}
+        >
+          <PlusIcon aria-hidden="true" />
+        </Button>
+      </div>
+
+      <div className="grid min-h-0 min-w-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)] gap-3 md:grid-cols-[18rem_minmax(0,1fr)] md:gap-4">
+        <ConversationRail
+          mobileListOpen={mobileListOpen}
+          convs={convs}
+          loadError={loadError}
+          onRetryLoad={triggerReloadConvs}
+          agentFilter={agentFilter}
+          onChangeAgentFilter={changeAgentFilter}
+          agentFilterOptions={agentFilterOptions}
+          filteredCount={filteredConversations.length}
+          visibleCount={visibleConversationCount}
+          onLoadMore={() => setVisibleConversationCount((count) => count + CONVERSATION_LIST_PAGE)}
+          conversationCountLabel={conversationCountLabel}
+          selectionMode={selectionMode}
+          onEnterSelectionMode={() => setSelectionMode(true)}
+          onExitSelectionMode={exitSelectionMode}
+          selectedConversationIds={selectedConversationIds}
+          conversationHeaderChecked={conversationHeaderChecked}
+          onToggleAllConversations={toggleAllConversations}
+          onToggleConversationSelected={toggleConversationSelected}
+          onOpenBulkDelete={() => setBulkDeleteOpen(true)}
+          bulkDeleting={bulkDeleting}
+          pinnedConversations={pinnedConversations}
+          agentGroups={agentGroups}
+          collapsedAgents={collapsedAgents}
+          onToggleAgentCollapsed={toggleAgentCollapsed}
+          agentByKey={agentByKey}
+          selectedId={selectedId}
+          renamingId={renamingId}
+          renameText={renameText}
+          onSelectConversation={selectConversation}
+          onStartRename={startRename}
+          onRenameText={setRenameText}
+          onCommitRename={commitRename}
+          onCancelRename={cancelRename}
+          onTogglePinned={togglePinned}
+          onRequestDelete={requestDelete}
+        />
+
+        <div
+          className={cn(
+            "bg-card min-h-0 min-w-0 flex-col overflow-hidden rounded-[8px] border",
+            mobileListOpen ? "hidden md:flex" : "flex",
+          )}
+        >
+          {mainPane}
         </div>
       </div>
-      <AlertDialog open={bulkDeleteOpen} onOpenChange={setBulkDeleteOpen}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t("bulkDeleteTitle", { count: selectedConversationCount })}</AlertDialogTitle>
-            <AlertDialogDescription>{t("bulkDeleteDesc")}</AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={bulkDeleting}>{t("item.cancel")}</AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              disabled={bulkDeleting || selectedConversationCount === 0}
-              onClick={(event) => {
-                event.preventDefault();
-                void deleteSelectedConversations();
-              }}
-            >
-              {bulkDeleting && <Loader2Icon data-icon="inline-start" className="animate-spin" />}
-              {bulkDeleting ? t("deleting") : t("confirmDelete")}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+
+      <ConversationDeleteDialogs
+        deleteTarget={deleteTarget}
+        deletingSingle={deletingSingle}
+        onCloseSingle={() => setDeleteTarget(null)}
+        onConfirmSingle={() => void confirmSingleDelete()}
+        bulkDeleteOpen={bulkDeleteOpen}
+        bulkDeleting={bulkDeleting}
+        selectedCount={selectedConversationCount}
+        onBulkOpenChange={setBulkDeleteOpen}
+        onConfirmBulk={() => void deleteSelectedConversations()}
+      />
     </div>
   );
 }

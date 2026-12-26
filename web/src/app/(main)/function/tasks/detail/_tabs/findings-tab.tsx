@@ -4,16 +4,19 @@ import * as React from "react";
 
 import Link from "next/link";
 
-import { ArrowDownIcon, ArrowUpIcon, ArrowUpRightIcon, ChevronRightIcon } from "lucide-react";
+import { ArrowDownIcon, ArrowUpIcon, ArrowUpRightIcon, ChevronRightIcon, CircleAlertIcon } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
 
 import { StatusBadge } from "@/components/status-badge";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger } from "@/components/ui/select";
-import { DATE_LOCALE } from "@/i18n/config";
+import { Skeleton } from "@/components/ui/skeleton";
 import { api } from "@/lib/api";
+import { fmtDateTime } from "@/lib/format";
 import { useStoredSortPreference } from "@/lib/sort-preference";
 import type { Finding, FindingStatus } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -22,6 +25,7 @@ type FindingSortField = "time";
 
 const FINDING_SORT_FIELDS: readonly FindingSortField[] = ["time"];
 const FINDING_SORT_PREFERENCE_KEY = "liminwall_task_findings_sort";
+const SKELETON_ROWS = ["f0", "f1", "f2", "f3"] as const;
 
 function findingLabel(finding: Finding, unclassified: string): string {
   if (finding.name?.trim()) return finding.name;
@@ -53,16 +57,19 @@ function Row({
   const t = useTranslations("taskDetail.findings");
   const tStatus = useTranslations("status");
   const [open, setOpen] = React.useState(false);
+  const trafficCount = f.traffic_count ?? 0;
+  const statusAria = t.has("statusAria") ? t("statusAria") : "脆弱性ステータスを変更";
+
   return (
     <div className="border-b last:border-b-0">
-      <div className="flex w-full items-center gap-3 px-4 py-3 text-sm hover:bg-accent/40">
+      <div className="hover:bg-accent/40 flex w-full items-center gap-3 px-4 py-3 text-sm">
         <button
           type="button"
           onClick={() => setOpen((o) => !o)}
           className="flex min-w-0 flex-1 items-center gap-3 text-left"
         >
           <ChevronRightIcon
-            className={cn("size-4 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")}
+            className={cn("text-muted-foreground size-4 shrink-0 transition-transform", open && "rotate-90")}
           />
           <StatusBadge domain="severity" value={f.severity} dot />
           <div className="flex min-w-0 flex-1 flex-col gap-1">
@@ -74,27 +81,33 @@ function Row({
                 </Badge>
               )}
             </div>
-            <span className="truncate text-xs text-muted-foreground">{f.summary}</span>
+            <span className="text-muted-foreground truncate text-xs">{f.summary}</span>
           </div>
         </button>
-        <Badge variant="outline">{t("trafficEvidence", { count: f.traffic_count ?? 0 })}</Badge>
+        {trafficCount > 0 && (
+          <Badge variant="outline" className="tabular-nums">
+            {t("trafficEvidence", { count: trafficCount })}
+          </Badge>
+        )}
         {f.assets && f.assets.length > 0 && (
           <div className="hidden shrink-0 flex-wrap justify-end gap-1 sm:flex">
             {f.assets.slice(0, 2).map((a) => (
               <code
                 key={a.id}
-                className="max-w-[10rem] truncate rounded bg-muted px-1.5 py-0.5 font-mono text-xs"
+                className="bg-muted max-w-[10rem] truncate rounded-[4px] px-1.5 py-0.5 font-mono text-xs"
                 title={`${a.type} · ${a.label}`}
               >
                 {a.label}
               </code>
             ))}
-            {f.assets.length > 2 && <span className="text-xs text-muted-foreground">+{f.assets.length - 2}</span>}
+            {f.assets.length > 2 && (
+              <span className="text-muted-foreground font-mono text-xs tabular-nums">+{f.assets.length - 2}</span>
+            )}
           </div>
         )}
         {f.finding_id && !f.inherited ? (
           <Select value={f.status} onValueChange={(v) => onStatus(f, v as FindingStatus)}>
-            <SelectTrigger size="sm" className="h-7 w-28 shrink-0 border-none px-1 shadow-none focus-visible:ring-0">
+            <SelectTrigger size="sm" className="h-7 w-28 shrink-0 border-none px-1 shadow-none" aria-label={statusAria}>
               <StatusBadge domain="finding" value={f.status} dot />
             </SelectTrigger>
             <SelectContent position="popper" align="end">
@@ -110,8 +123,8 @@ function Row({
         ) : (
           <StatusBadge domain="finding" value={f.status} dot />
         )}
-        <span className="hidden shrink-0 text-xs text-muted-foreground md:block">
-          {new Date(f.ts).toLocaleString(DATE_LOCALE)}
+        <span className="text-muted-foreground hidden shrink-0 font-mono text-xs tabular-nums md:block">
+          {fmtDateTime(f.ts)}
         </span>
         {f.finding_id && (
           <Link
@@ -129,9 +142,9 @@ function Row({
         )}
       </div>
       {open && (
-        <div className="bg-muted/30 px-4 pb-4 pl-11">
-          <div className="mb-1 text-xs font-medium text-muted-foreground">{t("evidencePoc")}</div>
-          <pre className="overflow-auto rounded-md border bg-background p-3 font-mono text-xs whitespace-pre-wrap">
+        <div className="bg-secondary px-4 pb-4 pl-11">
+          <div className="text-muted-foreground mb-1 pt-3 text-xs font-medium">{t("evidencePoc")}</div>
+          <pre className="bg-background overflow-auto rounded-[6px] border p-3 font-mono text-xs [overflow-wrap:anywhere] whitespace-pre-wrap">
             {f.evidence}
           </pre>
         </div>
@@ -144,6 +157,9 @@ export function FindingsTab({ taskId }: { taskId: string }) {
   const t = useTranslations("taskDetail.findings");
   const tStatus = useTranslations("status");
   const [findings, setFindings] = React.useState<Finding[]>([]);
+  const [loaded, setLoaded] = React.useState(false);
+  const [loadError, setLoadError] = React.useState("");
+  const [refreshTick, setRefreshTick] = React.useState(0);
   const [sortPreference, setSortPreference] = useStoredSortPreference(
     FINDING_SORT_PREFERENCE_KEY,
     FINDING_SORT_FIELDS,
@@ -151,25 +167,31 @@ export function FindingsTab({ taskId }: { taskId: string }) {
     "desc",
   );
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: refreshTick is an explicit manual-retry trigger.
   React.useEffect(() => {
     let active = true;
     const load = () => {
       api
         .findings(taskId)
         .then((fs) => {
-          if (active) setFindings(fs);
+          if (!active) return;
+          setFindings(fs);
+          setLoadError("");
+          setLoaded(true);
         })
-        .catch(() => {
-          // Keep the last successful snapshot during transient refresh failures.
+        .catch((error: unknown) => {
+          if (!active) return;
+          setLoadError(error instanceof Error ? error.message : String(error));
+          setLoaded(true);
         });
     };
     load();
-    const t = setInterval(load, 3000);
+    const timer = setInterval(load, 3000);
     return () => {
       active = false;
-      clearInterval(t);
+      clearInterval(timer);
     };
-  }, [taskId]);
+  }, [taskId, refreshTick]);
 
   const onStatus = React.useCallback(
     async (f: Finding, next: FindingStatus) => {
@@ -195,10 +217,15 @@ export function FindingsTab({ taskId }: { taskId: string }) {
       return b.id.localeCompare(a.id, undefined, { numeric: true });
     });
 
+  const retryLabel = t.has("retry") ? t("retry") : "再試行";
+  const loadErrorText = t.has("loadError")
+    ? t("loadError", { message: loadError })
+    : `脆弱性一覧を読み込めませんでした：${loadError}`;
+
   return (
     <Card className="overflow-hidden py-0">
       <CardContent className="px-0">
-        <div className="flex items-center border-b px-4 py-2 text-xs text-muted-foreground">
+        <div className="text-muted-foreground flex items-center border-b px-4 py-2 text-xs">
           <span className="min-w-0 flex-1">{t("columnFinding")}</span>
           <button
             type="button"
@@ -221,10 +248,32 @@ export function FindingsTab({ taskId }: { taskId: string }) {
             )}
           </button>
         </div>
-        {items.map((f) => (
-          <Row key={f.id} f={f} contextTaskId={taskId} onStatus={onStatus} />
-        ))}
-        {items.length === 0 && <p className="px-4 py-8 text-center text-sm text-muted-foreground">{t("empty")}</p>}
+        {loadError && (
+          <div className="border-b p-4">
+            <Alert variant="destructive">
+              <CircleAlertIcon />
+              <AlertDescription className="flex flex-wrap items-center justify-between gap-2 [overflow-wrap:anywhere]">
+                <span>{loadErrorText}</span>
+                <Button size="sm" variant="outline" onClick={() => setRefreshTick((n) => n + 1)}>
+                  {retryLabel}
+                </Button>
+              </AlertDescription>
+            </Alert>
+          </div>
+        )}
+        {!loaded ? (
+          <div className="flex flex-col gap-2 p-4">
+            {SKELETON_ROWS.map((key) => (
+              <Skeleton key={key} className="h-12 w-full" />
+            ))}
+          </div>
+        ) : items.length > 0 ? (
+          items.map((f) => (
+            <Row key={f.id} f={f} contextTaskId={taskId} onStatus={(item, st) => void onStatus(item, st)} />
+          ))
+        ) : !loadError ? (
+          <p className="text-muted-foreground px-4 py-8 text-center text-sm">{t("empty")}</p>
+        ) : null}
       </CardContent>
     </Card>
   );

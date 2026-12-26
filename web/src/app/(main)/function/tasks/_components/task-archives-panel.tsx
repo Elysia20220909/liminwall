@@ -1,11 +1,14 @@
 "use client";
 
 import * as React from "react";
-import { SearchIcon, Trash2Icon, Undo2Icon } from "lucide-react";
+
+import { CircleAlertIcon, RotateCwIcon, SearchIcon, Trash2Icon, Undo2Icon } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
+
 import { StatusBadge } from "@/components/status-badge";
 import { TablePagination } from "@/components/table-pagination";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -15,40 +18,24 @@ import {
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogTitle,
-  AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
-import {
-  Empty,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyTitle,
-} from "@/components/ui/empty";
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
-import { api } from "@/lib/api";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { api, HttpError } from "@/lib/api";
+import { fmtBytes, fmtDateTime } from "@/lib/format";
 import type { TaskArchive, TaskArchiveState } from "@/lib/types";
+
 import type { Translator } from "./task-helpers";
+
+const SKELETON_ROWS = ["a0", "a1", "a2", "a3", "a4"] as const;
 
 export const ARCHIVE_PROCESSING_STATES = new Set<TaskArchiveState>([
   "archive_queued",
@@ -67,19 +54,12 @@ export function archiveStateLabel(t: Translator, state: TaskArchiveState): strin
 
 export function ArchiveStateBadge({ state }: { state: TaskArchiveState }) {
   const t = useTranslations("tasksPage");
-  let variant: "default" | "secondary" | "destructive" | "outline" = "outline";
-  if (state === "ready") variant = "secondary";
-  if (ARCHIVE_PROCESSING_STATES.has(state)) variant = "default";
-  if (ARCHIVE_FAILED_STATES.has(state)) variant = "destructive";
-  return <Badge variant={variant}>{archiveStateLabel(t, state)}</Badge>;
+  return <StatusBadge domain="archiveState" value={state} label={archiveStateLabel(t, state)} dot />;
 }
 
 export function formatArchiveBytes(bytes: number): string {
   if (bytes <= 0) return "—";
-  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
-  if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
-  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${bytes} B`;
+  return fmtBytes(bytes);
 }
 
 export function archiveCompressionLabel(t: Translator, archive: TaskArchive): string {
@@ -93,32 +73,36 @@ export function archiveDataTotal(archive: TaskArchive): number {
 }
 
 export function archiveDate(value?: string): string {
-  if (!value) return "—";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "—";
-  return date.toLocaleString();
+  return fmtDateTime(value);
 }
 
-export function ArchiveDeleteDialog({
+function retryActionLabel(t: Translator, state: TaskArchiveState): string {
+  if (state === "restore_failed" && t.has("archive.retryRestoreAria")) return t("archive.retryRestoreAria");
+  if (state === "delete_failed" && t.has("archive.retryDeleteAria")) return t("archive.retryDeleteAria");
+  if (state === "archive_failed" && t.has("archive.retryArchiveAria")) return t("archive.retryArchiveAria");
+  return t("archive.retryAria");
+}
+
+function ArchiveDeleteConfirmDialog({
   archives,
+  onOpenChange,
   onConfirm,
-  trigger,
 }: {
-  archives: TaskArchive[];
-  onConfirm: () => Promise<void>;
-  trigger: React.ReactNode;
+  archives: TaskArchive[] | null;
+  onOpenChange: (open: boolean) => void;
+  onConfirm: (items: TaskArchive[]) => Promise<void>;
 }) {
   const t = useTranslations("tasksPage");
-  const [open, setOpen] = React.useState(false);
   const [pending, setPending] = React.useState(false);
-  const rows = archives.reduce((sum, archive) => sum + archiveDataTotal(archive), 0);
-  const bytes = archives.reduce((sum, archive) => sum + archive.compressed_size, 0);
+  const items = archives ?? [];
+  const rows = items.reduce((sum, archive) => sum + archiveDataTotal(archive), 0);
+  const bytes = items.reduce((sum, archive) => sum + archive.compressed_size, 0);
+
   return (
-    <AlertDialog open={open} onOpenChange={(next) => !pending && setOpen(next)}>
-      <AlertDialogTrigger asChild>{trigger}</AlertDialogTrigger>
+    <AlertDialog open={archives !== null} onOpenChange={(next) => !pending && onOpenChange(next)}>
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>{t("archive.deleteTitle", { count: archives.length })}</AlertDialogTitle>
+          <AlertDialogTitle>{t("archive.deleteTitle", { count: items.length })}</AlertDialogTitle>
           <AlertDialogDescription className="[overflow-wrap:anywhere]">
             {t("archive.deleteDescription", { size: formatArchiveBytes(bytes), rows: rows.toLocaleString() })}
           </AlertDialogDescription>
@@ -127,16 +111,14 @@ export function ArchiveDeleteDialog({
           <AlertDialogCancel disabled={pending}>{t("archive.deleteCancel")}</AlertDialogCancel>
           <AlertDialogAction
             variant="destructive"
-            disabled={pending}
-            onClick={async (event) => {
+            disabled={pending || items.length === 0}
+            onClick={(event) => {
               event.preventDefault();
+              if (items.length === 0) return;
               setPending(true);
-              try {
-                await onConfirm();
-                setOpen(false);
-              } finally {
-                setPending(false);
-              }
+              void onConfirm(items)
+                .then(() => onOpenChange(false))
+                .finally(() => setPending(false));
             }}
           >
             {pending && <Spinner data-icon="inline-start" />}
@@ -158,6 +140,8 @@ export function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
   const [total, setTotal] = React.useState(0);
   const [selected, setSelected] = React.useState<Set<number>>(() => new Set());
   const [loading, setLoading] = React.useState(true);
+  const [loadError, setLoadError] = React.useState("");
+  const [deleteTarget, setDeleteTarget] = React.useState<TaskArchive[] | null>(null);
   const pendingRestoreIDs = React.useRef(new Set<number>());
 
   const load = React.useCallback(async () => {
@@ -170,6 +154,7 @@ export function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
       });
       setArchives(result.items);
       setTotal(result.total);
+      setLoadError("");
       setSelected((current) => {
         const visible = new Set(result.items.map((archive) => archive.id));
         return new Set([...current].filter((id) => visible.has(id)));
@@ -179,20 +164,20 @@ export function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
         const states = await Promise.allSettled(pending.map((id) => api.taskArchive(id)));
         let restored = false;
         states.forEach((state, index) => {
-          if (state.status !== "rejected" || !(state.reason instanceof Error)) return;
-          const message = state.reason.message;
-          if (!message.includes("アーカイブが見つかりません")) return;
+          if (state.status !== "rejected") return;
+          if (!(state.reason instanceof HttpError) || state.reason.status !== 404) return;
           pendingRestoreIDs.current.delete(pending[index]);
           restored = true;
         });
         if (restored) onChanged();
       }
     } catch (error) {
-      toast.error(t("archive.loadFailed", { msg: (error as Error).message }));
+      // Surface polling failures inline instead of spamming toasts every 2s.
+      setLoadError(error instanceof Error ? error.message : String(error));
     } finally {
       setLoading(false);
     }
-  }, [onChanged, page, pageSize, query, stateFilter, t]);
+  }, [onChanged, page, pageSize, query, stateFilter]);
 
   React.useEffect(() => {
     void load();
@@ -280,9 +265,14 @@ export function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
 
   async function retry(archive: TaskArchive) {
     try {
-      if (archive.state === "archive_failed") await api.archiveTask(String(archive.task_id));
-      if (archive.state === "restore_failed") await api.restoreTaskArchive(archive.id);
-      if (archive.state === "delete_failed") await api.deleteTaskArchive(archive.id);
+      if (archive.state === "archive_failed") {
+        await api.archiveTask(String(archive.task_id));
+      } else if (archive.state === "restore_failed") {
+        await api.restoreTaskArchive(archive.id);
+        pendingRestoreIDs.current.add(archive.id);
+      } else if (archive.state === "delete_failed") {
+        await api.deleteTaskArchive(archive.id);
+      }
       toast.success(t("archive.retryQueued"));
       afterAction();
     } catch (error) {
@@ -290,12 +280,14 @@ export function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
     }
   }
 
+  const retryBtnLabel = t.has("retry") ? t("retry") : "再試行";
+
   return (
     <Card>
       <CardContent className="flex flex-col gap-4 px-0 pt-6">
         <div className="flex flex-wrap items-center gap-2 px-4 lg:px-6">
           <div className="relative w-full sm:max-w-xs">
-            <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+            <SearchIcon className="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2" />
             <Input
               value={query}
               onChange={(event) => {
@@ -313,7 +305,7 @@ export function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
               setPage(1);
             }}
           >
-            <SelectTrigger className="w-36">
+            <SelectTrigger className="w-36" aria-label={t("archive.statePlaceholder")}>
               <SelectValue placeholder={t("archive.statePlaceholder")} />
             </SelectTrigger>
             <SelectContent>
@@ -343,32 +335,49 @@ export function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
                 </Button>
               )}
               {deletable.length > 0 && (
-                <ArchiveDeleteDialog
-                  archives={deletable}
-                  onConfirm={() => deleteMany(deletable)}
-                  trigger={
-                    <Button size="sm" variant="destructive">
-                      <Trash2Icon data-icon="inline-start" />
-                      {t("archive.deleteSelected", { count: deletable.length })}
-                    </Button>
-                  }
-                />
+                <Button size="sm" variant="destructive" onClick={() => setDeleteTarget(deletable)}>
+                  <Trash2Icon data-icon="inline-start" />
+                  {t("archive.deleteSelected", { count: deletable.length })}
+                </Button>
               )}
             </>
           )}
         </div>
-        {loading ? (
-          <div className="flex justify-center py-20">
-            <Spinner />
+
+        {loadError && (
+          <div className="px-4 lg:px-6">
+            <Alert variant="destructive">
+              <CircleAlertIcon />
+              <AlertDescription className="flex flex-wrap items-center justify-between gap-2 [overflow-wrap:anywhere]">
+                <span>{t("archive.loadFailed", { msg: loadError })}</span>
+                <Button size="sm" variant="outline" onClick={() => void load()}>
+                  {retryBtnLabel}
+                </Button>
+              </AlertDescription>
+            </Alert>
           </div>
-        ) : archives.length === 0 ? (
+        )}
+
+        {loading ? (
+          <Table className="**:data-[slot='table-cell']:px-4 **:data-[slot='table-head']:px-4">
+            <TableBody>
+              {SKELETON_ROWS.map((key) => (
+                <TableRow key={key}>
+                  <TableCell colSpan={9}>
+                    <Skeleton className="h-8 w-full" />
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        ) : archives.length === 0 && !loadError ? (
           <Empty className="mx-4 border border-dashed lg:mx-6">
             <EmptyHeader>
               <EmptyTitle>{t("archive.emptyTitle")}</EmptyTitle>
               <EmptyDescription>{t("archive.emptyDescription")}</EmptyDescription>
             </EmptyHeader>
           </Empty>
-        ) : (
+        ) : archives.length > 0 ? (
           <Table className="**:data-[slot='table-cell']:px-4 **:data-[slot='table-head']:px-4">
             <TableHeader className="[&_tr]:border-t">
               <TableRow>
@@ -394,7 +403,9 @@ export function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
             <TableBody>
               {archives.map((archive) => {
                 const processing = ARCHIVE_PROCESSING_STATES.has(archive.state);
-                const canRestore = archive.state === "ready" || archive.state === "restore_failed";
+                const isFailed = ARCHIVE_FAILED_STATES.has(archive.state);
+                // When restore_failed, only show the single retry button to avoid duplicate restore icons.
+                const canRestore = archive.state === "ready";
                 const canDelete = archive.state === "ready" || archive.state === "delete_failed";
                 return (
                   <TableRow key={archive.id} data-state={selected.has(archive.id) ? "selected" : undefined}>
@@ -418,7 +429,7 @@ export function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
                         <span className="truncate font-medium">
                           {archive.task_name || archive.task_description || t("taskRef", { id: archive.task_id })}
                         </span>
-                        <span className="text-muted-foreground truncate text-xs">
+                        <span className="text-muted-foreground truncate text-xs tabular-nums">
                           #{archive.task_id} · {archive.task_description}
                         </span>
                       </div>
@@ -429,47 +440,46 @@ export function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
                     <TableCell className="text-muted-foreground">
                       {archive.category_name || t("archive.uncategorized")}
                     </TableCell>
-                    <TableCell className="text-muted-foreground whitespace-nowrap text-xs">
+                    <TableCell className="text-muted-foreground text-xs whitespace-nowrap tabular-nums">
                       {archiveDate(archive.archived_at || archive.requested_at)}
                     </TableCell>
                     <TableCell
-                      className="whitespace-nowrap text-xs"
+                      className="font-mono text-xs whitespace-nowrap tabular-nums"
                       title={t("archive.originalSizeTitle", { size: formatArchiveBytes(archive.original_size) })}
                     >
                       {archiveCompressionLabel(t, archive)}
                     </TableCell>
-                    <TableCell className="text-xs tabular-nums">{archiveDataTotal(archive).toLocaleString()}</TableCell>
+                    <TableCell className="font-mono text-xs tabular-nums">
+                      {archiveDataTotal(archive).toLocaleString()}
+                    </TableCell>
                     <TableCell>
                       <div className="flex min-w-0 flex-col gap-1.5">
                         <ArchiveStateBadge state={archive.state} />
                         {processing && <Progress value={archive.progress} />}
                         {archive.error && (
-                          <p className="text-destructive text-xs [overflow-wrap:anywhere]">{archive.error}</p>
+                          <p className="text-xs [overflow-wrap:anywhere] text-[var(--tone-red)]">{archive.error}</p>
                         )}
                         {[...new Set(archive.warnings ?? [])].map((warning) => (
-                          <p
-                            key={warning}
-                            className="text-amber-700 text-xs [overflow-wrap:anywhere] dark:text-amber-400"
-                          >
+                          <p key={warning} className="text-xs [overflow-wrap:anywhere] text-[var(--tone-amber)]">
                             {warning}
                           </p>
                         ))}
-                        <span className="text-muted-foreground text-xs">
+                        <span className="text-muted-foreground font-mono text-xs tabular-nums">
                           {archive.phase} · {archive.progress}%
                         </span>
                       </div>
                     </TableCell>
                     <TableCell className="text-right">
                       <div className="flex justify-end gap-0.5">
-                        {ARCHIVE_FAILED_STATES.has(archive.state) && (
+                        {isFailed && (
                           <Button
                             size="icon"
                             variant="ghost"
                             onClick={() => void retry(archive)}
-                            aria-label={t("archive.retryAria")}
+                            aria-label={retryActionLabel(t, archive.state)}
                             title={t("archive.retryTitle")}
                           >
-                            <Undo2Icon />
+                            <RotateCwIcon />
                           </Button>
                         )}
                         {canRestore && (
@@ -484,20 +494,15 @@ export function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
                           </Button>
                         )}
                         {canDelete && (
-                          <ArchiveDeleteDialog
-                            archives={[archive]}
-                            onConfirm={() => deleteMany([archive])}
-                            trigger={
-                              <Button
-                                size="icon"
-                                variant="ghost"
-                                aria-label={t("archive.permDeleteAria")}
-                                title={t("archive.permDeleteTitle")}
-                              >
-                                <Trash2Icon />
-                              </Button>
-                            }
-                          />
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            onClick={() => setDeleteTarget([archive])}
+                            aria-label={t("archive.permDeleteAria")}
+                            title={t("archive.permDeleteTitle")}
+                          >
+                            <Trash2Icon className="text-destructive" />
+                          </Button>
                         )}
                       </div>
                     </TableCell>
@@ -506,7 +511,7 @@ export function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
               })}
             </TableBody>
           </Table>
-        )}
+        ) : null}
         <TablePagination
           page={page}
           pageSize={pageSize}
@@ -518,6 +523,13 @@ export function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
           }}
         />
       </CardContent>
+      <ArchiveDeleteConfirmDialog
+        archives={deleteTarget}
+        onOpenChange={(open) => {
+          if (!open) setDeleteTarget(null);
+        }}
+        onConfirm={deleteMany}
+      />
     </Card>
   );
 }

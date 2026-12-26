@@ -1,7 +1,5 @@
 "use client";
 
-import * as React from "react";
-
 import { PlusIcon, Trash2Icon } from "lucide-react";
 import { useTranslations } from "next-intl";
 
@@ -36,6 +34,12 @@ export function AssetInterceptRulesEditor({
   onChange: (v: AssetInterceptRuleInput[]) => void;
 }) {
   const t = useTranslations("assetInterceptRules");
+  const actionLabel = t.has("actionLabel") ? t("actionLabel") : "ルール種別";
+  const kindLabel = t.has("kindLabel") ? t("kindLabel") : "一致方式";
+  const patternLabel = t.has("patternLabel") ? t("patternLabel") : "一致パターン";
+  const noteLabel = t.has("noteLabel") ? t("noteLabel") : "備考";
+  const removeLabel = t.has("remove") ? t("remove") : "ルールを削除";
+
   function update(i: number, patch: Partial<AssetInterceptRuleInput>) {
     onChange(value.map((r, idx) => (idx === i ? { ...r, ...patch } : r)));
   }
@@ -50,11 +54,15 @@ export function AssetInterceptRulesEditor({
       {value.map((r, i) => {
         const ph = ASSET_INTERCEPT_KIND_OPTIONS.find((o) => o.value === r.kind)?.placeholder ?? "";
         return (
-          // biome-ignore lint/suspicious/noArrayIndexKey: 行无稳定 id，按索引受控即可
-          <div key={i} className="flex items-center gap-2">
+          <div
+            // biome-ignore lint/suspicious/noArrayIndexKey: 行无稳定 id，按索引受控即可
+            key={i}
+            className="border-border bg-card grid grid-cols-[84px_minmax(0,1fr)_auto] items-center gap-2 rounded-[6px] border p-2 sm:flex sm:items-center sm:rounded-none sm:border-0 sm:bg-transparent sm:p-0"
+          >
             <NativeSelect
               size="sm"
-              className="w-[84px] shrink-0"
+              className="w-full sm:w-[84px] sm:shrink-0"
+              aria-label={actionLabel}
               value={r.action}
               onChange={(e) => update(i, { action: e.target.value as "block" | "allow" })}
             >
@@ -63,7 +71,8 @@ export function AssetInterceptRulesEditor({
             </NativeSelect>
             <NativeSelect
               size="sm"
-              className="w-[120px] shrink-0"
+              className="w-full sm:w-[120px] sm:shrink-0"
+              aria-label={kindLabel}
               value={r.kind}
               onChange={(e) => update(i, { kind: e.target.value as AssetInterceptKind })}
             >
@@ -73,27 +82,30 @@ export function AssetInterceptRulesEditor({
                 </NativeSelectOption>
               ))}
             </NativeSelect>
+            <Button
+              type="button"
+              size="icon"
+              variant="ghost"
+              aria-label={removeLabel}
+              className="text-destructive hover:text-destructive col-start-3 row-start-1 size-8 shrink-0 sm:order-last"
+              onClick={() => remove(i)}
+            >
+              <Trash2Icon className="size-4" />
+            </Button>
             <Input
-              className="flex-1"
+              className="col-span-3 min-w-0 sm:flex-1"
+              aria-label={patternLabel}
               placeholder={ph}
               value={r.pattern}
               onChange={(e) => update(i, { pattern: e.target.value })}
             />
             <Input
-              className="w-[120px] shrink-0"
+              className="col-span-3 min-w-0 sm:w-[120px] sm:shrink-0"
+              aria-label={noteLabel}
               placeholder={t("notePlaceholder")}
               value={r.note}
               onChange={(e) => update(i, { note: e.target.value })}
             />
-            <Button
-              type="button"
-              size="icon"
-              variant="ghost"
-              className="text-destructive hover:text-destructive size-8 shrink-0"
-              onClick={() => remove(i)}
-            >
-              <Trash2Icon className="size-4" />
-            </Button>
           </div>
         );
       })}

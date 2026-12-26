@@ -2,17 +2,30 @@
 
 import * as React from "react";
 
-import { BellIcon, PlusIcon, SendIcon, Trash2Icon } from "lucide-react";
+import { useSearchParams } from "next/navigation";
+
+import { BellIcon, PlusIcon, SendIcon, Trash2Icon, TriangleAlertIcon } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
 
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
@@ -33,18 +46,34 @@ import { ConfigField, FilterSummary } from "./_components/channel-form";
 import { DeliveryList } from "./_components/delivery-list";
 import { formatBacklog, StatTile } from "./_components/stat-tile";
 
+type NotifyTab = "channels" | "deliveries";
+
+function parseNotifyTab(raw: string | null): NotifyTab {
+  return raw === "deliveries" ? "deliveries" : "channels";
+}
+
+function syncTabUrl(next: NotifyTab) {
+  if (typeof window === "undefined") return;
+  const url = new URL(window.location.href);
+  if (next === "channels") url.searchParams.delete("tab");
+  else url.searchParams.set("tab", next);
+  window.history.replaceState(window.history.state, "", url);
+}
+
 // 本页只负责编排：加载数据、维护表单状态、调用接口。
-// 字段定义与解析在 _components/channel-fields.ts，控件与过滤摘要在
-// _components/channel-form.tsx，投递记录在 _components/delivery-list.tsx——
-// 拆开是因为它们各自能被单独读懂，而挤在一个文件里时这个页面接近 1100 行。
-export default function NotifyPage() {
+function NotifyPageInner() {
   const t = useTranslations("notifyPage");
+  const searchParams = useSearchParams();
+  const initialTab = parseNotifyTab(searchParams.get("tab"));
+
   // 渠道类型展示名：已知的 6 种走 i18n（notifyPage.kind.<kind>），
   // 后端若回传未知类型则原样显示该 key（保留原来的 `?? ch.kind` 语义）。
   const kindLabel = (k: string) => (k in CHANNEL_FIELDS ? t(`kind.${k}`) : k);
   const [meta, setMeta] = React.useState<NotificationMeta | null>(null);
   const [channels, setChannels] = React.useState<NotificationChannel[]>([]);
-  const [tab, setTab] = React.useState<"channels" | "deliveries">("channels");
+  const [loadError, setLoadError] = React.useState<string | null>(null);
+  const [tab, setTabState] = React.useState<NotifyTab>(initialTab);
+  const lastUrlTabRef = React.useRef<NotifyTab>(initialTab);
 
   const [open, setOpen] = React.useState(false);
   const [editing, setEditing] = React.useState<NotificationChannel | null>(null);
@@ -52,26 +81,56 @@ export default function NotifyPage() {
   const [saving, setSaving] = React.useState(false);
   const [testing, setTesting] = React.useState(false);
 
+  const [pendingDelete, setPendingDelete] = React.useState<NotificationChannel | null>(null);
+  const [deleting, setDeleting] = React.useState(false);
+
   const [globalSaving, setGlobalSaving] = React.useState(false);
   const [baseURL, setBaseURL] = React.useState("");
   const [digestMin, setDigestMin] = React.useState("");
+  const [savedGlobal, setSavedGlobal] = React.useState({ baseURL: "", digestMin: "" });
+
+  const setTab = React.useCallback((next: NotifyTab) => {
+    setTabState(next);
+    if (next !== lastUrlTabRef.current) {
+      lastUrlTabRef.current = next;
+      syncTabUrl(next);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    const paramTab = parseNotifyTab(searchParams.get("tab"));
+    if (paramTab === lastUrlTabRef.current) return;
+    lastUrlTabRef.current = paramTab;
+    setTabState(paramTab);
+  }, [searchParams]);
 
   const load = React.useCallback(() => {
+    setLoadError(null);
     api
       .notifyMeta()
       .then((m) => {
         setMeta(m);
         setBaseURL(m.public_base_url);
         setDigestMin(m.digest_interval_min);
+        setSavedGlobal({ baseURL: m.public_base_url, digestMin: m.digest_interval_min });
       })
-      .catch((e) => toast.error(t("toast.loadConfigFailed", { msg: (e as Error).message })));
+      .catch((e) => {
+        const msg = (e as Error).message;
+        setLoadError((prev) => prev ?? msg);
+        toast.error(t("toast.loadConfigFailed", { msg }));
+      });
     // 渠道列表加载失败要报出来：静默失败会显示成「一个渠道都没有」，
     // 用户会以为配置丢了，比直接报错更让人慌。
     api
       .notifyChannels()
       .then(setChannels)
-      .catch((e) => toast.error(t("toast.loadChannelsFailed", { msg: (e as Error).message })));
+      .catch((e) => {
+        const msg = (e as Error).message;
+        setLoadError((prev) => prev ?? msg);
+        toast.error(t("toast.loadChannelsFailed", { msg }));
+      });
   }, [t]);
+
   React.useEffect(() => {
     load();
   }, [load]);
@@ -79,6 +138,7 @@ export default function NotifyPage() {
   function setF(patch: Partial<ChannelForm>) {
     setForm((f) => ({ ...f, ...patch }));
   }
+
   function setCfg(key: string, value: unknown) {
     setForm((f) => ({ ...f, config: { ...f.config, [key]: value } }));
   }
@@ -91,7 +151,6 @@ export default function NotifyPage() {
 
   function openEdit(ch: NotificationChannel) {
     setEditing(ch);
-    // filter 在后端是 Go 结构体，永远序列化成对象（不会是 null），所以不需要兜底。
     setForm(formFromChannel(ch));
     setOpen(true);
   }
@@ -142,14 +201,20 @@ export default function NotifyPage() {
     }
   }
 
-  async function removeChannel(ch: NotificationChannel) {
+  async function confirmDelete() {
+    const ch = pendingDelete;
+    if (!ch) return;
+    setDeleting(true);
     try {
       await api.notifyDeleteChannel(ch.id);
       toast.success(t("toast.deleted", { name: ch.name }));
-      setOpen(false);
+      if (editing?.id === ch.id) setOpen(false);
+      setPendingDelete(null);
       load();
     } catch (e) {
       toast.error(t("toast.deleteFailed", { msg: (e as Error).message }));
+    } finally {
+      setDeleting(false);
     }
   }
 
@@ -194,28 +259,42 @@ export default function NotifyPage() {
   const fields = CHANNEL_FIELDS[form.kind] ?? [];
   const secretKeys = new Set(meta?.kinds.find((k) => k.kind === form.kind)?.secret_keys ?? []);
   const defaultRate = meta?.kinds.find((k) => k.kind === form.kind)?.default_rate_per_min ?? 0;
+  const globalDirty = baseURL !== savedGlobal.baseURL || digestMin !== savedGlobal.digestMin;
 
   return (
     <div className="flex flex-1 flex-col gap-4 md:gap-6">
-      <div className="flex items-start justify-between gap-4">
+      <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="text-xl font-semibold tracking-tight">{t("title")}</h1>
           <p className="text-muted-foreground text-sm">{t("subtitle")}</p>
         </div>
         {meta && (
-          // 用 div 而不是 label：Switch 自带 aria-label，外面再套一层 label
-          // 既关联不到任何原生控件，又会让点击文字看起来应该能切换。
           <div className="flex shrink-0 items-center gap-2 text-sm">
-            <span className="text-muted-foreground">{t("globalSwitch")}</span>
+            <Label htmlFor="n-global-switch" className="text-muted-foreground font-normal">
+              {t("globalSwitch")}
+            </Label>
             <Switch
+              id="n-global-switch"
               checked={meta.enabled}
               disabled={globalSaving}
               onCheckedChange={toggleGlobal}
-              aria-label={t("aria.globalSwitch")}
             />
           </div>
         )}
       </div>
+
+      {loadError && (
+        <Alert variant="destructive" className="border-input border-l-2 border-l-[var(--tone-red)]">
+          <TriangleAlertIcon />
+          <AlertTitle>{t("loadErrorTitle")}</AlertTitle>
+          <AlertDescription>{loadError}</AlertDescription>
+          <AlertAction>
+            <Button type="button" size="sm" variant="outline" onClick={load}>
+              {t("retry")}
+            </Button>
+          </AlertAction>
+        </Alert>
+      )}
 
       {meta && (
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
@@ -234,7 +313,6 @@ export default function NotifyPage() {
           <StatTile
             label={t("stats.backlog")}
             value={formatBacklog(meta.stats.backlog_age_ms, t)}
-            // 积压年龄比积压条数有用得多：积压 3 条可以是从 3 秒到 3 小时。
             hint={meta.stats.backlog_age_ms > 5 * 60_000 ? t("stats.backlogStuck") : undefined}
             tone={meta.stats.backlog_age_ms > 5 * 60_000 ? "red" : undefined}
           />
@@ -263,6 +341,7 @@ export default function NotifyPage() {
               type="number"
               min={1}
               max={1440}
+              className="tabular-nums"
               placeholder="30"
               value={digestMin}
               onChange={(e) => setDigestMin(e.target.value)}
@@ -270,14 +349,19 @@ export default function NotifyPage() {
             <p className="text-muted-foreground text-xs">{t("global.digestHint")}</p>
           </div>
           <div className="sm:col-span-2">
-            <Button onClick={saveGlobal} disabled={globalSaving}>
+            <Button
+              type="button"
+              variant={globalDirty ? "default" : "outline"}
+              onClick={saveGlobal}
+              disabled={globalSaving}
+            >
               {t("global.save")}
             </Button>
           </div>
         </CardContent>
       </Card>
 
-      <Tabs value={tab} onValueChange={(v) => setTab(v as "channels" | "deliveries")} className="flex flex-col gap-4">
+      <Tabs value={tab} onValueChange={(v) => setTab(parseNotifyTab(v))} className="flex flex-col gap-4">
         <TabsList>
           <TabsTrigger value="channels">{t("tab.channels")}</TabsTrigger>
           <TabsTrigger value="deliveries">{t("tab.deliveries")}</TabsTrigger>
@@ -288,60 +372,54 @@ export default function NotifyPage() {
             <button
               type="button"
               onClick={openAdd}
-              className="text-foreground/70 border-foreground/70 hover:bg-muted/60 hover:shadow-sm flex min-h-[130px] flex-col items-center justify-center gap-2 rounded-xl border border-dashed transition"
+              className="flex min-h-[130px] flex-col items-center justify-center gap-2 rounded-[8px] border border-dashed border-input bg-card text-muted-foreground outline-none transition-colors duration-[120ms] hover:bg-secondary hover:text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50"
             >
               <PlusIcon className="size-6" />
-              <span className="text-sm">{t("addChannel")}</span>
+              <span className="text-sm font-medium">{t("addChannel")}</span>
             </button>
 
             {channels.map((ch) => (
               <Card
                 key={ch.id}
-                onClick={() => openEdit(ch)}
-                className="hover:border-primary/60 cursor-pointer gap-3 transition hover:shadow-sm"
+                className="gap-3 transition-colors duration-[120ms] hover:border-input focus-within:border-ring/60"
               >
                 <CardHeader>
                   <div className="flex items-center gap-2">
-                    <BellIcon className="text-muted-foreground size-4 shrink-0" />
-                    <CardTitle className="truncate text-base">{ch.name}</CardTitle>
-                    {/* 卡片整体可点（进入编辑），所以这两个控件必须各自吞掉冒泡，
-                        否则开关/删除会顺带触发编辑。把 stopPropagation 挂在控件自己
-                        身上，而不是套一层 div：套 div 会造出一个「看起来可交互但没有
-                        角色」的静态元素，既触发 a11y 告警，语义上也说不通。 */}
-                    <div className="ml-auto flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => openEdit(ch)}
+                      aria-label={t("aria.edit", { name: ch.name })}
+                      className="flex min-w-0 flex-1 items-center gap-2 rounded-[6px] text-left outline-none transition-colors duration-[120ms] hover:text-primary focus-visible:ring-2 focus-visible:ring-ring/50"
+                    >
+                      <BellIcon className="text-muted-foreground size-4 shrink-0" />
+                      <span className="truncate font-heading text-base font-medium">{ch.name}</span>
+                    </button>
+                    <div className="ml-auto flex shrink-0 items-center gap-2">
                       <Switch
                         checked={ch.enabled}
                         onCheckedChange={() => toggleEnabled(ch)}
-                        onClick={(e) => e.stopPropagation()}
                         aria-label={t("aria.enable")}
                       />
                       <Button
+                        type="button"
                         size="icon"
                         variant="outline"
                         aria-label={t("aria.delete")}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          // void 显式丢弃 Promise：removeChannel 自己 catch 并 toast，
-                          // 这里不需要 await（onClick 不是 async）。
-                          void removeChannel(ch);
-                        }}
+                        onClick={() => setPendingDelete(ch)}
                       >
-                        <Trash2Icon className="text-destructive" />
+                        <Trash2Icon className="text-[var(--tone-red)]" />
                       </Button>
                     </div>
                   </div>
                 </CardHeader>
-                <CardContent className="grid gap-3">
+                <CardContent className="grid gap-2.5">
                   <div className="flex flex-wrap items-center gap-2">
-                    <Badge variant="outline">{kindLabel(ch.kind)}</Badge>
-                    <Badge variant="outline">{ch.mode === "digest" ? t("mode.digest") : t("mode.realtime")}</Badge>
-                    {!ch.enabled && <Badge variant="outline">{t("disabled")}</Badge>}
+                    <span className="text-muted-foreground text-xs">
+                      {kindLabel(ch.kind)} · {ch.mode === "digest" ? t("mode.digest") : t("mode.realtime")}
+                    </span>
+                    {!ch.enabled && <Badge variant="secondary">{t("disabled")}</Badge>}
                     {ch.config_unreadable && (
-                      <Badge
-                        variant="outline"
-                        className="border-destructive/50 text-destructive"
-                        title={t("configUnreadable.hint")}
-                      >
+                      <Badge variant="destructive" title={t("configUnreadable.hint")}>
                         {t("configUnreadable.label")}
                       </Badge>
                     )}
@@ -359,19 +437,19 @@ export default function NotifyPage() {
       </Tabs>
 
       <Sheet open={open} onOpenChange={setOpen}>
-        <SheetContent side="right" className="w-full data-[side=right]:sm:max-w-lg">
-          <SheetHeader>
+        <SheetContent side="right" className="flex w-full flex-col gap-0 p-0 data-[side=right]:sm:max-w-lg">
+          <SheetHeader className="shrink-0 border-b px-4 py-4">
             <SheetTitle>{editing ? editing.name : t("sheet.addTitle")}</SheetTitle>
-            <SheetDescription>
+            <SheetDescription className="tabular-nums">
               {kindLabel(form.kind)}
               {defaultRate > 0 ? t("sheet.rateLimited", { rate: defaultRate }) : t("sheet.rateUnlimited")}
             </SheetDescription>
           </SheetHeader>
 
-          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4">
+          <div className="min-h-0 flex-1 overflow-y-auto px-4">
             <div className="grid gap-4 py-4">
               <div className="grid gap-2">
-                <Label>{t("sheet.kindLabel")}</Label>
+                <Label htmlFor="n-kind">{t("sheet.kindLabel")}</Label>
                 <Select
                   value={form.kind}
                   onValueChange={(v) => {
@@ -380,7 +458,7 @@ export default function NotifyPage() {
                   }}
                   disabled={!!editing}
                 >
-                  <SelectTrigger>
+                  <SelectTrigger id="n-kind">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -419,9 +497,9 @@ export default function NotifyPage() {
               )}
 
               <div className="grid gap-2">
-                <Label>{t("sheet.modeLabel")}</Label>
+                <Label htmlFor="n-mode">{t("sheet.modeLabel")}</Label>
                 <Select value={form.mode} onValueChange={(v) => setF({ mode: v as "realtime" | "digest" })}>
-                  <SelectTrigger>
+                  <SelectTrigger id="n-mode">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -438,6 +516,7 @@ export default function NotifyPage() {
                   id="n-rate"
                   type="number"
                   min={0}
+                  className="tabular-nums"
                   placeholder={defaultRate > 0 ? String(defaultRate) : t("sheet.ratePlaceholder")}
                   value={form.ratePerMin}
                   onChange={(e) => setF({ ratePerMin: e.target.value })}
@@ -449,12 +528,12 @@ export default function NotifyPage() {
                 <p className="mb-3 text-sm font-medium">{t("filter.title")}</p>
                 <div className="grid gap-4">
                   <div className="grid gap-2">
-                    <Label>{t("filter.minSeverity")}</Label>
+                    <Label htmlFor="n-min-severity">{t("filter.minSeverity")}</Label>
                     <Select
                       value={form.minSeverity || "all"}
                       onValueChange={(v) => setF({ minSeverity: v === "all" ? "" : v })}
                     >
-                      <SelectTrigger>
+                      <SelectTrigger id="n-min-severity">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -507,49 +586,92 @@ export default function NotifyPage() {
                   </div>
                   <div className="flex items-center gap-2 text-sm">
                     <Switch
+                      id="n-status-change"
                       checked={form.onStatusChange}
                       onCheckedChange={(v) => setF({ onStatusChange: v })}
-                      aria-label={t("aria.statusChange")}
                     />
-                    {t("filter.onStatusChange")}
+                    <Label htmlFor="n-status-change" className="text-sm font-normal">
+                      {t("filter.onStatusChange")}
+                    </Label>
                   </div>
                   <div className="grid gap-1">
                     <div className="flex items-center gap-2 text-sm">
                       <Switch
+                        id="n-containment-notice"
                         checked={!form.muteContainment}
                         onCheckedChange={(v) => setF({ muteContainment: !v })}
-                        aria-label={t("aria.containmentNotice")}
                       />
-                      {t("filter.containmentNotice")}
+                      <Label htmlFor="n-containment-notice" className="text-sm font-normal">
+                        {t("filter.containmentNotice")}
+                      </Label>
                     </div>
                     <p className="text-muted-foreground text-xs">{t("filter.containmentNoticeHint")}</p>
                   </div>
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 text-sm">
-                <Switch
-                  checked={form.enabled}
-                  onCheckedChange={(v) => setF({ enabled: v })}
-                  aria-label={t("aria.enable")}
-                />
-                {t("sheet.enable")}
+              <div className="flex items-center gap-2 border-t pt-4 text-sm">
+                <Switch id="n-channel-enabled" checked={form.enabled} onCheckedChange={(v) => setF({ enabled: v })} />
+                <Label htmlFor="n-channel-enabled" className="text-sm font-normal">
+                  {t("sheet.enable")}
+                </Label>
               </div>
             </div>
-
-            <div className="flex gap-2 pt-2 pb-6">
-              <Button onClick={saveForm} disabled={saving}>
-                {editing ? t("sheet.save") : t("sheet.add")}
-              </Button>
-              {editing && (
-                <Button variant="outline" onClick={testChannel} disabled={testing}>
-                  <SendIcon /> {t("sheet.sendTest")}
-                </Button>
-              )}
-            </div>
           </div>
+
+          <SheetFooter className="shrink-0 flex-row flex-wrap justify-end gap-2 border-t bg-card px-4 py-3">
+            {editing && (
+              <Button type="button" variant="outline" onClick={testChannel} disabled={testing} className="mr-auto">
+                <SendIcon /> {t("sheet.sendTest")}
+              </Button>
+            )}
+            <Button type="button" variant="outline" onClick={() => setOpen(false)}>
+              {t("cancel")}
+            </Button>
+            <Button type="button" onClick={saveForm} disabled={saving}>
+              {editing ? t("sheet.save") : t("sheet.add")}
+            </Button>
+          </SheetFooter>
         </SheetContent>
       </Sheet>
+
+      <AlertDialog
+        open={pendingDelete !== null}
+        onOpenChange={(o) => {
+          if (!o && !deleting) setPendingDelete(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {pendingDelete ? t("deleteConfirmTitle", { name: pendingDelete.name }) : ""}
+            </AlertDialogTitle>
+            <AlertDialogDescription>{t("deleteConfirmDesc")}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleting}>{t("cancel")}</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={deleting}
+              onClick={(e) => {
+                e.preventDefault();
+                void confirmDelete();
+              }}
+            >
+              {deleting ? t("deleting") : t("delete")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
+  );
+}
+
+// useSearchParams must sit under a Suspense boundary for static export.
+export default function NotifyPage() {
+  return (
+    <React.Suspense fallback={null}>
+      <NotifyPageInner />
+    </React.Suspense>
   );
 }

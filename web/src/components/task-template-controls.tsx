@@ -89,7 +89,7 @@ function TaskTemplateManager({
   const [selectedID, setSelectedID] = React.useState<number | null>(null);
   const [draft, setDraft] = React.useState<TemplateDraft>(emptyDraft);
   const [saving, setSaving] = React.useState(false);
-  const [deleteOpen, setDeleteOpen] = React.useState(false);
+  const [confirmDelete, setConfirmDelete] = React.useState(false);
   const [deleting, setDeleting] = React.useState(false);
   const [categories, setCategories] = React.useState<TaskCategory[]>([]);
   const wasOpen = React.useRef(false);
@@ -104,6 +104,7 @@ function TaskTemplateManager({
 
   React.useEffect(() => {
     if (open && !wasOpen.current) {
+      setConfirmDelete(false);
       if (seed) {
         setSelectedID(null);
         setDraft({
@@ -121,15 +122,20 @@ function TaskTemplateManager({
         setDraft(emptyDraft());
       }
     }
+    if (!open) {
+      setConfirmDelete(false);
+    }
     wasOpen.current = open;
   }, [open, seed, templates]);
 
   const selectTemplate = (template: TaskTemplate) => {
+    setConfirmDelete(false);
     setSelectedID(template.id);
     setDraft(templateDraft(template));
   };
 
   const startNew = () => {
+    setConfirmDelete(false);
     setSelectedID(null);
     setDraft(emptyDraft());
   };
@@ -191,7 +197,7 @@ function TaskTemplateManager({
       } else {
         startNew();
       }
-      setDeleteOpen(false);
+      setConfirmDelete(false);
       toast.success(t("manager.deleted"));
     } catch (error) {
       toast.error(t("manager.deleteError", { error: (error as Error).message }));
@@ -204,145 +210,160 @@ function TaskTemplateManager({
   if (!saving && selectedID == null) saveLabel = t("manager.create");
 
   return (
-    <>
-      <Sheet open={open} onOpenChange={onOpenChange}>
-        <SheetContent className="grid h-full w-full! max-w-none! grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 sm:w-[48rem]! sm:max-w-[48rem]!">
-          <SheetHeader className="border-b px-6 py-5">
-            <SheetTitle>{t("manager.title")}</SheetTitle>
-            <SheetDescription>{t("manager.description")}</SheetDescription>
-          </SheetHeader>
-          <div className="grid min-h-0 overflow-y-auto lg:grid-cols-[15rem_minmax(0,1fr)] lg:overflow-hidden">
-            <div className="flex min-h-0 flex-col border-b p-3 lg:border-r lg:border-b-0">
-              <Button type="button" variant="outline" className="w-full" onClick={startNew}>
-                <PlusIcon data-icon="inline-start" />
-                {t("manager.new")}
-              </Button>
-              <ScrollArea className="mt-2 max-h-44 lg:max-h-none lg:flex-1">
-                <div className="flex flex-col gap-1 pr-2">
-                  {templates.length === 0 && (
-                    <p className="px-2 py-6 text-center text-muted-foreground text-sm">{t("manager.noTemplates")}</p>
-                  )}
-                  {templates.map((template) => (
+    <Sheet open={open} onOpenChange={onOpenChange}>
+      <SheetContent className="grid h-full grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 data-[side=right]:w-full data-[side=right]:sm:max-w-[48rem]">
+        <SheetHeader className="border-b px-6 py-5">
+          <SheetTitle>{t("manager.title")}</SheetTitle>
+          <SheetDescription>{t("manager.description")}</SheetDescription>
+        </SheetHeader>
+        <div className="grid min-h-0 overflow-y-auto lg:grid-cols-[15rem_minmax(0,1fr)] lg:overflow-hidden">
+          <div className="flex min-h-0 flex-col border-b p-3 lg:border-r lg:border-b-0">
+            <Button type="button" variant="outline" className="w-full" onClick={startNew}>
+              <PlusIcon data-icon="inline-start" />
+              {t("manager.new")}
+            </Button>
+            <ScrollArea className="mt-2 max-h-44 lg:max-h-none lg:flex-1">
+              <div className="flex flex-col gap-1 pr-2">
+                {templates.length === 0 && (
+                  <p className="text-muted-foreground px-2 py-6 text-center text-sm">{t("manager.noTemplates")}</p>
+                )}
+                {templates.map((template) => {
+                  const isCurrent = selectedID === template.id;
+                  return (
                     <button
                       key={template.id}
                       type="button"
+                      aria-current={isCurrent ? "true" : undefined}
                       className={cn(
                         "min-w-0 rounded-md px-2.5 py-2 text-left transition-colors",
-                        selectedID === template.id ? "bg-accent text-accent-foreground" : "hover:bg-accent/50",
+                        isCurrent ? "bg-accent text-accent-foreground" : "hover:bg-secondary",
                       )}
                       onClick={() => selectTemplate(template)}
                     >
-                      <span className="block truncate font-medium text-sm">{template.name}</span>
-                      <span className="block truncate text-muted-foreground text-xs">{template.description}</span>
+                      <span className="block truncate text-sm font-medium">{template.name}</span>
+                      <span className="text-muted-foreground block truncate text-xs">{template.description}</span>
                     </button>
-                  ))}
-                </div>
-              </ScrollArea>
-            </div>
-            <ScrollArea className="min-h-0">
-              <FieldGroup className="p-6">
-                <Field>
-                  <FieldLabel htmlFor="task-template-name">{t("manager.nameLabel")}</FieldLabel>
-                  <Input
-                    id="task-template-name"
-                    value={draft.name}
-                    maxLength={120}
-                    placeholder={t("manager.namePlaceholder")}
-                    onChange={(event) => updateDraft("name", event.target.value)}
-                  />
-                </Field>
-                <Field>
-                  <FieldLabel htmlFor="task-template-description">{t("manager.descriptionLabel")}</FieldLabel>
-                  <Textarea
-                    id="task-template-description"
-                    className="min-h-28"
-                    value={draft.description}
-                    placeholder={t("manager.descriptionPlaceholder")}
-                    onChange={(event) => updateDraft("description", event.target.value)}
-                  />
-                </Field>
-                <Field>
-                  <FieldLabel htmlFor="task-template-goal">{t("manager.goalLabel")}</FieldLabel>
-                  <Textarea
-                    id="task-template-goal"
-                    className="min-h-28"
-                    value={draft.goal}
-                    placeholder={t("manager.goalPlaceholder")}
-                    onChange={(event) => updateDraft("goal", event.target.value)}
-                  />
-                </Field>
-                <Field>
-                  <FieldLabel htmlFor="task-template-category">{t("manager.categoryLabel")}</FieldLabel>
-                  <NativeSelect
-                    id="task-template-category"
-                    className="w-full"
-                    value={draft.categoryID == null ? "" : String(draft.categoryID)}
-                    onChange={(event) =>
-                      patchDraft({ categoryID: event.target.value === "" ? null : Number(event.target.value) })
-                    }
-                  >
-                    <NativeSelectOption value="">{t("manager.categoryUnclassified")}</NativeSelectOption>
-                    {categories.map((c) => (
-                      <NativeSelectOption key={c.id} value={String(c.id)}>
-                        {c.name}
-                      </NativeSelectOption>
-                    ))}
-                  </NativeSelect>
-                  <FieldDescription>{t("manager.categoryHint")}</FieldDescription>
-                </Field>
-                <Field>
-                  <FieldLabel>{t("manager.rulesLabel")}</FieldLabel>
-                  <AssetInterceptRulesEditor
-                    value={draft.interceptRules}
-                    onChange={(rules) => patchDraft({ interceptRules: rules })}
-                  />
-                  <FieldDescription>{t("manager.rulesHint")}</FieldDescription>
-                </Field>
-              </FieldGroup>
+                  );
+                })}
+              </div>
             </ScrollArea>
           </div>
-          <SheetFooter className="border-t px-6 py-4 sm:flex-row sm:items-center">
-            {selectedID != null && (
-              <Button type="button" variant="destructive" className="sm:mr-auto" onClick={() => setDeleteOpen(true)}>
+          <ScrollArea className="min-h-0">
+            <FieldGroup className="p-6">
+              <Field>
+                <FieldLabel htmlFor="task-template-name">{t("manager.nameLabel")}</FieldLabel>
+                <Input
+                  id="task-template-name"
+                  value={draft.name}
+                  maxLength={120}
+                  placeholder={t("manager.namePlaceholder")}
+                  onChange={(event) => updateDraft("name", event.target.value)}
+                />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="task-template-description">{t("manager.descriptionLabel")}</FieldLabel>
+                <Textarea
+                  id="task-template-description"
+                  className="min-h-28"
+                  value={draft.description}
+                  placeholder={t("manager.descriptionPlaceholder")}
+                  onChange={(event) => updateDraft("description", event.target.value)}
+                />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="task-template-goal">{t("manager.goalLabel")}</FieldLabel>
+                <Textarea
+                  id="task-template-goal"
+                  className="min-h-28"
+                  value={draft.goal}
+                  placeholder={t("manager.goalPlaceholder")}
+                  onChange={(event) => updateDraft("goal", event.target.value)}
+                />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="task-template-category">{t("manager.categoryLabel")}</FieldLabel>
+                <NativeSelect
+                  id="task-template-category"
+                  className="w-full"
+                  value={draft.categoryID == null ? "" : String(draft.categoryID)}
+                  onChange={(event) =>
+                    patchDraft({ categoryID: event.target.value === "" ? null : Number(event.target.value) })
+                  }
+                >
+                  <NativeSelectOption value="">{t("manager.categoryUnclassified")}</NativeSelectOption>
+                  {categories.map((c) => (
+                    <NativeSelectOption key={c.id} value={String(c.id)}>
+                      {c.name}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+                <FieldDescription>{t("manager.categoryHint")}</FieldDescription>
+              </Field>
+              <Field>
+                <FieldLabel>{t("manager.rulesLabel")}</FieldLabel>
+                <AssetInterceptRulesEditor
+                  value={draft.interceptRules}
+                  onChange={(rules) => patchDraft({ interceptRules: rules })}
+                />
+                <FieldDescription>{t("manager.rulesHint")}</FieldDescription>
+              </Field>
+            </FieldGroup>
+          </ScrollArea>
+        </div>
+        <SheetFooter className="border-t px-6 py-4 sm:flex-row sm:flex-wrap sm:items-center">
+          {selectedID != null &&
+            (confirmDelete ? (
+              <div
+                role="status"
+                className="border-input bg-card flex min-w-0 flex-wrap items-center gap-2 rounded-[6px] border border-l-2 border-l-[var(--tone-red)] px-3 py-1.5 sm:mr-auto"
+              >
+                <span className="min-w-0 text-xs font-medium [overflow-wrap:anywhere] text-[var(--tone-red)]">
+                  {t("deleteDialog.title", { name: draft.name || t("deleteDialog.untitled") })}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    disabled={deleting}
+                    onClick={() => setConfirmDelete(false)}
+                  >
+                    {t("deleteDialog.cancel")}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="destructive"
+                    size="xs"
+                    disabled={deleting}
+                    onClick={() => void remove()}
+                  >
+                    {deleting && <Spinner data-icon="inline-start" />}
+                    {deleting ? t("deleteDialog.deleting") : t("deleteDialog.delete")}
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <Button
+                type="button"
+                variant="destructive"
+                className="sm:mr-auto"
+                disabled={saving}
+                onClick={() => setConfirmDelete(true)}
+              >
                 <Trash2Icon data-icon="inline-start" />
                 {t("manager.delete")}
               </Button>
-            )}
-            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
-              {t("manager.close")}
-            </Button>
-            <Button type="button" disabled={saving} onClick={() => void save()}>
-              {saving ? <Spinner data-icon="inline-start" /> : <SaveIcon data-icon="inline-start" />}
-              {saveLabel}
-            </Button>
-          </SheetFooter>
-        </SheetContent>
-      </Sheet>
-      <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {t("deleteDialog.title", { name: draft.name || t("deleteDialog.untitled") })}
-            </AlertDialogTitle>
-            <AlertDialogDescription>{t("deleteDialog.description")}</AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={deleting}>{t("deleteDialog.cancel")}</AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              disabled={deleting}
-              onClick={(event) => {
-                event.preventDefault();
-                void remove();
-              }}
-            >
-              {deleting && <Spinner data-icon="inline-start" />}
-              {deleting ? t("deleteDialog.deleting") : t("deleteDialog.delete")}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-    </>
+            ))}
+          <Button type="button" variant="outline" disabled={deleting} onClick={() => onOpenChange(false)}>
+            {t("manager.close")}
+          </Button>
+          <Button type="button" disabled={saving || deleting} onClick={() => void save()}>
+            {saving ? <Spinner data-icon="inline-start" /> : <SaveIcon data-icon="inline-start" />}
+            {saveLabel}
+          </Button>
+        </SheetFooter>
+      </SheetContent>
+    </Sheet>
   );
 }
 
@@ -491,9 +512,9 @@ export function TaskTemplateControls({
                 <ComboboxItem key={template.id} value={template}>
                   <LibraryIcon />
                   <div className="min-w-0 flex-1">
-                    <p className="truncate font-medium text-sm">{template.name}</p>
+                    <p className="truncate text-sm font-medium">{template.name}</p>
                     {template.description && (
-                      <p className="truncate text-muted-foreground text-xs">{template.description}</p>
+                      <p className="text-muted-foreground truncate text-xs">{template.description}</p>
                     )}
                   </div>
                 </ComboboxItem>

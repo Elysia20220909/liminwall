@@ -11,6 +11,11 @@ export interface ParsedFindingPreferences {
   sort?: "severity" | "time";
 }
 
+export interface ParsedFindingQuery extends ParsedFindingPreferences {
+  q?: string;
+  asset?: string;
+}
+
 export function parseFindingPreferences(raw: string | null): ParsedFindingPreferences {
   if (!raw) return {};
   try {
@@ -30,6 +35,53 @@ export function parseFindingPreferences(raw: string | null): ParsedFindingPrefer
   } catch {
     return {};
   }
+}
+
+export function parseFindingSearchParams(params: { get(name: string): string | null }): ParsedFindingQuery {
+  const out: ParsedFindingQuery = {};
+  const view = params.get("view");
+  if (view && FINDING_VIEWS.includes(view as FindingView)) out.view = view as FindingView;
+  const severity = params.get("severity");
+  if (severity === "all" || (severity && SEVERITIES.includes(severity as Severity))) {
+    out.severity = severity as "all" | Severity;
+  }
+  const status = params.get("status");
+  if (status === "all" || (status && FINDING_STATUSES.includes(status as FindingStatus))) {
+    out.status = status as "all" | FindingStatus;
+  }
+  const vulnclass = params.get("vulnclass");
+  if (vulnclass) out.vulnclass = vulnclass;
+  const task = params.get("task");
+  if (task) out.task = task;
+  const sort = params.get("sort");
+  if (sort === "severity" || sort === "time") out.sort = sort;
+  const q = params.get("q");
+  if (q) out.q = q;
+  const asset = params.get("asset");
+  if (asset) out.asset = asset;
+  return out;
+}
+
+export function serializeFindingSearchParams(state: {
+  view: FindingView;
+  severity: "all" | Severity;
+  status: "all" | FindingStatus;
+  vulnclass: string;
+  task: string;
+  sort: "severity" | "time";
+  query: string;
+  assetScope: string | null;
+}): string {
+  const params = new URLSearchParams();
+  if (state.view !== "flat") params.set("view", state.view);
+  if (state.severity !== "all") params.set("severity", state.severity);
+  if (state.status !== "all") params.set("status", state.status);
+  if (state.vulnclass !== "all") params.set("vulnclass", state.vulnclass);
+  if (state.task !== "all") params.set("task", state.task);
+  if (state.sort !== "severity") params.set("sort", state.sort);
+  if (state.query) params.set("q", state.query);
+  if (state.view === "asset" && state.assetScope) params.set("asset", state.assetScope);
+  return params.toString();
 }
 
 export const FINDING_LIST_PREFERENCE_KEY = "liminwall_finding_list_preferences";

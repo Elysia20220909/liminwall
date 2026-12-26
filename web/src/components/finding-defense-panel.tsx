@@ -15,10 +15,12 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { HttpError } from "@/lib/api";
+import { fmtDateTime } from "@/lib/format";
 import {
   type DefensePlanFields,
   type DetectionResult,
@@ -35,7 +37,7 @@ const EMPTY_PLAN: DefensePlanFields = {
   rule_text: "",
   remediation: "",
 };
-const SELECT_CLASS = "h-9 w-full rounded-md border border-input bg-background px-3 text-sm disabled:opacity-50";
+
 const EXAMPLE_EVENT_RULE = JSON.stringify(
   { version: 1, all: [{ field: "event.action", op: "eq", value: "access_denied" }] },
   null,
@@ -108,6 +110,10 @@ export function FindingDefensePanel({
   const dirty = data !== null && JSON.stringify(draft) !== JSON.stringify(planFields(data));
   const latest = data?.validations?.[0];
 
+  // Single primary CTA across the entire Defense tab based on current lifecycle phase.
+  const planIsPrimary = Boolean(data && (!data.plan || dirty));
+  const executionIsPrimary = Boolean(data?.plan && !dirty && data.state !== "current");
+
   const mutationError = async (e: unknown, keepDraft = false) => {
     if (e instanceof HttpError && e.status === 409) {
       if (keepDraft) setConflictDraft({ ...draft });
@@ -167,19 +173,25 @@ export function FindingDefensePanel({
     }
   };
 
+  const planControlsDisabled = !!busy || readOnly;
+  const validationControlsDisabled = !!busy || dirty;
+
   return (
-    <div className="mx-auto flex w-full max-w-5xl flex-col gap-5">
+    <div className="flex w-full flex-col gap-5">
       <Card>
         <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3">
           <div className="flex flex-col gap-1.5">
             <CardTitle className="flex items-center gap-2">
-              <ShieldCheckIcon className="size-5 text-violet-500" />
+              <ShieldCheckIcon className="size-5 text-[var(--tone-violet)]" aria-hidden="true" />
               {t("title")}
             </CardTitle>
             <CardDescription>{t("panelDescription")}</CardDescription>
           </div>
           <Button variant="outline" size="sm" disabled={!!busy || dirty} onClick={() => void load()}>
-            <RefreshCwIcon className={busy === "load" ? "animate-spin" : undefined} />
+            <RefreshCwIcon
+              className={busy === "load" ? "animate-spin motion-reduce:animate-none" : undefined}
+              aria-hidden="true"
+            />
             {t("refresh")}
           </Button>
         </CardHeader>
@@ -190,7 +202,7 @@ export function FindingDefensePanel({
             </Alert>
           ) : null}
           {conflictDraft ? (
-            <Alert>
+            <Alert className="border-l-2 border-l-[var(--tone-amber)]">
               <AlertDescription className="flex flex-wrap items-center gap-3">
                 <span>{t("draftRetained")}</span>
                 <Button
@@ -215,12 +227,12 @@ export function FindingDefensePanel({
                 <DefenseStateBadge state={data.state} />
                 <Badge variant="secondary">{t("manualRecord")}</Badge>
                 {data.plan ? (
-                  <span className="text-xs text-muted-foreground">
+                  <span className="text-muted-foreground font-mono text-xs tabular-nums">
                     {t("revision", { n: data.plan.revision })} · {t("evidenceVersion", { n: data.evidence_version })}
                   </span>
                 ) : null}
               </div>
-              <p className="text-sm text-muted-foreground">{t(`stateDescription.${data.state}`)}</p>
+              <p className="text-muted-foreground text-sm">{t(`stateDescription.${data.state}`)}</p>
               {data.state === "current" && latest ? (
                 <div className="flex flex-wrap gap-4 text-sm">
                   <span>
@@ -231,7 +243,7 @@ export function FindingDefensePanel({
                   </span>
                 </div>
               ) : null}
-              {readOnly ? <p className="text-sm text-muted-foreground">{t("readOnly")}</p> : null}
+              {readOnly ? <p className="text-muted-foreground text-sm">{t("readOnly")}</p> : null}
             </>
           ) : null}
         </CardContent>
@@ -251,7 +263,7 @@ export function FindingDefensePanel({
                   void savePlan();
                 }}
               >
-                <fieldset className="flex flex-col gap-4" disabled={!!busy || readOnly}>
+                <fieldset className="flex flex-col gap-4" disabled={planControlsDisabled}>
                   <div className="grid gap-4 sm:grid-cols-2">
                     <div className="flex flex-col gap-2">
                       <Label htmlFor={`${fieldId}-hypothesis`}>{t("hypothesis")}</Label>
@@ -279,17 +291,21 @@ export function FindingDefensePanel({
                   </div>
                   <div className="flex flex-col gap-2 sm:max-w-xs">
                     <Label htmlFor={`${fieldId}-format`}>{t("ruleFormat")}</Label>
-                    <select
-                      id={`${fieldId}-format`}
-                      className={SELECT_CLASS}
+                    <Select
                       value={draft.rule_format}
-                      onChange={(event) => setDraft({ ...draft, rule_format: event.target.value as RuleFormat })}
+                      disabled={planControlsDisabled}
+                      onValueChange={(value) => setDraft({ ...draft, rule_format: value as RuleFormat })}
                     >
-                      <option value="event_filter">{t("replay.eventFilter")}</option>
-                      <option value="query">{t("format.query")}</option>
-                      <option value="sigma">Sigma</option>
-                      <option value="other">{t("format.other")}</option>
-                    </select>
+                      <SelectTrigger id={`${fieldId}-format`} className="w-full">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="event_filter">{t("replay.eventFilter")}</SelectItem>
+                        <SelectItem value="query">{t("format.query")}</SelectItem>
+                        <SelectItem value="sigma">Sigma</SelectItem>
+                        <SelectItem value="other">{t("format.other")}</SelectItem>
+                      </SelectContent>
+                    </Select>
                   </div>
                   <div className="flex flex-col gap-2">
                     <Label htmlFor={`${fieldId}-rule`}>{t("ruleText")}</Label>
@@ -302,7 +318,7 @@ export function FindingDefensePanel({
                       value={draft.rule_text}
                       onChange={(event) => setDraft({ ...draft, rule_text: event.target.value })}
                     />
-                    <p className="text-xs text-muted-foreground">
+                    <p className="text-muted-foreground text-xs">
                       {draft.rule_format === "event_filter" ? t("replay.ruleHelp") : t("draftOnly")}
                     </p>
                     {!readOnly ? (
@@ -318,7 +334,7 @@ export function FindingDefensePanel({
                         >
                           {t("replay.fillRule")}
                         </Button>
-                        <span className="text-xs text-muted-foreground">{t("replay.fillRuleHelp")}</span>
+                        <span className="text-muted-foreground text-xs">{t("replay.fillRuleHelp")}</span>
                       </div>
                     ) : null}
                   </div>
@@ -335,8 +351,12 @@ export function FindingDefensePanel({
                   </div>
                   {!readOnly ? (
                     <div className="flex flex-wrap items-center gap-3">
-                      <Button type="submit" disabled={!dirty || !draft.hypothesis.trim()}>
-                        {busy === "plan" ? <Spinner /> : null}
+                      <Button
+                        type="submit"
+                        variant={planIsPrimary ? "default" : "outline"}
+                        disabled={!dirty || !draft.hypothesis.trim()}
+                      >
+                        {busy === "plan" ? <Spinner aria-hidden="true" /> : null}
                         {t("savePlan")}
                       </Button>
                       {dirty ? (
@@ -344,7 +364,7 @@ export function FindingDefensePanel({
                           <Button type="button" variant="ghost" onClick={() => setDraft(planFields(data))}>
                             {t("discard")}
                           </Button>
-                          <span className="text-xs text-muted-foreground">{t("unsaved")}</span>
+                          <span className="text-xs text-[var(--tone-amber)]">{t("unsaved")}</span>
                         </>
                       ) : null}
                     </div>
@@ -360,6 +380,7 @@ export function FindingDefensePanel({
             dirty={dirty}
             readOnly={readOnly}
             parentBusy={busy !== null && busy !== "execution"}
+            isPrimaryPhase={executionIsPrimary}
             onRefresh={load}
             onRunningChange={(running) => setBusy(running ? "execution" : null)}
           />
@@ -370,6 +391,7 @@ export function FindingDefensePanel({
             dirty={dirty}
             readOnly={readOnly}
             parentBusy={busy !== null && busy !== "replay"}
+            isPrimaryPhase={false}
             onRefresh={load}
             onRunningChange={(running) => setBusy(running ? "replay" : null)}
           />
@@ -382,14 +404,12 @@ export function FindingDefensePanel({
               </div>
               <Button variant="outline" size="sm" onClick={onOpenRetest}>
                 {t("viewRetest")}
-                <ArrowUpRightIcon />
+                <ArrowUpRightIcon aria-hidden="true" />
               </Button>
             </CardHeader>
             <CardContent>
-              {!data.plan ? <p className="text-sm text-muted-foreground">{t("savePlanFirst")}</p> : null}
-              {dirty ? (
-                <p className="mb-4 text-sm text-amber-700 dark:text-amber-300">{t("saveChangesFirst")}</p>
-              ) : null}
+              {!data.plan ? <p className="text-muted-foreground text-sm">{t("savePlanFirst")}</p> : null}
+              {dirty ? <p className="mb-4 text-sm text-[var(--tone-amber)]">{t("saveChangesFirst")}</p> : null}
               {data.plan && !readOnly ? (
                 <form
                   onSubmit={(event) => {
@@ -397,37 +417,45 @@ export function FindingDefensePanel({
                     void recordValidation();
                   }}
                 >
-                  <fieldset className="flex flex-col gap-4" disabled={!!busy || dirty}>
+                  <fieldset className="flex flex-col gap-4" disabled={validationControlsDisabled}>
                     <div className="grid gap-4 sm:grid-cols-3">
                       <div className="flex flex-col gap-2">
                         <Label htmlFor={`${fieldId}-detection`}>{t("detection")}</Label>
-                        <select
-                          id={`${fieldId}-detection`}
-                          className={SELECT_CLASS}
+                        <Select
                           value={detection}
-                          onChange={(event) => setDetection(event.target.value as DetectionResult)}
+                          disabled={validationControlsDisabled}
+                          onValueChange={(value) => setDetection(value as DetectionResult)}
                         >
-                          {(["not_tested", "detected", "missed"] as const).map((value) => (
-                            <option key={value} value={value}>
-                              {t(`detectionResult.${value}`)}
-                            </option>
-                          ))}
-                        </select>
+                          <SelectTrigger id={`${fieldId}-detection`} className="w-full">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {(["not_tested", "detected", "missed"] as const).map((value) => (
+                              <SelectItem key={value} value={value}>
+                                {t(`detectionResult.${value}`)}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
                       </div>
                       <div className="flex flex-col gap-2">
                         <Label htmlFor={`${fieldId}-prevention`}>{t("prevention")}</Label>
-                        <select
-                          id={`${fieldId}-prevention`}
-                          className={SELECT_CLASS}
+                        <Select
                           value={prevention}
-                          onChange={(event) => setPrevention(event.target.value as PreventionResult)}
+                          disabled={validationControlsDisabled}
+                          onValueChange={(value) => setPrevention(value as PreventionResult)}
                         >
-                          {(["not_tested", "blocked", "not_blocked"] as const).map((value) => (
-                            <option key={value} value={value}>
-                              {t(`preventionResult.${value}`)}
-                            </option>
-                          ))}
-                        </select>
+                          <SelectTrigger id={`${fieldId}-prevention`} className="w-full">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {(["not_tested", "blocked", "not_blocked"] as const).map((value) => (
+                              <SelectItem key={value} value={value}>
+                                {t(`preventionResult.${value}`)}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
                       </div>
                       <div className="flex flex-col gap-2">
                         <Label htmlFor={`${fieldId}-observed`}>{t("observedAt")}</Label>
@@ -435,6 +463,7 @@ export function FindingDefensePanel({
                           id={`${fieldId}-observed`}
                           type="datetime-local"
                           required
+                          className="tabular-nums"
                           value={observedAt}
                           onChange={(event) => setObservedAt(event.target.value)}
                         />
@@ -462,13 +491,14 @@ export function FindingDefensePanel({
                         onChange={(event) => setNotes(event.target.value)}
                       />
                     </div>
-                    <p className="text-xs text-muted-foreground">{t("immutableNotice")}</p>
+                    <p className="text-muted-foreground text-xs">{t("immutableNotice")}</p>
                     <Button
                       className="self-start"
                       type="submit"
+                      variant="outline"
                       disabled={!evidence.trim() || (detection === "not_tested" && prevention === "not_tested")}
                     >
-                      {busy === "validation" ? <Spinner /> : null}
+                      {busy === "validation" ? <Spinner aria-hidden="true" /> : null}
                       {t("recordValidation")}
                     </Button>
                   </fieldset>
@@ -479,78 +509,84 @@ export function FindingDefensePanel({
 
           <Card>
             <CardHeader>
-              <CardTitle>{t("historyTitle", { n: data.validations?.length ?? 0 })}</CardTitle>
+              <CardTitle className="tabular-nums">{t("historyTitle", { n: data.validations?.length ?? 0 })}</CardTitle>
               <CardDescription>{t("historyDescription")}</CardDescription>
             </CardHeader>
             <CardContent className="flex flex-col gap-4">
               {!data.validations?.length ? (
-                <p className="text-sm text-muted-foreground">{t("historyEmpty")}</p>
+                <p className="text-muted-foreground text-sm">{t("historyEmpty")}</p>
               ) : (
-                data.validations.map((item, index) => (
-                  <div key={item.id} className="min-w-0 rounded-lg border p-4">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Badge variant="outline">{t("manualRecord")}</Badge>
-                      {index === 0 && data.state === "current" ? <DefenseStateBadge state="current" /> : null}
-                      <span className="text-xs text-muted-foreground">
-                        {t("revision", { n: item.plan_revision })} ·{" "}
-                        {t("evidenceVersion", { n: item.evidence_version })}
-                      </span>
+                <div className="divide-border border-border divide-y rounded-[8px] border">
+                  {data.validations.map((item, index) => (
+                    <div key={item.id} className="min-w-0 p-4">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge variant="outline">{t("manualRecord")}</Badge>
+                        {index === 0 && data.state === "current" ? <DefenseStateBadge state="current" /> : null}
+                        <span className="text-muted-foreground font-mono text-xs tabular-nums">
+                          {t("revision", { n: item.plan_revision })} ·{" "}
+                          {t("evidenceVersion", { n: item.evidence_version })}
+                        </span>
+                      </div>
+                      <div className="mt-3 flex flex-wrap gap-4 text-sm">
+                        <span>
+                          {t("detection")}: <strong>{t(`detectionResult.${item.detection}`)}</strong>
+                        </span>
+                        <span>
+                          {t("prevention")}: <strong>{t(`preventionResult.${item.prevention}`)}</strong>
+                        </span>
+                      </div>
+                      <p className="text-muted-foreground mt-2 font-mono text-xs tabular-nums">
+                        {t("observedAt")}: {fmtDateTime(item.observed_at)} · {t("recordedAt")}:{" "}
+                        {fmtDateTime(item.created_at)}
+                      </p>
+                      <pre className="border-border bg-secondary mt-3 max-h-64 overflow-auto rounded-[6px] border p-3 font-mono text-xs [overflow-wrap:anywhere] whitespace-pre-wrap">
+                        {item.evidence}
+                      </pre>
+                      {item.notes ? (
+                        <p className="text-muted-foreground mt-2 text-sm [overflow-wrap:anywhere] whitespace-pre-wrap">
+                          {item.notes}
+                        </p>
+                      ) : null}
+                      {item.plan_snapshot ? (
+                        <details className="mt-3 text-sm">
+                          <summary className="text-muted-foreground hover:text-foreground cursor-pointer">
+                            {t("snapshot")}
+                          </summary>
+                          <dl className="mt-3 grid gap-3">
+                            <div>
+                              <dt className="font-medium">{t("hypothesis")}</dt>
+                              <dd className="text-muted-foreground [overflow-wrap:anywhere] whitespace-pre-wrap">
+                                {item.plan_snapshot.hypothesis}
+                              </dd>
+                            </div>
+                            <div>
+                              <dt className="font-medium">{t("logSource")}</dt>
+                              <dd className="text-muted-foreground [overflow-wrap:anywhere] whitespace-pre-wrap">
+                                {item.plan_snapshot.log_source}
+                              </dd>
+                            </div>
+                            <div>
+                              <dt className="font-medium">
+                                {t("ruleText")} · {item.plan_snapshot.rule_format}
+                              </dt>
+                              <dd className="mt-1">
+                                <pre className="border-border bg-secondary max-h-64 overflow-auto rounded-[6px] border p-3 font-mono text-xs [overflow-wrap:anywhere] whitespace-pre-wrap">
+                                  {item.plan_snapshot.rule_text || "—"}
+                                </pre>
+                              </dd>
+                            </div>
+                            <div>
+                              <dt className="font-medium">{t("remediation")}</dt>
+                              <dd className="text-muted-foreground [overflow-wrap:anywhere] whitespace-pre-wrap">
+                                {item.plan_snapshot.remediation || "—"}
+                              </dd>
+                            </div>
+                          </dl>
+                        </details>
+                      ) : null}
                     </div>
-                    <div className="mt-3 flex flex-wrap gap-4 text-sm">
-                      <span>
-                        {t("detection")}: <strong>{t(`detectionResult.${item.detection}`)}</strong>
-                      </span>
-                      <span>
-                        {t("prevention")}: <strong>{t(`preventionResult.${item.prevention}`)}</strong>
-                      </span>
-                    </div>
-                    <p className="mt-2 text-xs text-muted-foreground">
-                      {t("observedAt")}: {new Date(item.observed_at).toLocaleString()} · {t("recordedAt")}:{" "}
-                      {new Date(item.created_at).toLocaleString()}
-                    </p>
-                    <pre className="mt-3 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted p-3 font-mono text-xs">
-                      {item.evidence}
-                    </pre>
-                    {item.notes ? (
-                      <p className="mt-2 whitespace-pre-wrap break-words text-sm text-muted-foreground">{item.notes}</p>
-                    ) : null}
-                    {item.plan_snapshot ? (
-                      <details className="mt-3 text-sm">
-                        <summary className="cursor-pointer text-muted-foreground">{t("snapshot")}</summary>
-                        <dl className="mt-3 grid gap-3">
-                          <div>
-                            <dt className="font-medium">{t("hypothesis")}</dt>
-                            <dd className="whitespace-pre-wrap break-words text-muted-foreground">
-                              {item.plan_snapshot.hypothesis}
-                            </dd>
-                          </div>
-                          <div>
-                            <dt className="font-medium">{t("logSource")}</dt>
-                            <dd className="whitespace-pre-wrap break-words text-muted-foreground">
-                              {item.plan_snapshot.log_source}
-                            </dd>
-                          </div>
-                          <div>
-                            <dt className="font-medium">
-                              {t("ruleText")} · {item.plan_snapshot.rule_format}
-                            </dt>
-                            <dd>
-                              <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted p-3 text-xs">
-                                {item.plan_snapshot.rule_text || "—"}
-                              </pre>
-                            </dd>
-                          </div>
-                          <div>
-                            <dt className="font-medium">{t("remediation")}</dt>
-                            <dd className="whitespace-pre-wrap break-words text-muted-foreground">
-                              {item.plan_snapshot.remediation || "—"}
-                            </dd>
-                          </div>
-                        </dl>
-                      </details>
-                    ) : null}
-                  </div>
-                ))
+                  ))}
+                </div>
               )}
             </CardContent>
           </Card>
