@@ -17,290 +17,26 @@ import {
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
 
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Sheet, SheetContent, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Textarea } from "@/components/ui/textarea";
-import { DATE_LOCALE } from "@/i18n/config";
 import { api } from "@/lib/api";
 import type { Agent, MCPServer, MissingSkill, SkillCall, SkillItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-function fmtTime(ts: string | undefined, never: string) {
-  if (!ts) return never;
-  return new Date(ts).toLocaleString(DATE_LOCALE, {
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
+import { SkillDetailPane } from "./_components/skill-detail-pane";
+import { SkillsDialogs } from "./_components/skills-dialogs";
+import {
+  buildTree,
+  type Creating,
+  fmtTime,
+  type PendingDelete,
+  type Selected,
+  type TreeNode,
+} from "./_components/skills-overview";
 
-// ── Tree node ──────────────────────────────────────────────────────────────
-interface TreeNode {
-  name: string;
-  path: string; // relative to skill root, dirs WITHOUT trailing slash
-  type: "file" | "dir";
-  children: TreeNode[];
-}
-
-// Backend returns dirs as "scripts/" (trailing slash) and files as "scripts/a.py".
-function buildTree(entries: string[]): TreeNode[] {
-  const root: TreeNode[] = [];
-  const dirMap = new Map<string, TreeNode>();
-
-  function ensureDir(dirPath: string, parentNodes: TreeNode[]): TreeNode[] {
-    if (dirMap.has(dirPath)) return dirMap.get(dirPath)!.children;
-    const parts = dirPath.split("/");
-    let nodes = root;
-    let cur = "";
-    for (const part of parts) {
-      cur = cur ? `${cur}/${part}` : part;
-      if (!dirMap.has(cur)) {
-        const d: TreeNode = { name: part, path: cur, type: "dir", children: [] };
-        nodes.push(d);
-        dirMap.set(cur, d);
-      }
-      nodes = dirMap.get(cur)!.children;
-    }
-    return nodes;
-  }
-
-  for (const entry of [...entries].sort()) {
-    if (entry.endsWith("/")) {
-      // Explicit directory entry — ensure the node exists (may already be created)
-      ensureDir(entry.slice(0, -1), root);
-    } else {
-      // File — ensure parent dirs exist, then push file node
-      const parts = entry.split("/");
-      let nodes = root;
-      let cur = "";
-      for (let i = 0; i < parts.length - 1; i++) {
-        cur = cur ? `${cur}/${parts[i]}` : parts[i];
-        if (!dirMap.has(cur)) {
-          const d: TreeNode = { name: parts[i], path: cur, type: "dir", children: [] };
-          nodes.push(d);
-          dirMap.set(cur, d);
-        }
-        nodes = dirMap.get(cur)!.children;
-      }
-      const fname = parts[parts.length - 1];
-      if (fname) nodes.push({ name: fname, path: entry, type: "file", children: [] });
-    }
-  }
-  sortNodes(root);
-  return root;
-}
-
-// sortNodes orders every level like a file explorer: directories before files,
-// then case-insensitive by name. Recurses into children.
-function sortNodes(nodes: TreeNode[]): void {
-  nodes.sort((a, b) => {
-    if (a.type !== b.type) return a.type === "dir" ? -1 : 1;
-    return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
-  });
-  for (const n of nodes) {
-    if (n.children.length > 0) sortNodes(n.children);
-  }
-}
-
-// ── State types ───────────────────────────────────────────────────────────
-type Selected = { skill: string; path: null } | { skill: string; path: string };
-
-type Creating = {
-  skill: string;
-  inDir: string;
-  kind: "file" | "dir";
-} | null;
-
-type PendingDelete =
-  | { kind: "skill"; skill: string }
-  | { kind: "file"; skill: string; path: string }
-  | { kind: "dir"; skill: string; path: string }
-  | null;
-
-// ── Overview (empty-state) ──────────────────────────────────────────────────
-// Shown when nothing is selected: a library-wide snapshot from data already loaded
-// (the skill list carries per-skill usage; missing is fetched alongside). No extra
-// requests — this is pure aggregation over props.
-function SkillsOverview({
-  skills,
-  missing,
-  onSelect,
-}: {
-  skills: SkillItem[];
-  missing: MissingSkill[];
-  onSelect: (name: string) => void;
-}) {
-  const t = useTranslations("skillsPage");
-  const agg = React.useMemo(() => {
-    const totalCalls = skills.reduce((n, s) => n + s.calls, 0);
-    const used = skills.filter((s) => s.calls > 0);
-    const ranked = [...used].sort((a, b) => b.calls - a.calls);
-    const neverUsed = skills.filter((s) => s.calls === 0);
-    const recent = skills
-      .filter((s) => s.last_used)
-      .sort((a, b) => (a.last_used! < b.last_used! ? 1 : -1))
-      .slice(0, 6);
-    const missingCalls = missing.reduce((n, m) => n + m.calls, 0);
-    return {
-      totalCalls,
-      usedCount: used.length,
-      ranked,
-      topCalls: ranked[0]?.calls ?? 0,
-      neverUsed,
-      recent,
-      missingCalls,
-    };
-  }, [skills, missing]);
-
-  if (skills.length === 0) {
-    return (
-      <div className="flex h-full items-center justify-center">
-        <p className="text-sm text-muted-foreground">{t("emptyOverview")}</p>
-      </div>
-    );
-  }
-
-  const stats: { label: string; value: React.ReactNode; hint?: string }[] = [
-    { label: t("statTotal"), value: skills.length, hint: t("statTotalHint", { count: agg.usedCount }) },
-    { label: t("statCalls"), value: agg.totalCalls },
-    {
-      label: t("statUnused"),
-      value: agg.neverUsed.length,
-      hint: agg.neverUsed.length > 0 ? t("statUnusedHintSome") : t("statUnusedHintNone"),
-    },
-    {
-      label: t("statMissing"),
-      value: agg.missingCalls,
-      hint: missing.length > 0 ? t("statMissingHintSome", { count: missing.length }) : t("statMissingHintNone"),
-    },
-  ];
-
-  return (
-    <div className="mx-auto w-full max-w-3xl space-y-6">
-      <div>
-        <h2 className="text-base font-semibold">{t("overviewTitle")}</h2>
-        <p className="text-muted-foreground text-sm">{t("overviewDesc")}</p>
-      </div>
-
-      {/* 指标卡 */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        {stats.map((s) => (
-          <div key={s.label} className="rounded-lg border p-3">
-            <p className="text-2xl font-semibold tabular-nums">{s.value}</p>
-            <p className="text-xs font-medium">{s.label}</p>
-            {s.hint && <p className="text-muted-foreground mt-0.5 text-[11px]">{s.hint}</p>}
-          </div>
-        ))}
-      </div>
-
-      {/* 调用排行 */}
-      <div className="space-y-2">
-        <Label className="text-xs text-muted-foreground">{t("ranking")}</Label>
-        {agg.ranked.length === 0 ? (
-          <p className="text-muted-foreground rounded-lg border border-dashed p-4 text-center text-xs">
-            {t("rankingEmpty")}
-          </p>
-        ) : (
-          <div className="space-y-1.5">
-            {agg.ranked.slice(0, 8).map((s) => (
-              <button
-                key={s.name}
-                type="button"
-                onClick={() => onSelect(s.name)}
-                className="group flex w-full items-center gap-3 rounded-md px-2 py-1.5 text-left hover:bg-muted"
-              >
-                <span className="w-40 shrink-0 truncate font-mono text-xs" title={s.name}>
-                  {s.name}
-                </span>
-                <span className="relative h-2 flex-1 overflow-hidden rounded-full bg-muted">
-                  <span
-                    className="absolute inset-y-0 left-0 rounded-full bg-primary/70"
-                    style={{ width: `${agg.topCalls > 0 ? (s.calls / agg.topCalls) * 100 : 0}%` }}
-                  />
-                </span>
-                <span className="w-16 shrink-0 text-right text-xs tabular-nums text-muted-foreground">
-                  {t("callsCount", { count: s.calls })}
-                </span>
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
-
-      <div className="grid gap-6 sm:grid-cols-2">
-        {/* 最近调用 */}
-        <div className="space-y-2">
-          <Label className="text-xs text-muted-foreground">{t("recent")}</Label>
-          {agg.recent.length === 0 ? (
-            <p className="text-muted-foreground text-xs">{t("recentEmpty")}</p>
-          ) : (
-            <div className="space-y-1">
-              {agg.recent.map((s) => (
-                <button
-                  key={s.name}
-                  type="button"
-                  onClick={() => onSelect(s.name)}
-                  className="flex w-full items-center gap-2 rounded px-1.5 py-1 text-left hover:bg-muted"
-                >
-                  <span className="min-w-0 flex-1 truncate font-mono text-xs" title={s.name}>
-                    {s.name}
-                  </span>
-                  <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
-                    {fmtTime(s.last_used, t("neverCalled"))}
-                  </span>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* 未使用（可清理 / 需曝光） */}
-        <div className="space-y-2">
-          <Label className="text-xs text-muted-foreground">
-            {t("unusedSkills")}
-            {agg.neverUsed.length > 0 && <span className="ml-1 font-normal">({agg.neverUsed.length})</span>}
-          </Label>
-          {agg.neverUsed.length === 0 ? (
-            <p className="text-muted-foreground text-xs">{t("allUsed")}</p>
-          ) : (
-            <div className="flex flex-wrap gap-1.5">
-              {agg.neverUsed.map((s) => (
-                <button key={s.name} type="button" onClick={() => onSelect(s.name)} title={s.name}>
-                  <Badge
-                    variant="outline"
-                    className="max-w-[12rem] cursor-pointer truncate font-mono text-xs font-normal hover:bg-muted"
-                  >
-                    {s.name}
-                  </Badge>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-// ── Page ──────────────────────────────────────────────────────────────────
 export default function SkillsPage() {
   const t = useTranslations("skillsPage");
   const [skills, setSkills] = React.useState<SkillItem[]>([]);
@@ -1001,356 +737,56 @@ export default function SkillsPage() {
           </ScrollArea>
         </div>
 
-        {/* ── 右侧面板 ── */}
-        <div className="flex flex-1 flex-col overflow-auto p-4">
-          {!selected && (
-            <SkillsOverview
-              skills={skills}
-              missing={missing}
-              onSelect={(name) => setSelected({ skill: name, path: null })}
-            />
-          )}
-
-          {selected && selected.path === null && selectedSkill && (
-            <div className="max-w-5xl space-y-5">
-              <div>
-                <h2 className="font-mono text-base font-semibold">{selectedSkill.name}</h2>
-                {selectedSkill.description && (
-                  <p className="mt-1 text-sm text-muted-foreground">{selectedSkill.description}</p>
-                )}
-                <div className="mt-2 flex flex-wrap gap-2">
-                  {selectedSkill.license && (
-                    <Badge variant="outline" className="text-xs font-normal">
-                      License: {selectedSkill.license}
-                    </Badge>
-                  )}
-                  {selectedSkill.compatibility && (
-                    <Badge variant="secondary" className="text-xs font-normal">
-                      {selectedSkill.compatibility}
-                    </Badge>
-                  )}
-                </div>
-              </div>
-
-              {/* 左右分栏：配置（MCP/可见性）在左为主，调用统计在右为辅。
-                  lg 以下放不下时用 flex-row-reverse 回落到单列——统计因 DOM 顺序在前，
-                  窄屏时自然落到配置上方（与改版前的上下顺序一致）。 */}
-              <div className="flex flex-col gap-6 lg:flex-row-reverse lg:items-start">
-                {/* ── 右侧：调用统计 ── */}
-                <div className="space-y-2 lg:w-80 lg:shrink-0">
-                  <Label className="text-xs text-muted-foreground">{t("callStats")}</Label>
-                  <div className="grid grid-cols-3 gap-2">
-                    <div className="rounded-md border p-2">
-                      <p className="text-lg font-semibold tabular-nums">{selectedSkill.calls}</p>
-                      <p className="text-xs text-muted-foreground">{t("totalCalls")}</p>
-                    </div>
-                    <div className="rounded-md border p-2">
-                      <p className="text-lg font-semibold tabular-nums">{selectedSkill.tasks}</p>
-                      <p className="text-xs text-muted-foreground">{t("coveredTasks")}</p>
-                    </div>
-                    <div className="rounded-md border p-2">
-                      <p
-                        className="truncate text-sm font-medium"
-                        title={fmtTime(selectedSkill.last_used, t("neverCalled"))}
-                      >
-                        {fmtTime(selectedSkill.last_used, t("neverCalled"))}
-                      </p>
-                      <p className="text-xs text-muted-foreground">{t("recent")}</p>
-                    </div>
-                  </div>
-                  {selectedSkill.usage_agents.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-1">
-                      <span className="text-xs text-muted-foreground">{t("callers")}</span>
-                      {selectedSkill.usage_agents.map((k) => (
-                        <Badge key={k} variant="secondary" className="text-xs font-normal">
-                          {k}
-                        </Badge>
-                      ))}
-                    </div>
-                  )}
-                  {usageLoading ? (
-                    <p className="text-xs text-muted-foreground">{t("loadingCalls")}</p>
-                  ) : usageCalls.length > 0 ? (
-                    <div className="rounded-md border">
-                      <div className="border-b px-2 py-1 text-xs text-muted-foreground">
-                        {t("recentCallsCount", { count: usageCalls.length })}
-                      </div>
-                      <div className="max-h-56 overflow-y-auto">
-                        {usageCalls.map((c, i) => (
-                          <div
-                            key={`${c.ts}-${i}`}
-                            className="flex items-center gap-2 border-b px-2 py-1 text-xs last:border-b-0"
-                          >
-                            <span className="tabular-nums text-muted-foreground">
-                              {fmtTime(c.ts, t("neverCalled"))}
-                            </span>
-                            <Badge variant="outline" className="font-normal">
-                              {c.agent_key || "—"}
-                            </Badge>
-                            <span className="ml-auto text-muted-foreground">
-                              {c.task_id > 0 ? t("taskRef", { id: c.task_id }) : c.session_id ? t("sessionRef") : "—"}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  ) : (
-                    <p className="text-xs text-muted-foreground">{t("noCallsYet")}</p>
-                  )}
-                </div>
-
-                {/* ── 左侧：关联 MCP + 可见性 ── */}
-                <div className="space-y-5 lg:min-w-0 lg:flex-1">
-                  <div className="space-y-2">
-                    <Label className="text-xs text-muted-foreground">
-                      {t("linkedMcp")}
-                      <span className="ml-1 font-normal">{t("linkedMcpHint")}</span>
-                    </Label>
-                    {mcpOptions.length === 0 ? (
-                      <p className="text-xs text-muted-foreground">{t("noMcp")}</p>
-                    ) : (
-                      <div className="flex flex-wrap gap-x-4 gap-y-2">
-                        {mcpOptions.map((m) => (
-                          <label key={m.id} className="flex cursor-pointer items-center gap-2 text-sm">
-                            <Checkbox
-                              checked={detailMcps.includes(m.name)}
-                              onCheckedChange={(on) => toggleSkillMcp(selectedSkill.name, m.name, !!on)}
-                            />
-                            {m.name}
-                          </label>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="space-y-2">
-                    <Label className="text-xs text-muted-foreground">{t("visibility")}</Label>
-                    <div className="space-y-2">
-                      {agents.map((a) => (
-                        <label key={a.key} className="flex cursor-pointer items-center gap-2 text-sm">
-                          <Checkbox
-                            checked={(visibility[selectedSkill.name] ?? []).includes(a.id)}
-                            onCheckedChange={() => toggleVisibility(selectedSkill.name, a.id, a.name)}
-                          />
-                          {a.name}
-                        </label>
-                      ))}
-                      {agents.length === 0 && <span className="text-xs text-muted-foreground">{t("noAgents")}</span>}
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {selected && selected.path !== null && (
-            <div className="flex h-full flex-col gap-2">
-              <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                <span className="font-medium text-foreground">{selected.skill}</span>
-                <span>/</span>
-                <span className="font-mono">{selected.path}</span>
-                <Button size="sm" className="ml-auto" onClick={saveFile} disabled={!dirty || saving}>
-                  {saving ? t("saving") : t("save")}
-                </Button>
-              </div>
-              {fileLoading ? (
-                <p className="text-xs text-muted-foreground">{t("loading")}</p>
-              ) : (
-                <Textarea
-                  className="flex-1 resize-none font-mono text-xs"
-                  value={fileContent}
-                  onChange={(e) => {
-                    setFileContent(e.target.value);
-                    setDirty(true);
-                  }}
-                />
-              )}
-            </div>
-          )}
-        </div>
+        <SkillDetailPane
+          skills={skills}
+          missing={missing}
+          selected={selected}
+          setSelected={setSelected}
+          selectedSkill={selectedSkill}
+          usageLoading={usageLoading}
+          usageCalls={usageCalls}
+          mcpOptions={mcpOptions}
+          detailMcps={detailMcps}
+          toggleSkillMcp={toggleSkillMcp}
+          agents={agents}
+          visibility={visibility}
+          toggleVisibility={toggleVisibility}
+          fileLoading={fileLoading}
+          fileContent={fileContent}
+          setFileContent={setFileContent}
+          dirty={dirty}
+          setDirty={setDirty}
+          saving={saving}
+          saveFile={saveFile}
+        />
       </div>
 
-      {/* ── 删除二次确认 ── */}
-      <AlertDialog
-        open={!!pendingDelete}
-        onOpenChange={(o) => {
-          if (!o) setPendingDelete(null);
-        }}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {pendingDelete?.kind === "skill" && t("deleteSkillQ", { name: pendingDelete.skill })}
-              {pendingDelete?.kind === "dir" && t("deleteFolderQ", { path: pendingDelete.path })}
-              {pendingDelete?.kind === "file" && t("deleteFileQ", { path: pendingDelete.path })}
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              {pendingDelete?.kind === "skill"
-                ? t("deleteSkillDesc")
-                : pendingDelete?.kind === "dir"
-                  ? t("deleteFolderDesc")
-                  : t("irreversible")}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={deleting}>{t("cancel")}</AlertDialogCancel>
-            <AlertDialogAction
-              disabled={deleting}
-              onClick={(e) => {
-                e.preventDefault();
-                void runPendingDelete();
-              }}
-            >
-              {deleting ? t("deleting") : t("delete")}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-
-      {/* ── 新建 Skill 对话框 ── */}
-      <Sheet open={newOpen} onOpenChange={setNewOpen}>
-        <SheetContent side="right" className="flex w-full flex-col gap-0 data-[side=right]:sm:max-w-xl">
-          <SheetHeader className="px-4 pt-4">
-            <SheetTitle>{t("newSkill")}</SheetTitle>
-          </SheetHeader>
-          <Tabs defaultValue="basic" className="flex min-h-0 flex-1 flex-col">
-            <TabsList className="mx-4 mt-3 shrink-0 justify-start">
-              <TabsTrigger value="basic">{t("tabBasic")}</TabsTrigger>
-              <TabsTrigger value="mcp">
-                {t("linkedMcp")}
-                {newMcps.length > 0 && (
-                  <span className="ml-1.5 rounded-full bg-primary px-1.5 py-0.5 text-[10px] leading-none text-primary-foreground">
-                    {newMcps.length}
-                  </span>
-                )}
-              </TabsTrigger>
-              <TabsTrigger value="visibility">
-                {t("tabVisibility")}
-                {newVisibility.length > 0 && (
-                  <span className="ml-1.5 rounded-full bg-primary px-1.5 py-0.5 text-[10px] leading-none text-primary-foreground">
-                    {newVisibility.length}
-                  </span>
-                )}
-              </TabsTrigger>
-            </TabsList>
-
-            {/* 基本信息 */}
-            <TabsContent
-              value="basic"
-              className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 pb-4 pt-4 data-[state=inactive]:hidden"
-            >
-              <div className="grid gap-1.5">
-                <Label htmlFor="sk-name">
-                  {t("nameLabel")} <span className="text-destructive">*</span>
-                </Label>
-                <Input
-                  id="sk-name"
-                  placeholder="sqli-deepdive"
-                  value={newName}
-                  onChange={(e) => setNewName(e.target.value)}
-                />
-                <p className="text-muted-foreground text-xs">{t("nameHint")}</p>
-              </div>
-              <div className="grid gap-1.5">
-                <Label htmlFor="sk-desc">
-                  {t("descLabel")} <span className="text-destructive">*</span>
-                </Label>
-                <Textarea
-                  id="sk-desc"
-                  rows={2}
-                  className="resize-none"
-                  placeholder={t("descPlaceholder")}
-                  value={newDesc}
-                  onChange={(e) => setNewDesc(e.target.value)}
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div className="grid gap-1.5">
-                  <Label className="text-muted-foreground text-xs">license</Label>
-                  <Input
-                    placeholder="MIT / Proprietary"
-                    value={newLicense}
-                    onChange={(e) => setNewLicense(e.target.value)}
-                  />
-                </div>
-                <div className="grid gap-1.5">
-                  <Label className="text-muted-foreground text-xs">compatibility</Label>
-                  <Input
-                    placeholder={t("compatPlaceholder")}
-                    value={newCompat}
-                    onChange={(e) => setNewCompat(e.target.value)}
-                  />
-                </div>
-              </div>
-              <div className="flex min-h-0 flex-1 flex-col gap-1.5">
-                <Label htmlFor="sk-inst">
-                  {t("bodyLabel")} <span className="text-muted-foreground text-xs font-normal">{t("bodyHint")}</span>
-                </Label>
-                <Textarea
-                  id="sk-inst"
-                  className="min-h-40 flex-1 resize-none font-mono text-sm leading-relaxed"
-                  placeholder={t("bodyPlaceholder")}
-                  value={newInst}
-                  onChange={(e) => setNewInst(e.target.value)}
-                />
-              </div>
-            </TabsContent>
-
-            {/* 关联 MCP */}
-            <TabsContent value="mcp" className="overflow-y-auto px-4 pb-4 pt-4 data-[state=inactive]:hidden">
-              <p className="mb-3 text-xs text-muted-foreground">{t("mcpSheetHint")}</p>
-              {mcpOptions.length === 0 ? (
-                <p className="text-xs text-muted-foreground">{t("noMcp")}</p>
-              ) : (
-                <div className="flex flex-col gap-2">
-                  {mcpOptions.map((m) => (
-                    <label key={m.id} className="flex cursor-pointer items-center gap-2 text-sm">
-                      <Checkbox
-                        checked={newMcps.includes(m.name)}
-                        onCheckedChange={(on) =>
-                          setNewMcps((cur) => (on ? [...cur, m.name] : cur.filter((n) => n !== m.name)))
-                        }
-                      />
-                      {m.name}
-                    </label>
-                  ))}
-                </div>
-              )}
-            </TabsContent>
-
-            {/* 可见性 */}
-            <TabsContent value="visibility" className="overflow-y-auto px-4 pb-4 pt-4 data-[state=inactive]:hidden">
-              <p className="mb-3 text-xs text-muted-foreground">{t("visSheetHint")}</p>
-              {agents.length === 0 ? (
-                <p className="text-xs text-muted-foreground">{t("noAgents")}</p>
-              ) : (
-                <div className="flex flex-col gap-2">
-                  {agents.map((a) => (
-                    <label key={a.key} className="flex cursor-pointer items-center gap-2 text-sm">
-                      <Checkbox
-                        checked={newVisibility.includes(a.id)}
-                        onCheckedChange={(on) =>
-                          setNewVisibility((cur) => (on ? [...cur, a.id] : cur.filter((id) => id !== a.id)))
-                        }
-                      />
-                      {a.name}
-                    </label>
-                  ))}
-                </div>
-              )}
-            </TabsContent>
-          </Tabs>
-
-          <SheetFooter className="flex-row justify-end gap-2 border-t px-4 py-3">
-            <Button variant="outline" onClick={() => setNewOpen(false)}>
-              {t("cancel")}
-            </Button>
-            <Button onClick={createNewSkill} disabled={creatingSkill}>
-              {creatingSkill ? t("creating") : t("create")}
-            </Button>
-          </SheetFooter>
-        </SheetContent>
-      </Sheet>
+      <SkillsDialogs
+        pendingDelete={pendingDelete}
+        setPendingDelete={setPendingDelete}
+        deleting={deleting}
+        runPendingDelete={runPendingDelete}
+        newOpen={newOpen}
+        setNewOpen={setNewOpen}
+        newName={newName}
+        setNewName={setNewName}
+        newDesc={newDesc}
+        setNewDesc={setNewDesc}
+        newLicense={newLicense}
+        setNewLicense={setNewLicense}
+        newCompat={newCompat}
+        setNewCompat={setNewCompat}
+        newInst={newInst}
+        setNewInst={setNewInst}
+        newMcps={newMcps}
+        setNewMcps={setNewMcps}
+        newVisibility={newVisibility}
+        setNewVisibility={setNewVisibility}
+        mcpOptions={mcpOptions}
+        agents={agents}
+        creatingSkill={creatingSkill}
+        createNewSkill={createNewSkill}
+      />
     </div>
   );
 }

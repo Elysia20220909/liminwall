@@ -1,0 +1,122 @@
+"""実装ファイルの肥大化を防ぐ単調減少ラチェット（File Size Ratchet）テスト。
+
+- 新規追加された非テスト実装ファイルは MAX_NEW_FILE_LINES (800 行) を超えてはならない。
+- 既存の 800 行超ファイルは LEGACY_LINE_BUDGETS の上限を 1 行でも超えてはならない。
+- 既存ファイルが 800 行以下へ縮小または削除されたら、LEGACY_LINE_BUDGETS からも必ず取り除き、
+  二度と肥大化へ戻らないようラチェットを引き締める。
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+import subprocess
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+MAX_NEW_FILE_LINES = 800
+SOURCE_EXTS = {".go", ".rs", ".ts", ".tsx", ".js", ".mjs", ".py"}
+
+# ベースライン実測（2026-12-24 時点 55 件 → Wave 1 で 51 件 → Wave 2 で 38 件 → Wave 3 で 33 件 → Wave 5 で 21 件、1,000 行超は 0 件）。各 Wave の分割完了ごとに削減する。
+LEGACY_LINE_BUDGETS: dict[str, int] = {
+    "web/src/app/(main)/system/llm/page.tsx": 983,
+    "web/src/app/(main)/system/tools/page.tsx": 962,
+    "web/src/components/transcript.tsx": 962,
+    "web/src/components/approval-records.tsx": 960,
+    "web/scripts/ui-audit.mjs": 963,
+    "internal/core/server/orchestration.go": 954,
+    "internal/core/db/closedloop_live.go": 928,
+    "internal/containment/intercept/intercept.go": 923,
+    "detections/triage/liminwall_host_triage.py": 911,
+    "internal/core/server/conversations.go": 907,
+    "web/src/app/(main)/system/intercept/page.tsx": 902,
+    "internal/containment/launcher/launcher.go": 869,
+    "internal/core/db/task_archives_restore.go": 863,
+    "web/src/components/finding-defense-execution-panel.tsx": 847,
+    "internal/containment/runner/runner_linux.go": 841,
+    "web/src/app/(main)/function/traffic/page.tsx": 837,
+    "internal/core/db/purple_execution.go": 833,
+    "internal/core/server/customtool.go": 820,
+    "internal/core/db/findings.go": 816,
+    "internal/core/db/companies.go": 814,
+    "internal/core/db/task_archives.go": 813,
+}
+
+
+def is_counted_impl_file(rel: str) -> bool:
+    """行数ラチェット対象の非テスト実装ファイルかどうかを返す。"""
+    p = Path(rel)
+    if p.suffix not in SOURCE_EXTS:
+        return False
+    if rel.endswith("_test.go") or ".test." in p.name or p.name.startswith("test_"):
+        return False
+    if any(part in rel for part in ("dictionaries/", "node_modules/", ".min.")):
+        return False
+    return True
+
+
+def collect_impl_line_counts(root: Path) -> dict[str, int]:
+    """追跡中（＋未追跡の作業ツリー上の新規実装ファイル）の行数を集計する。"""
+    tracked = subprocess.check_output(
+        ["git", "-C", str(root), "ls-files"],
+        text=True,
+    ).splitlines()
+    untracked = subprocess.check_output(
+        ["git", "-C", str(root), "ls-files", "--others", "--exclude-standard"],
+        text=True,
+    ).splitlines()
+    counts: dict[str, int] = {}
+    for rel in sorted(set(tracked) | set(untracked)):
+        if not is_counted_impl_file(rel):
+            continue
+        file_path = root / rel
+        if not file_path.is_file():
+            continue
+        counts[rel] = len(file_path.read_text(encoding="utf-8", errors="replace").splitlines())
+    return counts
+
+
+def evaluate_ratchet(
+    counts: dict[str, int],
+    budgets: dict[str, int],
+    max_new_lines: int = MAX_NEW_FILE_LINES,
+) -> list[str]:
+    """新規超過・既存肥大化・不要になった旧予算エントリの違反一覧を返す。"""
+    violations: list[str] = []
+    for rel, lines in sorted(counts.items()):
+        if rel in budgets:
+            cap = budgets[rel]
+            if lines > cap:
+                violations.append(f"legacy file grew beyond budget: {rel} ({lines} > {cap})")
+        elif lines > max_new_lines:
+            violations.append(f"new/unlisted file exceeds {max_new_lines} lines: {rel} ({lines})")
+
+    for rel, cap in sorted(budgets.items()):
+        actual = counts.get(rel)
+        if actual is None:
+            violations.append(f"stale ratchet entry (file deleted): remove {rel} from LEGACY_LINE_BUDGETS")
+        elif actual <= max_new_lines:
+            violations.append(
+                f"ratchet ready to tighten: {rel} is now {actual} <= {max_new_lines} lines; remove from LEGACY_LINE_BUDGETS"
+            )
+    return violations
+
+
+class FileSizeRatchetTests(unittest.TestCase):
+    def test_ratchet_catches_new_oversized_growth_and_stale_entries(self) -> None:
+        budgets = {"a.go": 1000, "b.go": 900, "gone.go": 850}
+        counts = {"a.go": 1001, "b.go": 750, "brand_new.ts": 801, "ok.ts": 400}
+        violations = evaluate_ratchet(counts, budgets, max_new_lines=800)
+        self.assertEqual(len(violations), 4)
+        self.assertTrue(any("legacy file grew beyond budget: a.go" in v for v in violations))
+        self.assertTrue(any("new/unlisted file exceeds 800 lines: brand_new.ts" in v for v in violations))
+        self.assertTrue(any("ratchet ready to tighten: b.go" in v for v in violations))
+        self.assertTrue(any("stale ratchet entry (file deleted): remove gone.go" in v for v in violations))
+
+    def test_live_repository_respects_file_size_ratchet(self) -> None:
+        counts = collect_impl_line_counts(ROOT)
+        violations = evaluate_ratchet(counts, LEGACY_LINE_BUDGETS, max_new_lines=MAX_NEW_FILE_LINES)
+        self.assertEqual(violations, [], "ファイル行数ラチェット違反:\n" + "\n".join(violations))
+
+
+if __name__ == "__main__":
+    unittest.main()

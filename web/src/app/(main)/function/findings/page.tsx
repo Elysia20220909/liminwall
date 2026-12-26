@@ -2,16 +2,10 @@
 
 import * as React from "react";
 
-import Link from "next/link";
-
 import {
-  ArrowUpRightIcon,
   BugIcon,
-  ChevronRightIcon,
   ClockIcon,
-  DownloadIcon,
   InfoIcon,
-  SearchIcon,
   ShieldAlertIcon,
   TriangleAlertIcon,
 } from "lucide-react";
@@ -19,115 +13,47 @@ import { useTranslations } from "next-intl";
 import { toast } from "sonner";
 
 import { FindingRetestDialog } from "@/components/finding-retest-dialog";
-import { StatusBadge } from "@/components/status-badge";
 import { TablePagination } from "@/components/table-pagination";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
-import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
-import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Card, CardContent } from "@/components/ui/card";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Textarea } from "@/components/ui/textarea";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { api } from "@/lib/api";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
-import { safeInternalHref } from "@/lib/safe-url";
 import type {
   ActiveFindingRetest,
   Finding,
-  FindingAssetNode,
   FindingGroup,
   FindingStats,
   FindingStatus,
   Severity,
 } from "@/lib/types";
-import { cn } from "@/lib/utils";
 
-import { AssetTree, assetPathOf } from "./_components/asset-tree";
+import { assetPathOf } from "./_components/asset-tree";
+import { FindingsDialogs } from "./_components/findings-dialogs";
 import {
-  FINDING_STATUSES,
+  type AssetTreeState,
+  EMPTY_ASSET_TREE,
+  EMPTY_FLAT_STATE,
+  EMPTY_STATS,
+  FINDING_LIST_PREFERENCE_KEY,
+  FINDING_VIEWS,
+  type FindingView,
+  type FlatFindingsState,
+  findingGroupKey,
+  type GroupFindingsState,
+  parseFindingPreferences,
+} from "./_components/findings-helpers";
+import {
   type FindingEdit,
   type FindingReport,
   FindingsTable,
   findingRowKey,
-  fmtTime,
   isSameFinding,
-  SEVERITIES,
   UNASSIGNED_TASK,
 } from "./_components/findings-table";
-
-const FINDING_LIST_PREFERENCE_KEY = "liminwall_finding_list_preferences";
-
-// 列表视图:flat = 跨任务平铺大表(默认);grouped = 按任务分组折叠;
-// asset = 左侧资产树 + 右侧该子树下的发现。
-type FindingView = "flat" | "grouped" | "asset";
-
-const FINDING_VIEWS: FindingView[] = ["flat", "grouped", "asset"];
-
-// 资产树的一次性快照。与另外两个视图不同,资产视图不轮询:进入视图、改筛选、
-// 或本页改动了发现之后才重新查询。
-interface AssetTreeState {
-  nodes: FindingAssetNode[];
-  findingTotal: number;
-  truncated: boolean;
-  droppedKinds: string[];
-  loaded: boolean;
-  loading: boolean;
-}
-
-const EMPTY_ASSET_TREE: AssetTreeState = {
-  nodes: [],
-  findingTotal: 0,
-  truncated: false,
-  droppedKinds: [],
-  loaded: false,
-  loading: false,
-};
-
-// 分组视图里每个已展开任务组自带一份分页状态,彼此独立。
-interface GroupFindingsState {
-  items: Finding[];
-  total: number;
-  page: number;
-  pageSize: number;
-  loaded: boolean;
-  loading: boolean;
-}
-
-// 平铺视图的页码单独放 state(而非塞进快照),筛选一变就能连带重置并触发重新加载。
-interface FlatFindingsState {
-  items: Finding[];
-  total: number;
-  loaded: boolean;
-  loading: boolean;
-}
-
-const EMPTY_FLAT_STATE: FlatFindingsState = { items: [], total: 0, loaded: false, loading: false };
-
-function findingGroupKey(group: FindingGroup) {
-  return group.task_id === null ? UNASSIGNED_TASK : String(group.task_id);
-}
-
-const EMPTY_STATS: FindingStats = {
-  total: 0,
-  pending: 0,
-  critical: 0,
-  high: 0,
-  medium: 0,
-  low: 0,
-  vulnclasses: [],
-  tasks: [],
-};
+import { FindingsToolbar } from "./_components/findings-toolbar";
+import { FindingsSecondaryViews } from "./_components/findings-views";
+import { useFindingsSelectionAndExport } from "./_components/use-findings-export";
 
 export default function FindingsPage() {
   const t = useTranslations("findings");
@@ -196,31 +122,13 @@ export default function FindingsPage() {
   }, [t]);
 
   React.useEffect(() => {
-    const raw = getLocalStorageValue(FINDING_LIST_PREFERENCE_KEY);
-    if (raw) {
-      try {
-        const parsed = JSON.parse(raw) as {
-          view?: unknown;
-          severity?: unknown;
-          status?: unknown;
-          vulnclass?: unknown;
-          task?: unknown;
-          sort?: unknown;
-        };
-        if (FINDING_VIEWS.includes(parsed.view as FindingView)) setView(parsed.view as FindingView);
-        if (parsed.severity === "all" || SEVERITIES.includes(parsed.severity as Severity)) {
-          setSeverity(parsed.severity as "all" | Severity);
-        }
-        if (parsed.status === "all" || FINDING_STATUSES.includes(parsed.status as FindingStatus)) {
-          setStatus(parsed.status as "all" | FindingStatus);
-        }
-        if (typeof parsed.vulnclass === "string" && parsed.vulnclass) setVulnclass(parsed.vulnclass);
-        if (typeof parsed.task === "string" && parsed.task) setTask(parsed.task);
-        if (parsed.sort === "severity" || parsed.sort === "time") setSort(parsed.sort);
-      } catch {
-        // Ignore malformed or legacy preferences and retain the defaults.
-      }
-    }
+    const prefs = parseFindingPreferences(getLocalStorageValue(FINDING_LIST_PREFERENCE_KEY));
+    if (prefs.view) setView(prefs.view);
+    if (prefs.severity) setSeverity(prefs.severity);
+    if (prefs.status) setStatus(prefs.status);
+    if (prefs.vulnclass) setVulnclass(prefs.vulnclass);
+    if (prefs.task) setTask(prefs.task);
+    if (prefs.sort) setSort(prefs.sort);
     setPreferencesHydrated(true);
   }, []);
 
@@ -249,57 +157,21 @@ export default function FindingsPage() {
     });
   }, []);
 
-  // 勾选导出:按 finding_id(独立表 id)记选中项,跨页保留。
-  const [selectedIds, setSelectedIds] = React.useState<Set<string>>(() => new Set());
-  // 导出弹窗状态:范围(当前筛选/全部/选中) × 格式(md 单文件/md 分文件 zip/csv/json)。
-  const [exportOpen, setExportOpen] = React.useState(false);
-  const [exportScope, setExportScope] = React.useState<"filtered" | "all" | "selected">("filtered");
-  const [exportFormat, setExportFormat] = React.useState<"md-single" | "md-zip" | "csv" | "json">("md-single");
-  const [exporting, setExporting] = React.useState(false);
-
-  const toggleSelected = React.useCallback((id: string, checked: boolean) => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (checked) next.add(id);
-      else next.delete(id);
-      return next;
-    });
-  }, []);
-
-  const toggleSelectedPage = React.useCallback((ids: string[], checked: boolean) => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      for (const id of ids) {
-        if (checked) next.add(id);
-        else next.delete(id);
-      }
-      return next;
-    });
-  }, []);
-
-  // 打开导出弹窗时,若有勾选项则默认范围切到「选中」,否则「当前筛选」。
-  function openExport() {
-    setExportScope(selectedIds.size > 0 ? "selected" : "filtered");
-    setExportOpen(true);
-  }
-
-  async function doExport() {
-    setExporting(true);
-    try {
-      await api.exportFindings({
-        format: exportFormat,
-        scope: exportScope,
-        filters: { severity, status, vulnclass, task, query, sort },
-        ids: [...selectedIds],
-      });
-      setExportOpen(false);
-      toast.success(t("toast.exportStarted"));
-    } catch (e) {
-      toast.error(t("toast.exportFailed", { error: (e as Error).message }));
-    } finally {
-      setExporting(false);
-    }
-  }
+  const {
+    selectedIds,
+    setSelectedIds,
+    exportOpen,
+    setExportOpen,
+    exportScope,
+    setExportScope,
+    exportFormat,
+    setExportFormat,
+    exporting,
+    toggleSelected,
+    toggleSelectedPage,
+    openExport,
+    doExport,
+  } = useFindingsSelectionAndExport({ severity, status, vulnclass, task, query, sort });
 
   const flatRequest = React.useRef(0);
   const assetTreeRequest = React.useRef(0);
@@ -726,7 +598,7 @@ export default function FindingsPage() {
         toast.error(t("toast.deleteFailed", { error: (e as Error).message }));
       }
     },
-    [refreshAfterMutation, setFindings, t],
+    [refreshAfterMutation, setFindings, setSelectedIds, t],
   );
 
   const openDeepen = React.useCallback((f: Finding) => {
@@ -833,306 +705,48 @@ export default function FindingsPage() {
         </Tabs>
       </div>
       <div className="flex flex-1 flex-col gap-4 md:gap-6">
-        <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
-          {statCards.map((stat) => {
-            const StatIcon = stat.icon;
-            return (
-              <Card key={stat.label} className="gap-1 py-4">
-                <CardHeader className="px-4">
-                  <CardDescription>{stat.label}</CardDescription>
-                  <CardTitle className={cn("flex items-center gap-2 text-2xl tabular-nums", stat.tone)}>
-                    <StatIcon className="size-5" aria-hidden="true" />
-                    {stat.value}
-                  </CardTitle>
-                </CardHeader>
-              </Card>
-            );
-          })}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <InputGroup className="w-full sm:w-72">
-            <InputGroupInput
-              type="search"
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-              placeholder={t("search.placeholder")}
-              aria-label={t("search.placeholder")}
-            />
-            <InputGroupAddon>
-              <SearchIcon aria-hidden="true" />
-            </InputGroupAddon>
-          </InputGroup>
-
-          <ToggleGroup
-            type="single"
-            value={severity}
-            onValueChange={(value) => value && setSeverity(value as "all" | Severity)}
-            variant="outline"
-            size="sm"
-            spacing={0}
-          >
-            {(
-              [
-                ["all", t("severity.all")],
-                ["critical", t("severity.critical")],
-                ["high", t("severity.high")],
-                ["medium", t("severity.medium")],
-                ["low", t("severity.low")],
-              ] as const
-            ).map(([val, label]) => (
-              <ToggleGroupItem key={val} value={val} aria-label={t("severity.ariaFilter", { label })}>
-                {label}
-              </ToggleGroupItem>
-            ))}
-          </ToggleGroup>
-
-          <Select value={status} onValueChange={(v) => setStatus(v as "all" | FindingStatus)}>
-            <SelectTrigger size="sm" className="w-32">
-              <SelectValue placeholder={t("status.placeholder")} />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">{t("status.all")}</SelectItem>
-              {FINDING_STATUSES.map((st) => (
-                <SelectItem key={st} value={st}>
-                  {tStatus(`finding.${st}`)}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-
-          <Select value={vulnclass} onValueChange={setVulnclass}>
-            <SelectTrigger size="sm" className="w-40">
-              <SelectValue placeholder={t("vulnclass.placeholder")} />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">{t("vulnclass.all")}</SelectItem>
-              {stats.vulnclasses.map((vc) => (
-                <SelectItem key={vc} value={vc}>
-                  {vc}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-
-          <Select value={task} onValueChange={setTask}>
-            <SelectTrigger size="sm" className="w-48">
-              <SelectValue placeholder={t("task.placeholder")} />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">{t("task.all")}</SelectItem>
-              <SelectItem value={UNASSIGNED_TASK}>{t("task.unassigned")}</SelectItem>
-              {(stats.tasks ?? []).map((taskOpt) => {
-                const id = String(taskOpt.id);
-                const label = taskOpt.name || taskOpt.description || t("task.deletedShort", { id });
-                return (
-                  <SelectItem key={id} value={id}>
-                    <span className="flex w-full items-center gap-2">
-                      <span className="max-w-[14rem] truncate" title={label}>
-                        {label}
-                      </span>
-                      <span className="text-muted-foreground inline-flex items-center gap-1 tabular-nums">
-                        <BugIcon className="size-3.5" aria-hidden="true" />
-                        {taskOpt.count}
-                      </span>
-                    </span>
-                  </SelectItem>
-                );
-              })}
-            </SelectContent>
-          </Select>
-
-          <Select value={sort} onValueChange={(v) => setSort(v as "severity" | "time")}>
-            <SelectTrigger size="sm" className="w-36">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="severity">{t("sort.severity")}</SelectItem>
-              <SelectItem value="time">{t("sort.time")}</SelectItem>
-            </SelectContent>
-          </Select>
-
-          <div className="ml-auto flex items-center gap-3">
-            {selectedIds.size > 0 && (
-              <span className="text-muted-foreground text-xs tabular-nums">
-                {t("selectedCount", { count: selectedIds.size })}
-              </span>
-            )}
-            <Button size="sm" variant="outline" onClick={openExport}>
-              <DownloadIcon /> {t("export")}
-            </Button>
-          </div>
-        </div>
+        <FindingsToolbar
+          statCards={statCards}
+          search={search}
+          setSearch={setSearch}
+          severity={severity}
+          setSeverity={setSeverity}
+          status={status}
+          setStatus={setStatus}
+          vulnclass={vulnclass}
+          setVulnclass={setVulnclass}
+          task={task}
+          setTask={setTask}
+          sort={sort}
+          setSort={setSort}
+          stats={stats}
+          selectedIds={selectedIds}
+          openExport={openExport}
+        />
 
         {view === "flat" && flatListCard}
 
-        {view === "asset" && (
-          <div className="grid min-h-0 items-start gap-4 lg:grid-cols-[20rem_minmax(0,1fr)] xl:grid-cols-[24rem_minmax(0,1fr)]">
-            <Card className="gap-0 py-3 lg:sticky lg:top-4">
-              <CardContent className="flex flex-col px-3">
-                {assetTree.loading && !assetTree.loaded ? (
-                  <div className="flex min-h-36 items-center justify-center">
-                    <Spinner />
-                  </div>
-                ) : (
-                  <AssetTree
-                    nodes={assetTree.nodes}
-                    selected={assetScope}
-                    onSelect={setAssetScope}
-                    loading={assetTree.loading}
-                    truncated={assetTree.truncated}
-                    droppedKinds={assetTree.droppedKinds}
-                    findingTotal={assetTree.findingTotal}
-                    onRefresh={() => void loadAssetTree()}
-                  />
-                )}
-              </CardContent>
-            </Card>
-            <div className="flex min-w-0 flex-col gap-2">
-              <div className="text-muted-foreground flex min-w-0 flex-wrap items-center gap-1 text-sm">
-                <button
-                  type="button"
-                  className={cn("hover:text-foreground", assetScope === null && "text-foreground font-medium")}
-                  onClick={() => setAssetScope(null)}
-                >
-                  {t("asset.all")}
-                </button>
-                {assetPath.map((node) => (
-                  <React.Fragment key={node.key}>
-                    <ChevronRightIcon className="size-3.5 shrink-0" aria-hidden="true" />
-                    <button
-                      type="button"
-                      className={cn(
-                        "hover:text-foreground max-w-[16rem] truncate",
-                        node.key === assetScope && "text-foreground font-medium",
-                      )}
-                      title={node.label}
-                      onClick={() => setAssetScope(node.key)}
-                    >
-                      {node.display}
-                    </button>
-                  </React.Fragment>
-                ))}
-                <span className="ml-auto shrink-0 text-xs tabular-nums">
-                  {t("asset.totalCount", { count: flat.total })}
-                </span>
-              </div>
-              {flatListCard}
-            </div>
-          </div>
-        )}
-
-        {view === "grouped" && (
-          <div className="flex flex-col gap-3">
-            {groups.map((group) => {
-              const key = findingGroupKey(group);
-              const groupOpen = expandedGroups.has(key);
-              const state = groupFindings[key] ?? {
-                items: [],
-                total: group.count,
-                page: 1,
-                pageSize: 10,
-                loaded: false,
-                loading: false,
-              };
-              return (
-                <Card key={key} className="gap-0 py-0">
-                  <CardHeader className="px-4 py-3">
-                    <div className="flex min-w-0 flex-wrap items-center gap-3">
-                      <button
-                        type="button"
-                        className="flex min-w-0 flex-1 items-center gap-3 text-left"
-                        aria-expanded={groupOpen}
-                        onClick={() => toggleGroup(key)}
-                      >
-                        <ChevronRightIcon
-                          className={cn(
-                            "text-muted-foreground size-4 shrink-0 transition-transform",
-                            groupOpen && "rotate-90",
-                          )}
-                        />
-                        <div className="flex min-w-0 flex-col gap-1">
-                          <CardTitle className="truncate text-sm">
-                            {group.task_id === null
-                              ? t("task.unassigned")
-                              : group.task_name
-                                ? t("group.withName", { name: group.task_name, id: group.task_id })
-                                : t("group.taskOnly", { id: group.task_id })}
-                          </CardTitle>
-                          <CardDescription className="truncate" title={group.task_description}>
-                            {group.task_description || t("group.sourceUnavailable")}
-                          </CardDescription>
-                        </div>
-                      </button>
-                      <div className="flex flex-wrap items-center gap-2">
-                        {group.task_status && <StatusBadge domain="task" value={group.task_status} dot />}
-                        {SEVERITIES.map((level) => {
-                          const count = group[level];
-                          if (count === 0) return null;
-                          return (
-                            <span key={level} className="inline-flex items-center gap-1">
-                              <StatusBadge domain="severity" value={level} dot />
-                              <span className="text-muted-foreground text-xs tabular-nums">{count}</span>
-                            </span>
-                          );
-                        })}
-                        <span className="text-muted-foreground text-xs tabular-nums">
-                          {fmtTime(group.last_found_at)}
-                        </span>
-                        {group.task_id !== null && (
-                          <Button size="icon-sm" variant="ghost" asChild>
-                            <Link
-                              href={safeInternalHref("/function/tasks/detail", "id", group.task_id)}
-                              aria-label={t("group.viewTask", { id: group.task_id })}
-                            >
-                              <ArrowUpRightIcon />
-                            </Link>
-                          </Button>
-                        )}
-                      </div>
-                    </div>
-                  </CardHeader>
-                  {groupOpen && (
-                    <CardContent className="px-0">
-                      {state.loading && !state.loaded ? (
-                        <div className="flex min-h-36 items-center justify-center">
-                          <Spinner />
-                        </div>
-                      ) : (
-                        <>
-                          <FindingsTable items={state.items} selectAllLabel={t("selectAllGroup")} {...rowProps} />
-                          <TablePagination
-                            page={state.page}
-                            pageSize={state.pageSize}
-                            total={state.total}
-                            onPageChange={(nextPage) => void loadGroup(key, nextPage, state.pageSize)}
-                            onPageSizeChange={(nextSize) => void loadGroup(key, 1, nextSize)}
-                          />
-                        </>
-                      )}
-                    </CardContent>
-                  )}
-                </Card>
-              );
-            })}
-            {groups.length === 0 && (
-              <Card>
-                <CardContent className="text-muted-foreground py-12 text-center text-sm">{t("empty")}</CardContent>
-              </Card>
-            )}
-            <TablePagination
-              page={page}
-              pageSize={pageSize}
-              total={groupTotal}
-              onPageChange={setPage}
-              onPageSizeChange={(nextPageSize) => {
-                setPageSize(nextPageSize);
-                setPage(1);
-              }}
-              pageSizeOptions={[5, 10, 20]}
-            />
-          </div>
-        )}
+        <FindingsSecondaryViews
+          view={view}
+          assetTree={assetTree}
+          assetScope={assetScope}
+          setAssetScope={setAssetScope}
+          assetPath={assetPath}
+          loadAssetTree={loadAssetTree}
+          flat={flat}
+          flatListCard={flatListCard}
+          groups={groups}
+          expandedGroups={expandedGroups}
+          groupFindings={groupFindings}
+          toggleGroup={toggleGroup}
+          loadGroup={loadGroup}
+          page={page}
+          setPage={setPage}
+          pageSize={pageSize}
+          setPageSize={setPageSize}
+          groupTotal={groupTotal}
+          rowProps={rowProps}
+        />
       </div>
 
       {retestFinding?.finding_id ? (
@@ -1156,117 +770,25 @@ export default function FindingsPage() {
         />
       ) : null}
 
-      <Dialog
-        open={deepenFinding !== null}
-        onOpenChange={(open) => {
-          if (open || deepening) return;
-          setDeepenFinding(null);
-          setDeepenDescription("");
-        }}
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{t("deepen.title")}</DialogTitle>
-            <DialogDescription className="break-words">
-              {t("deepen.description", {
-                id: deepenFinding?.task_id ?? "",
-                name: (deepenFinding?.name ?? "") || (deepenFinding?.vulnclass ?? "") || (deepenFinding?.summary ?? "") || "",
-              })}
-            </DialogDescription>
-          </DialogHeader>
-          <FieldGroup>
-            <Field>
-              <FieldLabel htmlFor="finding-deepen-description">{t("deepen.label")}</FieldLabel>
-              <Textarea
-                id="finding-deepen-description"
-                value={deepenDescription}
-                onChange={(event) => setDeepenDescription(event.target.value)}
-                maxLength={4000}
-                placeholder={t("deepen.placeholder")}
-                disabled={deepening}
-              />
-              <FieldDescription className="flex justify-between gap-3">
-                <span>{t("deepen.hint")}</span>
-                <span className="shrink-0 tabular-nums">{deepenDescription.length} / 4000</span>
-              </FieldDescription>
-            </Field>
-          </FieldGroup>
-          <DialogFooter>
-            <Button
-              variant="outline"
-              onClick={() => {
-                setDeepenFinding(null);
-                setDeepenDescription("");
-              }}
-              disabled={deepening}
-            >
-              {t("common.cancel")}
-            </Button>
-            <Button onClick={submitDeepen} disabled={deepening || !deepenDescription.trim()}>
-              {deepening && <Spinner data-icon="inline-start" />}
-              {t("deepen.submit")}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
 
-      <Dialog open={exportOpen} onOpenChange={setExportOpen}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{t("exportDialog.title")}</DialogTitle>
-            <DialogDescription>{t("exportDialog.description")}</DialogDescription>
-          </DialogHeader>
-
-          <div className="flex flex-col gap-5 py-1">
-            <div className="flex flex-col gap-2">
-              <span className="text-muted-foreground text-xs">{t("exportDialog.scopeLabel")}</span>
-              <RadioGroup value={exportScope} onValueChange={(v) => setExportScope(v as typeof exportScope)}>
-                <label htmlFor="export-scope-filtered" className="flex items-center gap-2 text-sm">
-                  <RadioGroupItem id="export-scope-filtered" value="filtered" />{" "}
-                  {t("exportDialog.scopeFiltered", { count: filteredTotal })}
-                </label>
-                <label htmlFor="export-scope-all" className="flex items-center gap-2 text-sm">
-                  <RadioGroupItem id="export-scope-all" value="all" /> {t("exportDialog.scopeAll")}
-                </label>
-                <label
-                  htmlFor="export-scope-selected"
-                  className={cn("flex items-center gap-2 text-sm", selectedIds.size === 0 && "text-muted-foreground")}
-                >
-                  <RadioGroupItem id="export-scope-selected" value="selected" disabled={selectedIds.size === 0} />
-                  {t("exportDialog.scopeSelected", { count: selectedIds.size })}
-                </label>
-              </RadioGroup>
-            </div>
-
-            <div className="flex flex-col gap-2">
-              <span className="text-muted-foreground text-xs">{t("exportDialog.formatLabel")}</span>
-              <RadioGroup value={exportFormat} onValueChange={(v) => setExportFormat(v as typeof exportFormat)}>
-                <label htmlFor="export-format-md-single" className="flex items-center gap-2 text-sm">
-                  <RadioGroupItem id="export-format-md-single" value="md-single" /> {t("exportDialog.formatMdSingle")}
-                </label>
-                <label htmlFor="export-format-md-zip" className="flex items-center gap-2 text-sm">
-                  <RadioGroupItem id="export-format-md-zip" value="md-zip" /> {t("exportDialog.formatMdZip")}
-                </label>
-                <label htmlFor="export-format-csv" className="flex items-center gap-2 text-sm">
-                  <RadioGroupItem id="export-format-csv" value="csv" /> {t("exportDialog.formatCsv")}
-                </label>
-                <label htmlFor="export-format-json" className="flex items-center gap-2 text-sm">
-                  <RadioGroupItem id="export-format-json" value="json" /> {t("exportDialog.formatJson")}
-                </label>
-              </RadioGroup>
-            </div>
-          </div>
-
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setExportOpen(false)} disabled={exporting}>
-              {t("common.cancel")}
-            </Button>
-            <Button onClick={doExport} disabled={exporting || (exportScope === "selected" && selectedIds.size === 0)}>
-              <DownloadIcon /> {exporting ? t("exportDialog.exporting") : t("exportDialog.submit")}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <FindingsDialogs
+        deepenFinding={deepenFinding}
+        setDeepenFinding={setDeepenFinding}
+        deepenDescription={deepenDescription}
+        setDeepenDescription={setDeepenDescription}
+        deepening={deepening}
+        submitDeepen={submitDeepen}
+        exportOpen={exportOpen}
+        setExportOpen={setExportOpen}
+        exportScope={exportScope}
+        setExportScope={setExportScope}
+        exportFormat={exportFormat}
+        setExportFormat={setExportFormat}
+        filteredTotal={filteredTotal}
+        selectedIds={selectedIds}
+        exporting={exporting}
+        doExport={doExport}
+      />
     </div>
   );
 }
