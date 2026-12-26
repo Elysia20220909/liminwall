@@ -273,21 +273,27 @@ export function AssetTree({
             aria-label={t("assetTree.refresh")}
             title={t("assetTree.refresh")}
           >
-            <RefreshCwIcon className={cn("size-4", loading && "animate-spin")} />
+            <RefreshCwIcon
+              className={cn("size-4", loading && "animate-spin motion-reduce:animate-none")}
+              aria-hidden="true"
+            />
           </Button>
         )}
       </div>
 
+      {/* Fixed font-medium weight avoids CLS on selection change */}
       <button
         type="button"
         onClick={() => onSelect(null)}
         className={cn(
-          "flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-sm",
-          selected === null ? "bg-accent font-medium" : "hover:bg-accent/50",
+          "flex items-center justify-between gap-2 rounded-[6px] border-l-2 px-2 py-1.5 text-left text-sm font-medium transition-colors duration-[120ms]",
+          selected === null
+            ? "bg-accent text-foreground border-l-[var(--accent-brand)]"
+            : "text-muted-foreground hover:bg-secondary hover:text-foreground border-l-transparent",
         )}
       >
         <span>{t("asset.all")}</span>
-        <span className="text-muted-foreground text-xs tabular-nums">{findingTotal}</span>
+        <span className="text-muted-foreground font-mono text-xs tabular-nums">{findingTotal}</span>
       </button>
 
       <div className="max-h-[24rem] min-h-0 flex-1 overflow-y-auto pr-2 lg:max-h-[calc(100vh-16rem)]">
@@ -328,8 +334,10 @@ function AssetTreeRow({
   return (
     <div
       className={cn(
-        "group flex items-center gap-1 rounded-md pr-1 text-sm",
-        selected ? "bg-accent" : "hover:bg-accent/50",
+        "group flex items-center gap-1 rounded-[6px] border-l-2 pr-1.5 text-sm transition-colors duration-[120ms]",
+        selected
+          ? "bg-accent text-foreground border-l-[var(--accent-brand)]"
+          : "text-muted-foreground hover:bg-secondary hover:text-foreground border-l-transparent",
       )}
       style={{ paddingLeft: `${node.depth * 10}px` }}
     >
@@ -337,11 +345,14 @@ function AssetTreeRow({
         <button
           type="button"
           onClick={onToggle}
-          className="text-muted-foreground hover:text-foreground flex size-5 shrink-0 items-center justify-center rounded"
+          className="text-muted-foreground hover:text-foreground flex size-5 shrink-0 items-center justify-center rounded-[4px]"
           aria-label={open ? t("assetTree.collapse") : t("assetTree.expand")}
           aria-expanded={open}
         >
-          <ChevronRightIcon className={cn("size-3.5 transition-transform", open && "rotate-90")} />
+          <ChevronRightIcon
+            className={cn("size-3.5 transition-transform duration-[120ms]", open && "rotate-90")}
+            aria-hidden="true"
+          />
         </button>
       ) : (
         <span className="size-5 shrink-0" />
@@ -353,11 +364,14 @@ function AssetTreeRow({
         title={`${kindLabel} · ${node.label}`}
       >
         <Icon className="text-muted-foreground size-3.5 shrink-0" aria-hidden="true" />
-        <span className={cn("min-w-0 truncate", selected && "font-medium")}>{node.display}</span>
+        <span className="min-w-0 truncate font-medium">{node.display}</span>
       </button>
-      <span className="flex shrink-0 items-center gap-1 text-xs tabular-nums">
+      <span className="flex shrink-0 items-center gap-1 font-mono text-xs tabular-nums">
         {node.critical > 0 && (
-          <span className="font-semibold text-[var(--tone-red)]" title={t("assetTree.criticalCount", { count: node.critical })}>
+          <span
+            className="font-semibold text-[var(--tone-rose)]"
+            title={t("assetTree.criticalCount", { count: node.critical })}
+          >
             {node.critical}
           </span>
         )}

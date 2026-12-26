@@ -2,9 +2,13 @@
 
 import * as React from "react";
 
-import { RefreshCw } from "lucide-react";
+import { AlertTriangle, RotateCcw } from "lucide-react";
 import { toast } from "sonner";
 
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader } from "@/components/ui/card";
+import { Skeleton } from "@/components/ui/skeleton";
 import { api } from "@/lib/api";
 import type {
   GameActionID,
@@ -21,6 +25,66 @@ import { GameCommandRoom } from "./_components/game-command-room";
 import { computeInitialInterruptRemainingMs } from "./_components/game-helpers";
 import { GameLobbyView } from "./_components/game-lobby-view";
 
+function GameLobbySkeleton() {
+  return (
+    <div className="mx-auto max-w-6xl space-y-6 p-4 md:p-6" aria-busy="true">
+      <span className="sr-only">作戦室データを読み込み中...</span>
+      <div className="flex flex-wrap items-start justify-between gap-4 border-b pb-4">
+        <div className="space-y-2">
+          <Skeleton className="h-7 w-64" />
+          <Skeleton className="h-4 w-full max-w-xl" />
+        </div>
+        <Skeleton className="h-7 w-20" />
+      </div>
+      <div className="grid gap-4 md:grid-cols-4">
+        <Card>
+          <CardHeader className="space-y-2 pb-2">
+            <Skeleton className="h-4 w-20" />
+            <Skeleton className="h-7 w-24" />
+          </CardHeader>
+          <CardContent>
+            <Skeleton className="h-3.5 w-36" />
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader className="space-y-2 pb-2">
+            <Skeleton className="h-4 w-28" />
+            <Skeleton className="h-7 w-24" />
+          </CardHeader>
+          <CardContent>
+            <Skeleton className="h-3.5 w-32" />
+          </CardContent>
+        </Card>
+        <Card className="md:col-span-2">
+          <CardHeader className="pb-2">
+            <Skeleton className="h-4 w-36" />
+          </CardHeader>
+          <CardContent className="flex flex-wrap gap-1.5">
+            {["a", "b", "c", "d", "e", "f"].map((id) => (
+              <Skeleton key={id} className="h-5 w-24" />
+            ))}
+          </CardContent>
+        </Card>
+      </div>
+      <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+        {["s1", "s2", "s3"].map((id) => (
+          <Card key={id}>
+            <CardHeader className="space-y-2">
+              <Skeleton className="h-5 w-24" />
+              <Skeleton className="h-6 w-44" />
+              <Skeleton className="h-3.5 w-full" />
+            </CardHeader>
+            <CardContent className="space-y-3">
+              <Skeleton className="h-12 w-full" />
+              <Skeleton className="h-7 w-full" />
+            </CardContent>
+          </Card>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export default function ContainmentOpsGamePage() {
   const [catalog, setCatalog] = React.useState<GameCatalogResponse | null>(null);
   const [history, setHistory] = React.useState<GameHistoryItem[]>([]);
@@ -28,6 +92,7 @@ export default function ContainmentOpsGamePage() {
   const [selectedNodeID, setSelectedNodeID] = React.useState<string>("");
   const [selectedDecoy, setSelectedDecoy] = React.useState<string>("");
   const [loading, setLoading] = React.useState(true);
+  const [loadError, setLoadError] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
 
   // Phase 2 & 3 Lobby loadout options
@@ -47,6 +112,7 @@ export default function ContainmentOpsGamePage() {
   const [lastInterruptFeedback, setLastInterruptFeedback] = React.useState<GameInterruptResult | null>(null);
 
   const loadLobby = React.useCallback(async () => {
+    setLoadError(null);
     try {
       const [cat, hist] = await Promise.all([api.gameCatalog(), api.gameHistory(15)]);
       setCatalog(cat);
@@ -57,11 +123,18 @@ export default function ContainmentOpsGamePage() {
         return cat.llm_profiles?.[0]?.id ?? 0;
       });
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "作戦カタログを読み込めませんでした");
+      const msg = err instanceof Error ? err.message : "作戦カタログを読み込めませんでした";
+      setLoadError(msg);
+      toast.error(msg);
     } finally {
       setLoading(false);
     }
   }, []);
+
+  const retryLobby = React.useCallback(async () => {
+    setLoading(true);
+    await loadLobby();
+  }, [loadLobby]);
 
   React.useEffect(() => {
     void loadLobby();
@@ -83,7 +156,7 @@ export default function ContainmentOpsGamePage() {
     setSelectedNodeID((prev) => {
       if (prev && next.nodes.some((n) => n.id === prev && n.status !== "eliminated")) return prev;
       const firstActive = next.nodes.find((n) => n.status !== "eliminated");
-      return firstActive ? firstActive.id : next.nodes[0]?.id ?? "";
+      return firstActive ? firstActive.id : (next.nodes[0]?.id ?? "");
     });
     setSelectedDecoy((prev) => {
       if (prev && next.available_decoys.includes(prev) && !next.deployed_canaries.includes(prev)) return prev;
@@ -202,7 +275,9 @@ export default function ContainmentOpsGamePage() {
         if (res.result.correct) {
           toast.success(`Judgment 正解（コンボ x${res.result.combo}）`);
         } else {
-          toast.error(res.result.timed_out ? "Judgment 時間切れ" : `Judgment 失敗（正解: ${res.result.expected.toUpperCase()}）`);
+          toast.error(
+            res.result.timed_out ? "Judgment 時間切れ" : `Judgment 失敗（正解: ${res.result.expected.toUpperCase()}）`,
+          );
         }
         if (res.run.status !== "active") {
           void loadLobby();
@@ -267,8 +342,17 @@ export default function ContainmentOpsGamePage() {
   React.useEffect(() => {
     if (run?.status !== "active") return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
       const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
       if (run.phase === "INTERRUPT" && run.pending_interrupt && !busy) {
         if (e.key === "1") {
           e.preventDefault();
@@ -281,6 +365,9 @@ export default function ContainmentOpsGamePage() {
           void submitInterrupt("ask");
         }
       } else if (run.phase === "COMMAND" && e.code === "Space" && !busy && !absCoverOpen) {
+        if (target && (target.tagName === "BUTTON" || target.closest("button, a, [role='button'], [role='tab']"))) {
+          return;
+        }
         e.preventDefault();
         void resolveTurn();
       }
@@ -291,15 +378,31 @@ export default function ContainmentOpsGamePage() {
 
   const selectedNode: GameNode | null = run?.nodes.find((n) => n.id === selectedNodeID) ?? null;
 
-  if (loading) {
+  if (loading && !run && !catalog) {
+    return <GameLobbySkeleton />;
+  }
+
+  // ---- LOBBY LOAD ERROR VIEW ----
+  if (!run && !catalog && loadError) {
     return (
-      <div className="text-muted-foreground flex min-h-[320px] items-center justify-center text-sm">
-        作戦室データを読み込み中...
+      <div className="mx-auto max-w-6xl space-y-4 p-4 md:p-6">
+        <Alert
+          variant="destructive"
+          className="border-input bg-card border-l-2 border-l-[var(--tone-red)] text-[var(--tone-red)]"
+        >
+          <AlertTriangle className="size-4" />
+          <AlertTitle>作戦カタログを読み込めませんでした</AlertTitle>
+          <AlertDescription className="text-foreground mt-2 space-y-3">
+            <p className="[overflow-wrap:anywhere]">{loadError}</p>
+            <Button type="button" variant="outline" size="sm" onClick={() => void retryLobby()}>
+              <RotateCcw className="size-3.5" />
+              再試行
+            </Button>
+          </AlertDescription>
+        </Alert>
       </div>
     );
   }
-
-  // ---- LOBBY VIEW ----
 
   // ---- LOBBY VIEW ----
   if (!run) {

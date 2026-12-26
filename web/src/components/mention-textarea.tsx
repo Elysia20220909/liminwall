@@ -22,7 +22,7 @@ type Props = Omit<React.ComponentProps<"textarea">, "value" | "onChange" | "ref"
 export function MentionTextarea({ value, onValueChange, onKeyDown, className, inputGroup, disabled, ...props }: Props) {
   const t = useTranslations("mentionTextarea");
   const textarea = React.useRef<HTMLTextAreaElement>(null);
-  const composing = React.useRef(false);
+  const composing = React.useRef<boolean>(false);
   const pendingKeyboardIndex = React.useRef<number | null>(null);
   const [cursor, setCursor] = React.useState<number | null>(null);
   const [dismissed, setDismissed] = React.useState(false);
@@ -49,6 +49,7 @@ export function MentionTextarea({ value, onValueChange, onKeyDown, className, in
   const loadingMore = result?.key === requestKey && result.loadingMore;
   const pageError = result?.key === requestKey ? result.pageError : undefined;
   const count = categories.length || items.length;
+  const clampedIndex = count > 0 ? Math.min(activeIndex, count - 1) : 0;
   const selected = selectedMentions(value);
 
   React.useEffect(() => {
@@ -61,8 +62,8 @@ export function MentionTextarea({ value, onValueChange, onKeyDown, className, in
         (page) => {
           if (!controller.signal.aborted) setResult({ key: requestKey, ...page });
         },
-        (error: Error) => {
-          if (!controller.signal.aborted) setResult({ key: requestKey, items: [], error: error.message });
+        (err: Error) => {
+          if (!controller.signal.aborted) setResult({ key: requestKey, items: [], error: err.message });
         },
       );
     }, 180);
@@ -94,19 +95,23 @@ export function MentionTextarea({ value, onValueChange, onKeyDown, className, in
           setResult((current) => {
             if (current?.key !== session.key) return current;
             const seen = new Set(current.items.map((item) => `${item.kind}:${item.id}`));
+            const added = page.items.filter((item) => !seen.has(`${item.kind}:${item.id}`));
+            if (added.length === 0) pendingKeyboardIndex.current = null;
             return {
               ...current,
-              items: [...current.items, ...page.items.filter((item) => !seen.has(`${item.kind}:${item.id}`))],
+              items: [...current.items, ...added],
               next_cursor: page.next_cursor,
               loadingMore: false,
             };
           });
         },
-        (error: Error) => {
-          if (!session.controller.signal.aborted)
+        (err: Error) => {
+          pendingKeyboardIndex.current = null;
+          if (!session.controller.signal.aborted) {
             setResult((current) =>
-              current?.key === session.key ? { ...current, loadingMore: false, pageError: error.message } : current,
+              current?.key === session.key ? { ...current, loadingMore: false, pageError: err.message } : current,
             );
+          }
         },
       )
       .finally(() => {
@@ -115,13 +120,17 @@ export function MentionTextarea({ value, onValueChange, onKeyDown, className, in
   }
 
   React.useEffect(() => {
-    if (open) document.getElementById(`${listId}-${activeIndex}`)?.scrollIntoView({ block: "nearest" });
-  }, [activeIndex, listId, open]);
+    if (open && count > 0) {
+      document.getElementById(`${listId}-${clampedIndex}`)?.scrollIntoView({ block: "nearest" });
+    }
+  }, [clampedIndex, count, listId, open]);
 
   React.useEffect(() => {
     if (open && pendingKeyboardIndex.current !== null && pendingKeyboardIndex.current < count) {
-      document.getElementById(`${listId}-${pendingKeyboardIndex.current}`)?.scrollIntoView({ block: "nearest" });
+      const target = pendingKeyboardIndex.current;
       pendingKeyboardIndex.current = null;
+      setActiveIndex(target);
+      document.getElementById(`${listId}-${target}`)?.scrollIntoView({ block: "nearest" });
     }
   }, [count, listId, open]);
 
@@ -154,22 +163,33 @@ export function MentionTextarea({ value, onValueChange, onKeyDown, className, in
       }
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
         event.preventDefault();
-        if (event.key === "ArrowDown" && count && activeIndex >= count - 1 && nextCursor) {
+        if (event.key === "ArrowDown" && count > 0 && clampedIndex >= count - 1 && nextCursor) {
+          // Keep activeIndex in bounds until the next page actually arrives.
           pendingKeyboardIndex.current = count;
-          setActiveIndex(count);
           loadMore();
           return;
         }
-        if (count) setActiveIndex((index) => (index + (event.key === "ArrowDown" ? 1 : count - 1)) % count);
+        if (count > 0) {
+          setActiveIndex((index) => {
+            const safe = Math.min(index, count - 1);
+            return (safe + (event.key === "ArrowDown" ? 1 : count - 1)) % count;
+          });
+        }
         return;
       }
       if ((event.key === "Enter" || event.key === "Tab") && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
-        if (event.key === "Tab" && (loading || !count)) {
+        if (event.key === "Tab" && (loading || count === 0)) {
           setDismissed(true);
           return;
         }
+        if (event.key === "Enter" && !loading && count === 0) {
+          // Pass Enter through to parent handler (send / newline) when no candidates exist.
+          setDismissed(true);
+          onKeyDown?.(event);
+          return;
+        }
         event.preventDefault();
-        if (!loading && count) choose(Math.min(activeIndex, count - 1));
+        if (!loading && count > 0) choose(clampedIndex);
         return;
       }
     }
@@ -197,7 +217,7 @@ export function MentionTextarea({ value, onValueChange, onKeyDown, className, in
               aria-autocomplete="list"
               aria-controls={open ? listId : undefined}
               aria-expanded={open}
-              aria-activedescendant={open && count ? `${listId}-${Math.min(activeIndex, count - 1)}` : undefined}
+              aria-activedescendant={open && count > 0 ? `${listId}-${clampedIndex}` : undefined}
               onChange={(event) => {
                 pendingKeyboardIndex.current = null;
                 onValueChange(event.target.value);
@@ -227,15 +247,15 @@ export function MentionTextarea({ value, onValueChange, onKeyDown, className, in
           }}
           aria-label={t("listboxAria")}
         >
-          <div className="flex items-center justify-between px-2 py-1 text-muted-foreground text-xs">
-            <span>
+          <div className="text-muted-foreground flex items-center justify-between gap-2 px-2 py-1 text-xs">
+            <span className="truncate">
               {categories.length
                 ? t("pickKind")
                 : t("searchKind", {
                     kind: search.kind ? t(`kind.${search.kind}`) : t("allRecords"),
                   })}
             </span>
-            <span>{t("hintKeys")}</span>
+            <span className="shrink-0 font-mono text-[11px]">{t("hintKeys")}</span>
           </div>
           <div
             id={listId}
@@ -253,83 +273,87 @@ export function MentionTextarea({ value, onValueChange, onKeyDown, className, in
                 id={`${listId}-${index}`}
                 type="button"
                 role="option"
-                aria-selected={activeIndex === index}
+                aria-selected={clampedIndex === index}
                 className={cn(
-                  "flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-sm hover:bg-accent",
-                  activeIndex === index && "bg-accent",
+                  "hover:bg-secondary focus-visible:ring-ring flex w-full items-center gap-2 rounded-[6px] px-2 py-2 text-left text-sm transition-colors focus-visible:ring-2 focus-visible:outline-none",
+                  clampedIndex === index && "bg-accent",
                 )}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => choose(index)}
               >
-                <AtSignIcon className="size-4 text-muted-foreground" />
+                <AtSignIcon className="text-muted-foreground size-4 shrink-0" aria-hidden="true" />
                 <span>{t(`kind.${kind.kind}`)}</span>
-                <ChevronRightIcon className="ml-auto size-4 text-muted-foreground" />
+                <ChevronRightIcon className="text-muted-foreground ml-auto size-4 shrink-0" aria-hidden="true" />
               </button>
             ))}
-            {!categories.length && loading && (
-              <div role="status" className="flex items-center gap-2 p-3 text-muted-foreground text-sm">
-                <Loader2Icon className="size-4 animate-spin" />
+            {!categories.length && loading ? (
+              <div role="status" className="text-muted-foreground flex items-center gap-2 p-3 text-sm">
+                <Loader2Icon className="size-4 animate-spin" aria-hidden="true" />
                 {t("searching")}
               </div>
-            )}
-            {!categories.length && !loading && error && (
-              <div role="alert" className="p-3 text-destructive text-sm">
+            ) : null}
+            {!categories.length && !loading && error ? (
+              <div role="alert" className="text-destructive p-3 text-sm [overflow-wrap:anywhere]">
                 {t("searchError", { error })}
               </div>
-            )}
-            {!categories.length && !loading && !error && !items.length && (
-              <div role="status" className="p-3 text-muted-foreground text-sm">
+            ) : null}
+            {!categories.length && !loading && !error && !items.length ? (
+              <div role="status" className="text-muted-foreground p-3 text-sm">
                 {t("noMatch")}
               </div>
-            )}
+            ) : null}
             {items.map((item, index) => (
               <button
                 key={`${item.kind}:${item.id}`}
                 id={`${listId}-${index}`}
                 type="button"
                 role="option"
-                aria-selected={activeIndex === index}
+                aria-selected={clampedIndex === index}
                 className={cn(
-                  "flex w-full flex-col gap-0.5 rounded-md px-2 py-2 text-left hover:bg-accent",
-                  activeIndex === index && "bg-accent",
+                  "hover:bg-secondary focus-visible:ring-ring flex w-full flex-col gap-0.5 rounded-[6px] px-2 py-2 text-left transition-colors focus-visible:ring-2 focus-visible:outline-none",
+                  clampedIndex === index && "bg-accent",
                 )}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => choose(index)}
               >
                 <span className="flex w-full items-center gap-2">
                   <Badge variant="outline">{t(`kind.${item.kind}`)}</Badge>
-                  <span className="truncate text-sm">{item.label}</span>
-                  <span className="ml-auto shrink-0 text-muted-foreground text-xs">#{item.id}</span>
+                  <span className="min-w-0 flex-1 truncate text-sm">{item.label}</span>
+                  <span className="text-muted-foreground ml-auto shrink-0 font-mono text-xs tabular-nums">
+                    #{item.id}
+                  </span>
                 </span>
-                <span className="w-full truncate text-muted-foreground text-xs">{item.description}</span>
+                <span className="text-muted-foreground w-full truncate text-xs">{item.description}</span>
               </button>
             ))}
           </div>
-          {!categories.length && (
-            <p className="px-2 py-1 text-muted-foreground text-xs">
-              {loadingMore && <span role="status">{t("loadingMore")}</span>}
-              {!loadingMore && nextCursor && (
-                <button type="button" onMouseDown={(event) => event.preventDefault()} onClick={loadMore}>
+          {!categories.length ? (
+            <div className="text-muted-foreground px-2 py-1 text-xs tabular-nums">
+              {loadingMore ? <span role="status">{t("loadingMore")}</span> : null}
+              {!loadingMore && nextCursor ? (
+                <button
+                  type="button"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={loadMore}
+                  className="text-primary focus-visible:ring-ring rounded-[4px] px-1 py-0.5 font-medium hover:underline focus-visible:ring-2 focus-visible:outline-none"
+                >
                   {pageError ? t("pageError") : t("showingMore", { count: items.length })}
                 </button>
-              )}
-              {!loadingMore &&
-                !nextCursor &&
-                !loading &&
-                !error &&
-                items.length > 0 &&
-                t("showingAll", { count: items.length })}
-              {!loadingMore && !nextCursor && (loading || !!error || items.length === 0) && t("searchHint")}
-            </p>
-          )}
+              ) : null}
+              {!loadingMore && !nextCursor && !loading && !error && items.length > 0
+                ? t("showingAll", { count: items.length })
+                : null}
+              {!loadingMore && !nextCursor && (loading || !!error || items.length === 0) ? t("searchHint") : null}
+            </div>
+          ) : null}
         </PopoverContent>
       </Popover>
-      {selected.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1 px-1 pt-1">
+      {selected.length > 0 ? (
+        <div className="flex flex-wrap items-center gap-1 px-1 pt-1.5">
           {selected.map((item) => {
             const label = `${t(`kind.${item.kind}`)} #${item.id}${item.text ? ` · ${item.text}` : ""}`;
             return (
-              <Badge key={item.start} variant="secondary" className="max-w-full gap-1">
+              <Badge key={item.start} variant="secondary" className="max-w-full gap-1 py-0.5 pr-1 pl-2 tabular-nums">
                 <span className="max-w-64 truncate" title={label}>
                   {label}
                 </span>
@@ -337,19 +361,20 @@ export function MentionTextarea({ value, onValueChange, onKeyDown, className, in
                   type="button"
                   disabled={disabled}
                   aria-label={t("removeAria", { label })}
+                  className="text-muted-foreground hover:bg-card hover:text-foreground focus-visible:ring-ring inline-flex size-5 shrink-0 items-center justify-center rounded-[4px] transition-colors focus-visible:ring-2 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-40"
                   onClick={() => {
                     onValueChange(value.slice(0, item.start) + value.slice(item.start + item.token.length));
                     setCursor(null);
                   }}
                 >
-                  <XIcon className="size-3" />
+                  <XIcon className="size-3" aria-hidden="true" />
                 </button>
               </Badge>
             );
           })}
           <span className="text-muted-foreground text-xs">{t("selectedHint")}</span>
         </div>
-      )}
+      ) : null}
     </div>
   );
 }

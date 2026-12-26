@@ -1,4 +1,5 @@
 "use client";
+
 import * as React from "react";
 
 import { CheckIcon, CopyIcon, WrapTextIcon } from "lucide-react";
@@ -10,10 +11,10 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { cn, copyText } from "@/lib/utils";
 
 function statusTone(status: number) {
-  if (status >= 500) return "text-red-500";
-  if (status >= 400) return "text-amber-500";
-  if (status >= 300) return "text-blue-500";
-  if (status >= 200) return "text-emerald-500";
+  if (status >= 500) return "font-semibold text-[var(--tone-red)]";
+  if (status >= 400) return "font-semibold text-[var(--tone-amber)]";
+  if (status >= 300) return "font-semibold text-[var(--tone-blue)]";
+  if (status >= 200) return "font-semibold text-[var(--tone-green)]";
   return "text-muted-foreground";
 }
 
@@ -24,7 +25,7 @@ function StartLine({ line }: { line: string }) {
       <>
         <span className="text-muted-foreground">{response[1]}</span>
         {response[2]}
-        <span className={statusTone(Number(response[3]))}>{response[3]}</span>
+        <span className={cn("tabular-nums", statusTone(Number(response[3])))}>{response[3]}</span>
         {response[4]}
       </>
     );
@@ -34,9 +35,9 @@ function StartLine({ line }: { line: string }) {
   if (request) {
     return (
       <>
-        <span className="font-semibold text-primary">{request[1]}</span>
+        <span className="font-semibold text-[var(--tone-blue)]">{request[1]}</span>
         {request[2]}
-        <span className="text-chart-2">{request[3]}</span>
+        <span className="text-foreground">{request[3]}</span>
         {request[4]}
         <span className="text-muted-foreground">{request[5]}</span>
       </>
@@ -51,9 +52,9 @@ function HeaderLine({ line }: { line: string }) {
   if (separator <= 0) return line;
   return (
     <>
-      <span className="text-primary">{line.slice(0, separator)}</span>
+      <span className="text-[var(--tone-blue)]">{line.slice(0, separator)}</span>
       <span className="text-muted-foreground">:</span>
-      <span className="text-chart-2">{line.slice(separator + 1)}</span>
+      <span className="text-foreground">{line.slice(separator + 1)}</span>
     </>
   );
 }
@@ -65,9 +66,9 @@ function JsonBody({ body }: { body: string }) {
   for (const match of body.matchAll(tokens)) {
     const index = match.index ?? 0;
     if (index > cursor) parts.push(body.slice(cursor, index));
-    let className = "text-chart-4";
-    if (match[1]) className = match[2] ? "text-primary" : "text-chart-2";
-    else if (match[3]) className = "text-chart-3";
+    let className = "text-[var(--tone-amber)]";
+    if (match[1]) className = match[2] ? "text-[var(--tone-blue)]" : "text-[var(--tone-slate)]";
+    else if (match[3]) className = "text-[var(--tone-green)]";
     parts.push(
       <span key={`${index}-${match[0].length}`} className={className}>
         {match[0]}
@@ -87,7 +88,7 @@ function MarkupBody({ body }: { body: string }) {
     const index = match.index ?? 0;
     if (index > cursor) parts.push(body.slice(cursor, index));
     parts.push(
-      <span key={`${index}-${match[0].length}`} className="text-primary">
+      <span key={`${index}-${match[0].length}`} className="text-[var(--tone-blue)]">
         {match[0]}
       </span>,
     );
@@ -112,7 +113,7 @@ function HighlightedBody({ body, format }: { body: string; format: BodyFormat })
   return body;
 }
 
-export function HttpCodeBlock({ raw }: { raw: string }) {
+export function HttpCodeBlock({ raw, className }: { raw: string; className?: string }) {
   const t = useTranslations("trafficEvidence.code");
   const [wrapLines, setWrapLines] = React.useState(true);
   const [copied, setCopied] = React.useState(false);
@@ -121,6 +122,7 @@ export function HttpCodeBlock({ raw }: { raw: string }) {
   const separator = lines.indexOf("");
   const body = separator >= 0 ? lines.slice(separator + 1).join("\n") : "";
   const bodyFormat = detectBodyFormat(body);
+  const gutterDigits = Math.max(2, String(lines.length).length);
 
   React.useEffect(() => {
     if (!copied) return;
@@ -145,8 +147,8 @@ export function HttpCodeBlock({ raw }: { raw: string }) {
   };
 
   return (
-    <div className="relative mx-3 my-4 overflow-hidden rounded-md border bg-background shadow-xs">
-      <div className="absolute top-2 right-2 flex items-center gap-0.5 rounded-md border bg-background/95 p-0.5 shadow-xs">
+    <div className={cn("border-border bg-card relative overflow-hidden rounded-[8px] border", className)}>
+      <div className="border-border bg-card absolute top-2 right-2 z-10 flex items-center gap-0.5 rounded-[6px] border p-0.5">
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
@@ -184,7 +186,8 @@ export function HttpCodeBlock({ raw }: { raw: string }) {
         aria-multiline="true"
         aria-readonly="true"
         tabIndex={0}
-        className="max-h-[calc(100vh-15rem)] min-w-0 overflow-auto bg-background py-3 font-mono text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        style={{ ["--lw-gutter" as string]: `calc(${gutterDigits}ch + 1rem)` }}
+        className="bg-card focus-visible:ring-ring max-h-[calc(100vh-15rem)] min-w-0 overflow-auto py-2.5 font-mono text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset"
         onKeyDown={(event) => {
           if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "a") return;
           event.preventDefault();
@@ -200,12 +203,12 @@ export function HttpCodeBlock({ raw }: { raw: string }) {
           <div
             key={`${index}-${line}`}
             data-line={index + 1}
-            className="grid min-w-0 grid-cols-[1.5rem_minmax(0,1fr)] leading-relaxed before:sticky before:left-0 before:self-stretch before:border-r before:bg-muted/20 before:px-1 before:text-right before:text-muted-foreground/60 before:content-[attr(data-line)]"
+            className="before:border-border before:bg-secondary before:text-muted-foreground grid min-w-0 grid-cols-[var(--lw-gutter)_minmax(0,1fr)] leading-relaxed before:sticky before:left-0 before:self-stretch before:border-r before:px-1.5 before:text-right before:tabular-nums before:content-[attr(data-line)]"
           >
             <code
               className={cn(
-                "min-h-[1lh] min-w-0 pr-16 pl-1.5 [tab-size:4]",
-                wrapLines ? "break-words whitespace-pre-wrap" : "whitespace-pre",
+                "min-h-[1lh] min-w-0 pr-16 pl-2 [tab-size:4]",
+                wrapLines ? "[overflow-wrap:anywhere] whitespace-pre-wrap" : "whitespace-pre",
               )}
             >
               {renderLine(line, index)}

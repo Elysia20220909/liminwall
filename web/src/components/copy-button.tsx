@@ -18,6 +18,8 @@ type CopyButtonProps = {
   size?: React.ComponentProps<typeof Button>["size"];
   variant?: React.ComponentProps<typeof Button>["variant"];
   className?: string;
+  "aria-label"?: string;
+  title?: string;
 };
 
 // CopyButton 统一的「复制到剪贴板」按钮:内置成功/失败反馈,并在 HTTP 非安全上下文
@@ -29,6 +31,8 @@ export function CopyButton({
   size = "sm",
   variant = "outline",
   className,
+  "aria-label": ariaLabel,
+  title,
 }: CopyButtonProps) {
   const t = useTranslations("copyButton");
   const [copied, setCopied] = React.useState(false);
@@ -53,10 +57,26 @@ export function CopyButton({
     }
   }
 
+  const isIconSize = size === "icon" || size === "icon-xs" || size === "icon-sm" || size === "icon-lg";
+  const defaultLabel = isIconSize ? null : t("label");
+  const renderedLabel = label === undefined ? defaultLabel : label;
+  const isIconOnly = renderedLabel === null || renderedLabel === "" || renderedLabel === false;
+  const resolvedAriaLabel = ariaLabel ?? (isIconOnly ? t("label") : undefined);
+  const resolvedTitle = title ?? (isIconOnly ? (ariaLabel ?? t("label")) : undefined);
+
   return (
-    <Button type="button" size={size} variant={variant} className={cn(className)} disabled={!text} onClick={handleCopy}>
+    <Button
+      type="button"
+      size={size}
+      variant={variant}
+      className={cn(className)}
+      disabled={!text}
+      aria-label={resolvedAriaLabel}
+      title={resolvedTitle}
+      onClick={handleCopy}
+    >
       {copied ? <CheckIcon /> : <CopyIcon />}
-      {label ?? t("label")}
+      {renderedLabel}
     </Button>
   );
 }

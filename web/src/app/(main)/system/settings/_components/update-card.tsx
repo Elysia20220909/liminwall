@@ -13,6 +13,16 @@ import {
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
 
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -58,6 +68,7 @@ export function UpdateCard() {
   // 与 progress 分开：暂存完成后进程就没了，SSE 会断，此时要切到轮询 /api/health。
   const [restarting, setRestarting] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
+  const [confirmKind, setConfirmKind] = React.useState<"update" | "rollback" | null>(null);
 
   // quiet 同时决定要不要绕过后端缓存：进页面时的自动检查用缓存（顶栏刚查过），
   // 用户手动点「检查更新」则强制回源，否则刚发布的版本要等缓存过期才看得到。
@@ -164,17 +175,10 @@ export function UpdateCard() {
     [waitForNewVersion, t],
   );
 
-  const doUpdate = () => {
+  const executeUpdate = () => {
     if (!info?.latest) return;
     const target = info.latest;
     const from = info.current;
-    const ok = window.confirm(
-      `${t("update.confirm.title", { latest: target })}\n\n` +
-        t("update.confirm.restart") +
-        (info.mode === "docker" ? `\n\n${t("update.confirm.docker")}` : ""),
-    );
-    if (!ok) return;
-
     setBusy(true);
     setProgress({ phase: "downloading", percent: 0, message: t("update.toast.preparing") });
     api
@@ -188,9 +192,8 @@ export function UpdateCard() {
       });
   };
 
-  const doRollback = () => {
+  const executeRollback = () => {
     if (!info) return;
-    if (!window.confirm(t("update.confirm.rollback"))) return;
     const from = info.current;
     setBusy(true);
     api
@@ -207,130 +210,208 @@ export function UpdateCard() {
 
   const phase = progress?.phase;
   const showProgress = busy || restarting;
-  // 只有下载阶段拿得到真实百分比（按 Content-Length 算）。校验/解压/等待重启都是
-  // 时长不可知的阶段，进度条填满并加个脉冲动画表示"在忙但说不准还要多久"。
+  // ダウンロード段階のみ Content-Length 基準の割合が分かる。検証・展開・再起動待機中は 100% 固定で状態文言を示す。
   const downloading = !restarting && phase === "downloading";
   const pct = downloading ? Math.max(progress?.percent ?? 0, 0) : 100;
+  const canUpdate = Boolean(info?.has_update && info.asset_available !== false);
 
   return (
-    // 设置页是多列瀑布流布局，卡片自己负责行间距并禁止跨列断开（见 page.tsx 的注释）。
-    <Card className="mb-4 break-inside-avoid md:mb-6">
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2 text-base">
-          <DownloadIcon className="size-4" />
-          {t("update.title")}
-        </CardTitle>
-        <CardDescription>{t("update.desc")}</CardDescription>
-      </CardHeader>
-      <CardContent className="space-y-4">
-        <div className="flex flex-wrap items-center gap-2 text-sm">
-          <span className="text-muted-foreground">{t("update.currentVersion")}</span>
-          <Badge variant="secondary" className="font-mono">
-            {info?.current ?? "…"}
-          </Badge>
-          {info && (
-            <>
-              <Badge variant="outline" className="font-mono">
-                {info.os}/{info.arch}
-              </Badge>
-              <Badge variant="outline">
-                {info.mode === "docker" ? t("update.modeDocker") : t("update.modeStandalone")}
-              </Badge>
-            </>
-          )}
-          {info?.latest && (
-            <>
-              <span className="text-muted-foreground">{t("update.latestVersion")}</span>
-              <Badge variant={info.has_update ? "default" : "secondary"} className="font-mono">
-                {info.latest}
-              </Badge>
-            </>
-          )}
-          {info?.html_url && (
-            <a
-              href={info.html_url}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1 text-xs text-muted-foreground underline-offset-4 hover:underline"
-            >
-              {t("update.changelog")} <ExternalLinkIcon className="size-3" />
-            </a>
-          )}
-        </div>
-
-        {info?.boot_notice && (
-          <p className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-xs text-amber-700 dark:text-amber-400">
-            <TriangleAlertIcon className="mt-0.5 size-3.5 shrink-0" />
-            {info.boot_notice}
-          </p>
-        )}
-
-        {info?.error && (
-          <p className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 p-2 text-xs text-destructive">
-            <TriangleAlertIcon className="mt-0.5 size-3.5 shrink-0" />
-            {formatUpdateError(info)}
-          </p>
-        )}
-
-        {info && !info.comparable && info.reason && <p className="text-xs text-muted-foreground">{info.reason}</p>}
-
-        {info?.has_update && info.asset_available === false && (
-          <p className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 p-2 text-xs text-destructive">
-            <TriangleAlertIcon className="mt-0.5 size-3.5 shrink-0" />
-            {t("update.noAsset", { latest: info.latest ?? "", os: info.os, arch: info.arch, asset: info.asset ?? "" })}
-          </p>
-        )}
-
-        {info?.has_update && info.asset_available !== false && (
-          <p className="text-xs text-muted-foreground">
-            {t("update.willDownloadPrefix")}
-            <span className="font-mono">{info.asset}</span>
-            {info.size ? t("update.willDownloadSize", { size: humanSize(info.size) }) : ""}
-            {t("update.willDownloadSuffix")}
-          </p>
-        )}
-
-        {info && !info.has_update && info.comparable && !info.error && (
-          <p className="flex items-center gap-2 text-xs text-muted-foreground">
-            <CheckCircle2Icon className="size-3.5 text-emerald-600" />
-            {t("update.upToDate")}
-          </p>
-        )}
-
-        {info?.mode === "docker" && info.has_update && (
-          <p className="text-xs text-muted-foreground">{t.rich("update.dockerNote", richTags)}</p>
-        )}
-
-        {showProgress && (
-          <div className="space-y-1.5">
-            <Progress value={pct} className={downloading ? undefined : "animate-pulse"} />
-            <p className="text-xs text-muted-foreground">{restarting ? t("update.restarting") : progress?.message}</p>
+    <>
+      {/* 设置页是多列瀑布流布局，卡片自己负责行间距并禁止跨列断开（见 page.tsx 的注释）。 */}
+      <Card className="mb-4 break-inside-avoid md:mb-6">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-base">
+            <DownloadIcon className="size-4 shrink-0" />
+            {t("update.title")}
+          </CardTitle>
+          <CardDescription>{t("update.desc")}</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm">
+            <span className="text-muted-foreground">{t("update.currentVersion")}</span>
+            <span className="font-mono font-semibold text-foreground tabular-nums">{info?.current ?? "…"}</span>
+            {info && (
+              <span className="font-mono text-xs text-muted-foreground">
+                {info.os}/{info.arch} · {info.mode === "docker" ? t("update.modeDocker") : t("update.modeStandalone")}
+              </span>
+            )}
+            {info?.latest && (
+              <span className="inline-flex items-center gap-1.5">
+                <span className="text-muted-foreground text-xs">{t("update.latestVersion")}</span>
+                {info.has_update ? (
+                  <Badge
+                    variant="outline"
+                    className="border-l-2 border-l-[var(--tone-blue)] font-mono text-[var(--tone-blue)] tabular-nums"
+                  >
+                    {info.latest}
+                  </Badge>
+                ) : (
+                  <span className="font-mono text-xs text-muted-foreground tabular-nums">{info.latest}</span>
+                )}
+              </span>
+            )}
+            {info?.html_url && (
+              <a
+                href={info.html_url}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 text-xs text-muted-foreground underline-offset-4 hover:underline"
+              >
+                {t("update.changelog")} <ExternalLinkIcon className="size-3" />
+              </a>
+            )}
           </div>
-        )}
 
-        <div className="flex flex-wrap gap-2">
-          <Button variant="outline" size="sm" onClick={() => check(false)} disabled={checking || busy || restarting}>
-            <RefreshCwIcon className={checking ? "size-4 animate-spin" : "size-4"} />
-            {t("update.check")}
-          </Button>
-          <Button
-            size="sm"
-            onClick={doUpdate}
-            disabled={busy || restarting || !info?.has_update || info?.asset_available === false}
-          >
-            <DownloadIcon className="size-4" />
-            {info?.has_update ? t("update.updateToVersion", { latest: info.latest ?? "" }) : t("update.updateNow")}
-          </Button>
-          {info?.has_backup && (
-            <Button variant="ghost" size="sm" onClick={doRollback} disabled={busy || restarting}>
-              <RotateCcwIcon className="size-4" />
-              {t("update.rollback")}
-            </Button>
+          {info?.boot_notice && (
+            <p className="flex items-start gap-2 rounded-[6px] border border-input border-l-2 border-l-[var(--tone-amber)] bg-secondary px-3 py-2 text-xs text-[var(--tone-amber)] [overflow-wrap:anywhere]">
+              <TriangleAlertIcon className="mt-0.5 size-3.5 shrink-0" />
+              <span>{info.boot_notice}</span>
+            </p>
           )}
-        </div>
 
-        <p className="text-xs text-muted-foreground">{t.rich("update.footer", richTags)}</p>
-      </CardContent>
-    </Card>
+          {info?.error && (
+            <p className="flex items-start gap-2 rounded-[6px] border border-input border-l-2 border-l-[var(--tone-red)] bg-secondary px-3 py-2 text-xs text-[var(--tone-red)] [overflow-wrap:anywhere]">
+              <TriangleAlertIcon className="mt-0.5 size-3.5 shrink-0" />
+              <span>{formatUpdateError(info)}</span>
+            </p>
+          )}
+
+          {info && !info.comparable && info.reason && (
+            <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{info.reason}</p>
+          )}
+
+          {info?.has_update && info.asset_available === false && (
+            <p className="flex items-start gap-2 rounded-[6px] border border-input border-l-2 border-l-[var(--tone-red)] bg-secondary px-3 py-2 text-xs text-[var(--tone-red)] [overflow-wrap:anywhere]">
+              <TriangleAlertIcon className="mt-0.5 size-3.5 shrink-0" />
+              <span>
+                {t("update.noAsset", {
+                  latest: info.latest ?? "",
+                  os: info.os,
+                  arch: info.arch,
+                  asset: info.asset ?? "",
+                })}
+              </span>
+            </p>
+          )}
+
+          {info?.has_update && info.asset_available !== false && (
+            <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
+              {t("update.willDownloadPrefix")}
+              <span className="font-mono">{info.asset}</span>
+              {info.size ? (
+                <span className="tabular-nums">{t("update.willDownloadSize", { size: humanSize(info.size) })}</span>
+              ) : (
+                ""
+              )}
+              {t("update.willDownloadSuffix")}
+            </p>
+          )}
+
+          {info && !info.has_update && info.comparable && !info.error && (
+            <p className="flex items-center gap-2 text-xs text-muted-foreground">
+              <CheckCircle2Icon className="size-3.5 shrink-0 text-[var(--tone-green)]" />
+              <span>{t("update.upToDate")}</span>
+            </p>
+          )}
+
+          {info?.mode === "docker" && info.has_update && (
+            <p className="text-xs text-muted-foreground">{t.rich("update.dockerNote", richTags)}</p>
+          )}
+
+          {showProgress && (
+            <div className="space-y-1.5">
+              <Progress value={pct} />
+              <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                <span className="min-w-0 [overflow-wrap:anywhere]">
+                  {restarting ? t("update.restarting") : progress?.message}
+                </span>
+                {downloading && <span className="shrink-0 font-mono tabular-nums">{Math.round(pct)}%</span>}
+              </div>
+            </div>
+          )}
+
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" size="sm" onClick={() => check(false)} disabled={checking || busy || restarting}>
+              <RefreshCwIcon className={checking ? "size-4 animate-spin" : "size-4"} />
+              {t("update.check")}
+            </Button>
+            <Button
+              variant={canUpdate ? "default" : "outline"}
+              size="sm"
+              onClick={() => setConfirmKind("update")}
+              disabled={busy || restarting || !canUpdate}
+            >
+              <DownloadIcon className="size-4" />
+              {info?.has_update ? t("update.updateToVersion", { latest: info.latest ?? "" }) : t("update.updateNow")}
+            </Button>
+            {info?.has_backup && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setConfirmKind("rollback")}
+                disabled={busy || restarting}
+              >
+                <RotateCcwIcon className="size-4" />
+                {t("update.rollback")}
+              </Button>
+            )}
+          </div>
+
+          <p className="text-xs text-muted-foreground">{t.rich("update.footer", richTags)}</p>
+        </CardContent>
+      </Card>
+
+      <AlertDialog
+        open={confirmKind !== null}
+        onOpenChange={(open) => {
+          if (!open) setConfirmKind(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {confirmKind === "update"
+                ? t("update.confirm.title", { latest: info?.latest ?? "" })
+                : t("update.confirm.rollbackTitle")}
+            </AlertDialogTitle>
+            <AlertDialogDescription asChild>
+              <div className="space-y-2 text-sm text-muted-foreground">
+                {confirmKind === "update" ? (
+                  <>
+                    <p>{t("update.confirm.restart")}</p>
+                    {info?.mode === "docker" && <p>{t("update.confirm.docker")}</p>}
+                  </>
+                ) : (
+                  <p className="whitespace-pre-line">{t("update.confirm.rollback")}</p>
+                )}
+              </div>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("update.confirm.cancel")}</AlertDialogCancel>
+            {confirmKind === "update" ? (
+              <AlertDialogAction
+                onClick={() => {
+                  setConfirmKind(null);
+                  executeUpdate();
+                }}
+              >
+                {t("update.updateToVersion", { latest: info?.latest ?? "" })}
+              </AlertDialogAction>
+            ) : (
+              <AlertDialogAction
+                variant="destructive"
+                onClick={() => {
+                  setConfirmKind(null);
+                  executeRollback();
+                }}
+              >
+                {t("update.rollback")}
+              </AlertDialogAction>
+            )}
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
   );
 }

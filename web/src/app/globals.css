@@ -32,9 +32,11 @@
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  --color-scrim: var(--scrim);
   --color-chart-1: var(--chart-1);
   --color-chart-2: var(--chart-2);
   --color-chart-3: var(--chart-3);
@@ -48,8 +50,23 @@
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
+  --color-ice-white: var(--ice-white);
+  --color-ice-blue: var(--ice-blue);
+  --color-ice-red: var(--ice-red);
+  --color-ice-black: var(--ice-black);
+  --color-ice-absolute: var(--ice-absolute);
+  --color-tone-slate: var(--tone-slate);
+  --color-tone-blue: var(--tone-blue);
+  --color-tone-green: var(--tone-green);
+  --color-tone-amber: var(--tone-amber);
+  --color-tone-red: var(--tone-red);
+  --color-tone-rose: var(--tone-rose);
+  --color-tone-violet: var(--tone-violet);
   --font-heading: var(--font-sans);
   --font-sans: var(--font-sans);
+  --font-mono: var(--font-mono);
+  --default-transition-duration: var(--duration-fast);
+  --default-transition-timing-function: var(--ease-out);
 }
 
 /* Default theme styles: Liminal Precision (Architectural Vellum Light / Monolith Obsidian Dark). */
@@ -75,6 +92,7 @@
   --border: #dce1e8;
   --input: #bfc7d4;
   --ring: #1b4fd8;
+  --scrim: rgb(20 23 31 / 0.36);
   --chart-1: #1b4fd8;
   --chart-2: #475569;
   --chart-3: #166534;
@@ -111,8 +129,10 @@
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
 
   /* fonts */
-  --font-sans: var(--font-geist), "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Noto Sans JP", "Yu Gothic UI", system-ui, sans-serif;
-  --font-mono: var(--font-geist-mono), ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --font-sans-fallback: "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Noto Sans JP", "Yu Gothic UI", system-ui, sans-serif;
+  --font-mono-fallback: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --font-sans: var(--font-geist), var(--font-sans-fallback);
+  --font-mono: var(--font-geist-mono), var(--font-mono-fallback);
 }
 
 .dark {
@@ -136,6 +156,7 @@
   --border: #252b36;
   --input: #394252;
   --ring: #7aa7ff;
+  --scrim: rgb(4 6 9 / 0.64);
   --chart-1: #7aa7ff;
   --chart-2: #cbd5e1;
   --chart-3: #4ade80;
@@ -170,6 +191,8 @@
 @layer base {
   * {
     @apply border-border outline-ring/50;
+    scrollbar-width: thin;
+    scrollbar-color: var(--border) transparent;
   }
 
   html {
@@ -238,16 +261,33 @@
   }
 }
 
+/* Cap third-party drawer and toast motion to <= 160ms */
+[data-vaul-drawer],
+[data-vaul-overlay],
+[data-sonner-toast],
+[data-sonner-toaster] [data-sonner-toast] {
+  transition-duration: var(--duration-base) !important;
+  transition-timing-function: var(--ease-out) !important;
+  animation-duration: var(--duration-base) !important;
+}
+
 /* Reduced motion: zero running animations and 0s transitions everywhere */
 @media (prefers-reduced-motion: reduce) {
   html:root *,
   html:root *::before,
-  html:root *::after {
-    animation: none;
-    animation-duration: 0s;
-    animation-iteration-count: 1;
-    transition-duration: 0s;
-    scroll-behavior: auto;
+  html:root *::after,
+  [data-vaul-drawer],
+  [data-vaul-overlay],
+  [data-sonner-toast],
+  [data-sonner-toaster] [data-sonner-toast],
+  .react-flow__edge.animated path,
+  .react-flow__edge-path {
+    animation: none !important;
+    animation-duration: 0s !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0s !important;
+    transition-delay: 0s !important;
+    scroll-behavior: auto !important;
   }
 }
 
@@ -285,58 +325,58 @@
   }
 
   html[data-font="inter"] body {
-    --font-sans: var(--font-inter);
+    --font-sans: var(--font-inter, var(--font-geist)), var(--font-sans-fallback);
   }
   html[data-font="notoSans"] body {
-    --font-sans: var(--font-noto-sans);
+    --font-sans: var(--font-noto-sans, var(--font-geist)), var(--font-sans-fallback);
   }
   html[data-font="nunitoSans"] body {
-    --font-sans: var(--font-nunito-sans);
+    --font-sans: var(--font-nunito-sans, var(--font-geist)), var(--font-sans-fallback);
   }
   html[data-font="figtree"] body {
-    --font-sans: var(--font-figtree);
+    --font-sans: var(--font-figtree, var(--font-geist)), var(--font-sans-fallback);
   }
   html[data-font="roboto"] body {
-    --font-sans: var(--font-roboto);
+    --font-sans: var(--font-roboto, var(--font-geist)), var(--font-sans-fallback);
   }
   html[data-font="geist"] body {
-    --font-sans: var(--font-geist);
+    --font-sans: var(--font-geist), var(--font-sans-fallback);
   }
   html[data-font="raleway"] body {
-    --font-sans: var(--font-raleway);
+    --font-sans: var(--font-raleway, var(--font-geist)), var(--font-sans-fallback);
   }
   html[data-font="dmSans"] body {
-    --font-sans: var(--font-dm-sans);
+    --font-sans: var(--font-dm-sans, var(--font-geist)), var(--font-sans-fallback);
   }
   html[data-font="publicSans"] body {
-    --font-sans: var(--font-public-sans);
+    --font-sans: var(--font-public-sans, var(--font-geist)), var(--font-sans-fallback);
   }
   html[data-font="outfit"] body {
-    --font-sans: var(--font-outfit);
+    --font-sans: var(--font-outfit, var(--font-geist)), var(--font-sans-fallback);
   }
   html[data-font="geistMono"] body {
-    --font-sans: var(--font-geist-mono);
+    --font-sans: var(--font-geist-mono), var(--font-sans-fallback);
   }
   html[data-font="geistPixelSquare"] body {
-    --font-sans: var(--font-geist-pixel-square);
+    --font-sans: var(--font-geist-pixel-square, var(--font-geist-mono)), var(--font-sans-fallback);
   }
   html[data-font="jetBrainsMono"] body {
-    --font-sans: var(--font-jetbrains-mono);
+    --font-sans: var(--font-jetbrains-mono, var(--font-geist-mono)), var(--font-sans-fallback);
   }
   html[data-font="notoSerif"] body {
-    --font-sans: var(--font-noto-serif);
+    --font-sans: var(--font-noto-serif, var(--font-geist)), var(--font-sans-fallback);
   }
   html[data-font="robotoSlab"] body {
-    --font-sans: var(--font-roboto-slab);
+    --font-sans: var(--font-roboto-slab, var(--font-geist)), var(--font-sans-fallback);
   }
   html[data-font="merriweather"] body {
-    --font-sans: var(--font-merriweather);
+    --font-sans: var(--font-merriweather, var(--font-geist)), var(--font-sans-fallback);
   }
   html[data-font="lora"] body {
-    --font-sans: var(--font-lora);
+    --font-sans: var(--font-lora, var(--font-geist)), var(--font-sans-fallback);
   }
   html[data-font="playfairDisplay"] body {
-    --font-sans: var(--font-playfair-display);
+    --font-sans: var(--font-playfair-display, var(--font-geist)), var(--font-sans-fallback);
   }
 }
 

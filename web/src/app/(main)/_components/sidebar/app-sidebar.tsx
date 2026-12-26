@@ -69,16 +69,12 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
               <span className="lw-pip" aria-hidden="true" />
               <span>{OFFENSIVE ? "FULL BUILD" : "DEFENSE-ONLY"}</span>
             </span>
-            <span className="text-muted-foreground text-[10px] font-normal">
-              {OFFENSIVE ? "RFC 0004" : "RFC 0003"}
-            </span>
+            <span className="text-muted-foreground text-[10px] font-normal">{OFFENSIVE ? "RFC 0004" : "RFC 0003"}</span>
           </div>
         </div>
       </SidebarHeader>
       <SidebarContent>
         <NavMain items={sidebarItems} />
-        {/* <NavDocuments items={data.documents} /> */}
-        {/* <NavSecondary items={data.navSecondary} className="mt-auto" /> */}
       </SidebarContent>
       <SidebarFooter>
         <NavUser user={currentUser} />

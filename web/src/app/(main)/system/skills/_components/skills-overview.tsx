@@ -2,14 +2,11 @@
 
 import * as React from "react";
 
-import { AlertTriangleIcon } from "lucide-react";
 import { useTranslations } from "next-intl";
 
 import { Badge } from "@/components/ui/badge";
-import { Label } from "@/components/ui/label";
 import { DATE_LOCALE } from "@/i18n/config";
 import type { MissingSkill, SkillItem } from "@/lib/types";
-import { cn } from "@/lib/utils";
 
 export function fmtTime(ts: string | undefined, never: string) {
   if (!ts) return never;
@@ -34,40 +31,41 @@ export function buildTree(entries: string[]): TreeNode[] {
   const root: TreeNode[] = [];
   const dirMap = new Map<string, TreeNode>();
 
-  function ensureDir(dirPath: string, parentNodes: TreeNode[]): TreeNode[] {
-    if (dirMap.has(dirPath)) return dirMap.get(dirPath)!.children;
+  function ensureDir(dirPath: string): TreeNode[] {
+    const existing = dirMap.get(dirPath);
+    if (existing) return existing.children;
     const parts = dirPath.split("/");
     let nodes = root;
     let cur = "";
     for (const part of parts) {
       cur = cur ? `${cur}/${part}` : part;
-      if (!dirMap.has(cur)) {
-        const d: TreeNode = { name: part, path: cur, type: "dir", children: [] };
-        nodes.push(d);
-        dirMap.set(cur, d);
+      let dir = dirMap.get(cur);
+      if (!dir) {
+        dir = { name: part, path: cur, type: "dir", children: [] };
+        nodes.push(dir);
+        dirMap.set(cur, dir);
       }
-      nodes = dirMap.get(cur)!.children;
+      nodes = dir.children;
     }
     return nodes;
   }
 
   for (const entry of [...entries].sort()) {
     if (entry.endsWith("/")) {
-      // Explicit directory entry — ensure the node exists (may already be created)
-      ensureDir(entry.slice(0, -1), root);
+      ensureDir(entry.slice(0, -1));
     } else {
-      // File — ensure parent dirs exist, then push file node
       const parts = entry.split("/");
       let nodes = root;
       let cur = "";
       for (let i = 0; i < parts.length - 1; i++) {
         cur = cur ? `${cur}/${parts[i]}` : parts[i];
-        if (!dirMap.has(cur)) {
-          const d: TreeNode = { name: parts[i], path: cur, type: "dir", children: [] };
-          nodes.push(d);
-          dirMap.set(cur, d);
+        let dir = dirMap.get(cur);
+        if (!dir) {
+          dir = { name: parts[i], path: cur, type: "dir", children: [] };
+          nodes.push(dir);
+          dirMap.set(cur, dir);
         }
-        nodes = dirMap.get(cur)!.children;
+        nodes = dir.children;
       }
       const fname = parts[parts.length - 1];
       if (fname) nodes.push({ name: fname, path: entry, type: "file", children: [] });
@@ -105,9 +103,6 @@ export type PendingDelete =
   | null;
 
 // ── Overview (empty-state) ──────────────────────────────────────────────────
-// Shown when nothing is selected: a library-wide snapshot from data already loaded
-// (the skill list carries per-skill usage; missing is fetched alongside). No extra
-// requests — this is pure aggregation over props.
 export function SkillsOverview({
   skills,
   missing,
@@ -124,8 +119,8 @@ export function SkillsOverview({
     const ranked = [...used].sort((a, b) => b.calls - a.calls);
     const neverUsed = skills.filter((s) => s.calls === 0);
     const recent = skills
-      .filter((s) => s.last_used)
-      .sort((a, b) => (a.last_used! < b.last_used! ? 1 : -1))
+      .filter((s): s is SkillItem & { last_used: string } => Boolean(s.last_used))
+      .sort((a, b) => (a.last_used < b.last_used ? 1 : -1))
       .slice(0, 6);
     const missingCalls = missing.reduce((n, m) => n + m.calls, 0);
     return {
@@ -172,19 +167,19 @@ export function SkillsOverview({
       {/* 指标卡 */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         {stats.map((s) => (
-          <div key={s.label} className="rounded-lg border p-3">
+          <div key={s.label} className="rounded-[8px] border bg-card p-3">
             <p className="text-2xl font-semibold tabular-nums">{s.value}</p>
             <p className="text-xs font-medium">{s.label}</p>
-            {s.hint && <p className="text-muted-foreground mt-0.5 text-[11px]">{s.hint}</p>}
+            {s.hint && <p className="text-muted-foreground mt-0.5 text-[11px] tabular-nums">{s.hint}</p>}
           </div>
         ))}
       </div>
 
       {/* 调用排行 */}
       <div className="space-y-2">
-        <Label className="text-xs text-muted-foreground">{t("ranking")}</Label>
+        <h3 className="text-xs font-medium text-muted-foreground">{t("ranking")}</h3>
         {agg.ranked.length === 0 ? (
-          <p className="text-muted-foreground rounded-lg border border-dashed p-4 text-center text-xs">
+          <p className="text-muted-foreground rounded-[8px] border border-dashed border-input p-4 text-center text-xs">
             {t("rankingEmpty")}
           </p>
         ) : (
@@ -194,14 +189,14 @@ export function SkillsOverview({
                 key={s.name}
                 type="button"
                 onClick={() => onSelect(s.name)}
-                className="group flex w-full items-center gap-3 rounded-md px-2 py-1.5 text-left hover:bg-muted"
+                className="group flex w-full items-center gap-3 rounded-[6px] px-2 py-1.5 text-left outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50"
               >
-                <span className="w-40 shrink-0 truncate font-mono text-xs" title={s.name}>
+                <span className="w-32 shrink-0 truncate font-mono text-xs sm:w-40" title={s.name}>
                   {s.name}
                 </span>
-                <span className="relative h-2 flex-1 overflow-hidden rounded-full bg-muted">
+                <span className="relative h-2 flex-1 overflow-hidden rounded-[4px] bg-secondary">
                   <span
-                    className="absolute inset-y-0 left-0 rounded-full bg-primary/70"
+                    className="absolute inset-y-0 left-0 rounded-[4px] bg-primary"
                     style={{ width: `${agg.topCalls > 0 ? (s.calls / agg.topCalls) * 100 : 0}%` }}
                   />
                 </span>
@@ -217,7 +212,7 @@ export function SkillsOverview({
       <div className="grid gap-6 sm:grid-cols-2">
         {/* 最近调用 */}
         <div className="space-y-2">
-          <Label className="text-xs text-muted-foreground">{t("recent")}</Label>
+          <h3 className="text-xs font-medium text-muted-foreground">{t("recent")}</h3>
           {agg.recent.length === 0 ? (
             <p className="text-muted-foreground text-xs">{t("recentEmpty")}</p>
           ) : (
@@ -227,7 +222,7 @@ export function SkillsOverview({
                   key={s.name}
                   type="button"
                   onClick={() => onSelect(s.name)}
-                  className="flex w-full items-center gap-2 rounded px-1.5 py-1 text-left hover:bg-muted"
+                  className="flex w-full items-center gap-2 rounded-[6px] px-1.5 py-1 text-left outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50"
                 >
                   <span className="min-w-0 flex-1 truncate font-mono text-xs" title={s.name}>
                     {s.name}
@@ -243,16 +238,24 @@ export function SkillsOverview({
 
         {/* 未使用（可清理 / 需曝光） */}
         <div className="space-y-2">
-          <Label className="text-xs text-muted-foreground">
+          <h3 className="text-xs font-medium text-muted-foreground">
             {t("unusedSkills")}
-            {agg.neverUsed.length > 0 && <span className="ml-1 font-normal">({agg.neverUsed.length})</span>}
-          </Label>
+            {agg.neverUsed.length > 0 && (
+              <span className="ml-1 font-normal tabular-nums">({agg.neverUsed.length})</span>
+            )}
+          </h3>
           {agg.neverUsed.length === 0 ? (
             <p className="text-muted-foreground text-xs">{t("allUsed")}</p>
           ) : (
             <div className="flex flex-wrap gap-1.5">
               {agg.neverUsed.map((s) => (
-                <button key={s.name} type="button" onClick={() => onSelect(s.name)} title={s.name}>
+                <button
+                  key={s.name}
+                  type="button"
+                  onClick={() => onSelect(s.name)}
+                  title={s.name}
+                  className="rounded-[4px] outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                >
                   <Badge
                     variant="outline"
                     className="max-w-[12rem] cursor-pointer truncate font-mono text-xs font-normal hover:bg-muted"
@@ -268,4 +271,3 @@ export function SkillsOverview({
     </div>
   );
 }
-

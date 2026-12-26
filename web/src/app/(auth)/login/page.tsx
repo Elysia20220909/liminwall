@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { useRouter } from "next/navigation";
 
@@ -10,11 +10,39 @@ import { useTranslations } from "next-intl";
 import { LiminwallMark } from "@/components/liminwall-mark";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Dialog, DialogClose, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { api, HttpError } from "@/lib/api";
 import { auth } from "@/lib/auth";
+
+interface TermsArticleProps {
+  readonly index: number;
+  readonly title: string;
+  readonly children: ReactNode;
+}
+
+function TermsArticle({ index, title, children }: TermsArticleProps) {
+  return (
+    <section className="space-y-1.5">
+      <h3 className="text-foreground flex items-center gap-2 font-medium">
+        <span className="border-border bg-secondary text-foreground flex size-5 shrink-0 items-center justify-center rounded-[4px] border font-mono text-xs font-semibold tabular-nums">
+          {index}
+        </span>
+        <span className="min-w-0 [overflow-wrap:anywhere]">{title}</span>
+      </h3>
+      <p className="pl-7 [overflow-wrap:anywhere]">{children}</p>
+    </section>
+  );
+}
 
 export default function LoginPage() {
   const router = useRouter();
@@ -28,7 +56,7 @@ export default function LoginPage() {
   const [readToEnd, setReadToEnd] = useState(false);
   const termsBodyRef = useRef<HTMLDivElement>(null);
 
-  // 滚动到条款底部（含无需滚动即可完整展示的情况）方可点击「同意」。
+  // 規約本文の末尾までスクロールした（またはスクロール不要で全文表示できる）場合に同意を有効化する。
   function handleTermsScroll() {
     const el = termsBodyRef.current;
     if (!el) return;
@@ -37,10 +65,13 @@ export default function LoginPage() {
 
   useEffect(() => {
     if (!termsOpen) return;
-    // 打开时重置，并处理内容本就不足一屏、无法触发滚动的场景。
     setReadToEnd(false);
-    const el = termsBodyRef.current;
-    if (el && el.scrollHeight <= el.clientHeight + 8) setReadToEnd(true);
+    // Dialog は Portal でマウントされるため、次フレームでスクロール可能高さを計測する。
+    const frameId = requestAnimationFrame(() => {
+      const el = termsBodyRef.current;
+      if (el && el.scrollHeight <= el.clientHeight + 8) setReadToEnd(true);
+    });
+    return () => cancelAnimationFrame(frameId);
   }, [termsOpen]);
 
   useEffect(() => {
@@ -50,7 +81,7 @@ export default function LoginPage() {
       return;
     }
     let redirected = false;
-    api
+    void api
       .authSession()
       .then((session) => {
         if (session.authenticated) {
@@ -86,7 +117,9 @@ export default function LoginPage() {
       auth.markAuthenticated("Liminwall");
       window.location.replace("/dashboard");
     } catch (err) {
-      setError(err instanceof HttpError && err.status === 429 ? err.message : t("login.errorCredential"));
+      setError(
+        err instanceof HttpError && err.status !== 401 && err.message ? err.message : t("login.errorCredential"),
+      );
     } finally {
       setLoading(false);
     }
@@ -94,53 +127,55 @@ export default function LoginPage() {
 
   if (checking) {
     return (
-      <div role="status" className="text-muted-foreground flex min-h-dvh items-center justify-center">
+      <div role="status" className="text-muted-foreground flex min-h-dvh items-center justify-center px-6 text-sm">
         {t("login.checking")}
       </div>
     );
   }
 
   return (
-    <div className="flex h-dvh">
+    <div className="flex min-h-dvh">
       {/* Left panel: Monolith Obsidian Blueprint Spine */}
-      <div className="hidden flex-col justify-between border-r border-[#252b36] bg-[#090b0e] p-10 text-[#eef1f6] lg:flex lg:w-[38%]">
+      <aside className="hidden flex-col justify-between border-r border-[#252b36] bg-[#090b0e] p-10 text-[#eef1f6] lg:flex lg:w-[38%]">
         <div className="flex items-center gap-3">
           <span className="flex size-9 items-center justify-center rounded-[6px] border border-[#394252] bg-[#111419] text-[#eef1f6]">
             <LiminwallMark size={20} />
           </span>
           <span className="font-mono text-sm font-semibold tracking-[0.12em]">LIMINWALL</span>
         </div>
-        <div className="space-y-4">
-          <div className="font-mono text-[11px] font-semibold tracking-[0.08em] text-[#7aa7ff]">
-            {"00 // SOVEREIGN DEFENSE CONSOLE"}
-          </div>
+        <div className="space-y-3">
+          <p className="font-mono text-xs font-medium tracking-[0.06em] text-[#7aa7ff]">SOVEREIGN DEFENSE CONSOLE</p>
           <p className="font-mono text-lg leading-snug font-semibold text-[#eef1f6]">
             Defense-First Operations. Fail-Closed Containment.
           </p>
-          <div className="grid grid-cols-5 gap-1.5 pt-2" aria-hidden="true">
-            <span className="h-1 bg-[#cbd5e1]" />
-            <span className="h-1 bg-[#7aa7ff]" />
-            <span className="h-1 bg-[#fb7185]" />
-            <span className="h-1 bg-[#fbbf24]" />
-            <span className="h-1 bg-[#f87171]" />
-          </div>
         </div>
-        <div className="font-mono text-[11px] text-[#94a0b2]">
-          RFC 0003 · RFC 0008 · RFC 0009 · NO HACK BACK
-        </div>
-      </div>
+        <p className="font-mono text-xs text-[#94a0b2] tabular-nums">
+          Defense-Only Default (RFC 0003 / RFC 0008 / RFC 0009)
+        </p>
+      </aside>
 
       {/* Right panel */}
-      <div className="bg-background flex w-full items-center justify-center p-8 lg:w-[62%]">
-        <div className="w-full max-w-md space-y-10 py-24 lg:py-32">
-          <div className="space-y-4 text-center">
-            <h2 className="text-2xl font-medium tracking-tight">{t("login.title")}</h2>
-            <p className="text-muted-foreground mx-auto max-w-xl">{t("login.welcome")}</p>
+      <div className="bg-background flex w-full items-center justify-center px-6 py-12 sm:px-8 lg:w-[62%]">
+        <div className="w-full max-w-md space-y-8">
+          <div className="space-y-3 text-center">
+            <div className="flex items-center justify-center gap-2.5 lg:hidden">
+              <span className="border-input bg-card text-foreground flex size-8 shrink-0 items-center justify-center rounded-[6px] border">
+                <LiminwallMark size={18} />
+              </span>
+              <span className="font-mono text-sm font-semibold tracking-[0.12em]">LIMINWALL</span>
+            </div>
+            <h1 className="text-2xl font-semibold tracking-tight">{t("login.title")}</h1>
+            <p className="text-muted-foreground mx-auto max-w-xl text-sm leading-relaxed">{t("login.welcome")}</p>
           </div>
-          <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+          <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col gap-4">
             <div className="space-y-1.5">
               <Label htmlFor="username">{t("login.username")}</Label>
-              <Input id="username" value="Liminwall" readOnly className="bg-muted text-muted-foreground" />
+              <Input
+                id="username"
+                value="Liminwall"
+                readOnly
+                className="bg-secondary text-muted-foreground dark:bg-secondary"
+              />
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="password">{t("login.password")}</Label>
@@ -167,7 +202,7 @@ export default function LoginPage() {
                     <button
                       type="button"
                       onClick={() => setTermsOpen(true)}
-                      className="text-primary mx-0.5 font-medium underline-offset-4 hover:underline"
+                      className="text-primary focus-visible:ring-ring mx-0.5 rounded-[4px] font-medium underline-offset-4 outline-none hover:underline focus-visible:ring-2"
                     >
                       {chunks}
                     </button>
@@ -175,7 +210,11 @@ export default function LoginPage() {
                 })}
               </Label>
             </div>
-            {error && <p className="text-destructive text-sm">{error}</p>}
+            {error ? (
+              <p role="alert" className="text-destructive text-sm [overflow-wrap:anywhere]">
+                {error}
+              </p>
+            ) : null}
             <Button type="submit" className="w-full" disabled={loading || !password || !agreed}>
               {loading ? t("login.submitting") : t("login.submit")}
             </Button>
@@ -184,119 +223,75 @@ export default function LoginPage() {
       </div>
 
       <Dialog open={termsOpen} onOpenChange={setTermsOpen}>
-        <DialogContent className="gap-0 p-0 sm:max-w-2xl">
-          <DialogHeader className="flex-row items-center gap-3 border-b px-6 py-4">
-            <div className="bg-primary/10 text-primary flex size-10 shrink-0 items-center justify-center rounded-lg">
-              <ShieldCheck className="size-5" />
+        <DialogContent className="gap-0 rounded-[8px] p-0 sm:max-w-2xl">
+          <DialogHeader className="border-border flex-row items-center gap-3 border-b px-6 py-4">
+            <div className="border-input bg-secondary flex size-9 shrink-0 items-center justify-center rounded-[6px] border text-[var(--accent-brand)]">
+              <ShieldCheck aria-hidden="true" className="size-4" />
             </div>
-            <div className="space-y-0.5">
+            <div className="min-w-0 space-y-0.5">
               <DialogTitle className="text-base">{t("terms.title")}</DialogTitle>
-              <p className="text-muted-foreground text-xs">{t("terms.meta")}</p>
+              <DialogDescription className="text-xs tabular-nums">{t("terms.meta")}</DialogDescription>
             </div>
           </DialogHeader>
 
           <div
             ref={termsBodyRef}
             onScroll={handleTermsScroll}
-            className="text-muted-foreground max-h-[60vh] space-y-5 overflow-y-auto px-6 py-5 text-sm leading-relaxed"
+            className="text-muted-foreground max-h-[60vh] [scrollbar-gutter:stable] space-y-5 overflow-y-auto px-6 py-5 text-sm leading-relaxed"
           >
-            <p className="bg-muted/40 text-foreground/80 rounded-lg border p-3">
+            <p className="border-border bg-secondary text-foreground rounded-[6px] border p-3.5 [overflow-wrap:anywhere]">
               {t("terms.intro")}
-              <span className="text-foreground font-medium"> {t("terms.introEmphasis")}</span>
+              <span className="font-semibold"> {t("terms.introEmphasis")}</span>
             </p>
 
-            <section className="space-y-1.5">
-              <h4 className="text-foreground flex items-center gap-2 font-medium">
-                <span className="bg-muted text-muted-foreground flex size-5 items-center justify-center rounded-md text-xs font-semibold">
-                  1
-                </span>
-                {t("terms.a1Title")}
-              </h4>
-              <p className="pl-7">{t("terms.a1Body")}</p>
-            </section>
+            <TermsArticle index={1} title={t("terms.a1Title")}>
+              {t("terms.a1Body")}
+            </TermsArticle>
 
-            <section className="space-y-1.5">
-              <h4 className="text-foreground flex items-center gap-2 font-medium">
-                <span className="bg-muted text-muted-foreground flex size-5 items-center justify-center rounded-md text-xs font-semibold">
-                  2
-                </span>
-                {t("terms.a2Title")}
-              </h4>
-              <p className="pl-7">{t("terms.a2Body")}</p>
-            </section>
+            <TermsArticle index={2} title={t("terms.a2Title")}>
+              {t("terms.a2Body")}
+            </TermsArticle>
 
             <section className="space-y-2">
-              <h4 className="text-destructive flex items-center gap-2 font-medium">
-                <span className="bg-destructive/10 text-destructive flex size-5 items-center justify-center rounded-md text-xs font-semibold">
+              <h3 className="flex items-center gap-2 font-medium text-[var(--tone-red)]">
+                <span className="border-input bg-card flex size-5 shrink-0 items-center justify-center rounded-[4px] border font-mono text-xs font-semibold text-[var(--tone-red)] tabular-nums">
                   3
                 </span>
-                <AlertTriangle className="size-4" />
-                {t("terms.a3Title")}
-              </h4>
-              <ul className="border-destructive/20 bg-destructive/5 text-foreground/80 marker:text-destructive/70 ml-7 list-decimal space-y-1.5 rounded-lg border p-3 pl-8">
+                <AlertTriangle aria-hidden="true" className="size-4 shrink-0" />
+                <span className="min-w-0 [overflow-wrap:anywhere]">{t("terms.a3Title")}</span>
+              </h3>
+              <ol className="border-input bg-card text-foreground ml-7 list-decimal space-y-1.5 rounded-[6px] border border-l-2 border-l-[var(--tone-red)] p-3.5 pl-8 marker:font-mono marker:text-[var(--tone-red)] marker:tabular-nums">
                 <li>{t("terms.a3Item1")}</li>
                 <li>{t("terms.a3Item2")}</li>
                 <li>{t("terms.a3Item3")}</li>
                 <li>{t("terms.a3Item4")}</li>
                 <li>{t("terms.a3Item5")}</li>
-              </ul>
+              </ol>
             </section>
 
-            <section className="space-y-1.5">
-              <h4 className="text-foreground flex items-center gap-2 font-medium">
-                <span className="bg-muted text-muted-foreground flex size-5 items-center justify-center rounded-md text-xs font-semibold">
-                  4
-                </span>
-                {t("terms.a4Title")}
-              </h4>
-              <p className="pl-7">{t("terms.a4Body")}</p>
-            </section>
+            <TermsArticle index={4} title={t("terms.a4Title")}>
+              {t("terms.a4Body")}
+            </TermsArticle>
 
-            <section className="space-y-1.5">
-              <h4 className="text-foreground flex items-center gap-2 font-medium">
-                <span className="bg-muted text-muted-foreground flex size-5 items-center justify-center rounded-md text-xs font-semibold">
-                  5
-                </span>
-                {t("terms.a5Title")}
-              </h4>
-              <p className="pl-7">{t("terms.a5Body")}</p>
-            </section>
+            <TermsArticle index={5} title={t("terms.a5Title")}>
+              {t("terms.a5Body")}
+            </TermsArticle>
 
-            <section className="space-y-1.5">
-              <h4 className="text-foreground flex items-center gap-2 font-medium">
-                <span className="bg-muted text-muted-foreground flex size-5 items-center justify-center rounded-md text-xs font-semibold">
-                  6
-                </span>
-                {t("terms.a6Title")}
-              </h4>
-              <p className="pl-7">
-                {t("terms.a6Body")}
-                <span className="text-foreground font-medium"> {t("terms.a6Emphasis")}</span>
-              </p>
-            </section>
+            <TermsArticle index={6} title={t("terms.a6Title")}>
+              {t("terms.a6Body")}
+              <span className="text-foreground font-medium"> {t("terms.a6Emphasis")}</span>
+            </TermsArticle>
 
-            <section className="space-y-1.5">
-              <h4 className="text-foreground flex items-center gap-2 font-medium">
-                <span className="bg-muted text-muted-foreground flex size-5 items-center justify-center rounded-md text-xs font-semibold">
-                  7
-                </span>
-                {t("terms.a7Title")}
-              </h4>
-              <p className="pl-7">{t("terms.a7Body")}</p>
-            </section>
+            <TermsArticle index={7} title={t("terms.a7Title")}>
+              {t("terms.a7Body")}
+            </TermsArticle>
 
-            <section className="space-y-1.5">
-              <h4 className="text-foreground flex items-center gap-2 font-medium">
-                <span className="bg-muted text-muted-foreground flex size-5 items-center justify-center rounded-md text-xs font-semibold">
-                  8
-                </span>
-                {t("terms.a8Title")}
-              </h4>
-              <p className="pl-7">{t("terms.a8Body")}</p>
-            </section>
+            <TermsArticle index={8} title={t("terms.a8Title")}>
+              {t("terms.a8Body")}
+            </TermsArticle>
           </div>
 
-          <DialogFooter className="mx-0 mb-0 flex-col items-stretch gap-2 rounded-b-xl px-6 sm:flex-row sm:items-center sm:justify-between">
+          <DialogFooter className="border-border bg-secondary mx-0 mb-0 flex-col items-stretch gap-2 rounded-b-[8px] border-t px-6 py-4 sm:flex-row sm:items-center sm:justify-between">
             <p className="text-muted-foreground text-xs">
               {readToEnd ? t("terms.footerRead") : t("terms.footerNotRead")}
             </p>

@@ -2,133 +2,59 @@
 
 import * as React from "react";
 
-import { DownloadIcon, RefreshCwIcon, SearchIcon, SquareIcon, WorkflowIcon, XIcon } from "lucide-react";
+import {
+  DownloadIcon,
+  RefreshCwIcon,
+  SearchIcon,
+  ShieldCheckIcon,
+  SquareIcon,
+  WorkflowIcon,
+  XIcon,
+} from "lucide-react";
 import { useTranslations } from "next-intl";
 
+import {
+  AgentCitations,
+  type AgentCitedEvent,
+  AgentObservationGroup,
+  BulletTextList,
+  preferredScrollBehavior,
+} from "@/components/finding-investigation-result";
+import { ExecutionStatusLine } from "@/components/instruments";
+import { StatusBadge } from "@/components/status-badge";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
+import { fmtDateTime } from "@/lib/format";
 import {
-  type InvestigationAgentObservation,
   type InvestigationAgentProgress,
   type InvestigationAgentRun,
   type InvestigationAgentRunEvent,
   type InvestigationAgentRunSummary,
   type InvestigationAgentStatus,
   investigationAgentApi,
-  isKnownLiminwallObservation,
 } from "@/lib/investigation-agent-api";
-import type { InvestigationCollection, InvestigationEvent, InvestigationEvidenceRecord } from "@/lib/investigation-api";
+import type { InvestigationCollection, InvestigationEvidenceRecord } from "@/lib/investigation-api";
 import { downloadSecurityJSON } from "@/lib/security-api";
+import { cn } from "@/lib/utils";
 
-type CitedEvent = { event: InvestigationEvent; query?: string };
+const active = (status: InvestigationAgentStatus) => status === "queued" || status === "running";
+const stageLabel = (stage: string) => (stage === "planner" || stage === "worker" ? stage : "runtime");
+const progress = (event: InvestigationAgentRunEvent): InvestigationAgentProgress | null =>
+  "summary" in event.payload ? event.payload : null;
 
-function active(status: InvestigationAgentStatus) {
-  return status === "queued" || status === "running";
-}
-
-function stageLabel(stage: string) {
-  if (stage === "planner") return "planner";
-  if (stage === "worker") return "worker";
-  return "runtime";
-}
-
-function progress(event: InvestigationAgentRunEvent): InvestigationAgentProgress | null {
-  return "summary" in event.payload ? event.payload : null;
-}
-
-function StringList({ items }: { items: string[] | null | undefined }) {
-  if (!items?.length) return null;
-  return (
-    <ul className="list-disc space-y-1 pl-5 text-sm leading-relaxed">
-      {items.map((item) => (
-        <li key={item}>{item}</li>
-      ))}
-    </ul>
-  );
-}
-
-function Citations({
-  refs,
-  evidence,
-  onSelect,
-}: {
-  refs: string[] | null | undefined;
-  evidence: Map<string, CitedEvent>;
-  onSelect: (event: CitedEvent) => void;
-}) {
-  const t = useTranslations("investigationAgent");
-  if (!refs?.length) return null;
-  return (
-    <div className="mt-2 flex flex-wrap gap-2">
-      {refs.map((ref) => {
-        const item = evidence.get(ref);
-        return item ? (
-          <Button
-            key={ref}
-            variant="outline"
-            size="sm"
-            className="h-auto max-w-full py-1 text-xs"
-            onClick={() => onSelect(item)}
-          >
-            <span className="truncate">
-              {item.event.file_name} · {t("line", { n: item.event.line })}
-            </span>
-          </Button>
-        ) : (
-          <span key={ref} className="break-all text-muted-foreground text-xs">
-            {t("unresolvedRef", { ref })}
-          </span>
-        );
-      })}
-    </div>
-  );
-}
-
-function ObservationGroup({
-  kind,
-  observations,
-  evidence,
-  onSelect,
-}: {
-  kind: InvestigationAgentObservation["kind"];
-  observations: InvestigationAgentObservation[];
-  evidence: Map<string, CitedEvent>;
-  onSelect: (event: CitedEvent) => void;
-}) {
-  const t = useTranslations("investigationAgent");
-  const titles = { observed: "observed", inferred: "inferred", insufficient_data: "unsupported" } as const;
-  const items = observations.filter((item) => item.kind === kind);
-  return (
-    <div className="space-y-3 rounded-lg border p-4">
-      <h4 className="font-medium text-sm">{t(titles[kind])}</h4>
-      {!items.length ? <p className="text-muted-foreground text-xs">{t("noClaims")}</p> : null}
-      {items.map((item) => (
-        <div key={item.id} className="space-y-2 border-t pt-3 text-sm first-of-type:border-t-0 first-of-type:pt-0">
-          <p className="whitespace-pre-wrap leading-relaxed">{item.summary}</p>
-          {isKnownLiminwallObservation(item) ? <Badge variant="secondary">{t("knownLiminwall")}</Badge> : null}
-          <Citations refs={item.evidence_refs} evidence={evidence} onSelect={onSelect} />
-          {item.alternatives?.length ? (
-            <div className="space-y-1 text-muted-foreground">
-              <p className="font-medium text-xs">{t("alternatives")}</p>
-              <StringList items={item.alternatives} />
-            </div>
-          ) : null}
-          {item.next_steps?.length ? (
-            <div className="space-y-1">
-              <p className="font-medium text-xs">{t("nextSteps")}</p>
-              <StringList items={item.next_steps} />
-            </div>
-          ) : null}
-        </div>
-      ))}
-    </div>
-  );
-}
+const SEARCH_FIELDS = [
+  ["source_ip", "sourceIP"],
+  ["user", "account"],
+  ["session", "session"],
+  ["path_contains", "pathContains"],
+  ["event_kind", "eventKind"],
+] as const;
 
 export function FindingInvestigationAgentPanel({
   findingId,
@@ -137,6 +63,7 @@ export function FindingInvestigationAgentPanel({
   pendingEvidence = false,
   apiClient = investigationAgentApi,
   standalone = false,
+  isPrimaryAction = true,
 }: {
   findingId: string;
   record: InvestigationEvidenceRecord;
@@ -144,6 +71,7 @@ export function FindingInvestigationAgentPanel({
   pendingEvidence?: boolean;
   apiClient?: typeof investigationAgentApi;
   standalone?: boolean;
+  isPrimaryAction?: boolean;
 }) {
   const t = useTranslations("investigationAgent");
   const ta = useTranslations("Aegis");
@@ -155,7 +83,7 @@ export function FindingInvestigationAgentPanel({
   const [error, setError] = React.useState("");
   const [exporting, setExporting] = React.useState(false);
   const [truncated, setTruncated] = React.useState(false);
-  const [selectedEvidence, setSelectedEvidence] = React.useState<CitedEvent | null>(null);
+  const [selectedEvidence, setSelectedEvidence] = React.useState<AgentCitedEvent | null>(null);
   const mounted = React.useRef(true);
   const selectedRun = React.useRef<string | null>(null);
   const generation = React.useRef(0);
@@ -227,8 +155,9 @@ export function FindingInvestigationAgentPanel({
   }, [runId, runStatus, busy, findingId, record.id, adopt, apiClient]);
 
   const start = async () => {
-    if (busy || readOnly || pendingEvidence || record.state === "stale" || runs.some((item) => active(item.status)))
+    if (busy || readOnly || pendingEvidence || record.state === "stale" || runs.some((item) => active(item.status))) {
       return;
+    }
     generation.current++;
     setBusy("start");
     setError("");
@@ -294,7 +223,7 @@ export function FindingInvestigationAgentPanel({
   };
 
   const evidence = React.useMemo(() => {
-    const index = new Map<string, CitedEvent>();
+    const index = new Map<string, AgentCitedEvent>();
     const add = (collection: InvestigationCollection) => {
       for (const event of collection.events ?? []) index.set(event.ref, { event, query: collection.query });
     };
@@ -304,63 +233,70 @@ export function FindingInvestigationAgentPanel({
     return index;
   }, [record.collection, run?.events, run?.result?.collections]);
 
-  const selectEvidence = (item: CitedEvent) => {
+  const selectEvidence = (item: AgentCitedEvent) => {
     setSelectedEvidence(item);
-    requestAnimationFrame(() => evidenceRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }));
+    requestAnimationFrame(() =>
+      evidenceRef.current?.scrollIntoView({ behavior: preferredScrollBehavior(), block: "nearest" }),
+    );
   };
+
   const trace = (run?.events ?? []).flatMap((entry) => {
     const item = progress(entry);
     return item ? [{ ...item, sequence: entry.sequence, created_at: entry.created_at }] : [];
   });
   const observations = run?.result?.observations ?? [
-    ...new Map(
-      trace.flatMap((item) => (item.observation ? [[item.observation.id, item.observation] as const] : [])),
-    ).values(),
+    ...new Map(trace.flatMap((i) => (i.observation ? [[i.observation.id, i.observation] as const] : []))).values(),
   ];
   const intents = run?.result?.intents ?? [
-    ...new Map(trace.flatMap((item) => (item.intent ? [[item.intent.id, item.intent] as const] : []))).values(),
+    ...new Map(trace.flatMap((i) => (i.intent ? [[i.intent.id, i.intent] as const] : []))).values(),
   ];
   const searches =
-    run?.result?.searches ??
-    (run?.events ?? []).flatMap((entry) => ("search" in entry.payload ? [entry.payload.search] : []));
+    run?.result?.searches ?? (run?.events ?? []).flatMap((e) => ("search" in e.payload ? [e.payload.search] : []));
   const usage = run?.result?.usage ?? run?.usage;
   const anyActive = runs.some((item) => active(item.status));
   const partial = run && ["budget_exhausted", "cancelled", "model_error", "interrupted"].includes(run.status);
 
   return (
-    <Card className="border-sky-500/40">
+    <Card>
       <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3">
         <div className="space-y-1.5">
           <CardTitle className="flex items-center gap-2">
-            <WorkflowIcon className="size-5 text-sky-500" />
+            <WorkflowIcon className="size-5 text-[var(--tone-blue)]" aria-hidden="true" />
             {standalone ? ta("defensive.aiTitle") : t("title")}
           </CardTitle>
           <CardDescription>{t("description")}</CardDescription>
         </div>
         <Button variant="outline" size="sm" onClick={() => void refresh()} disabled={!!busy}>
-          <RefreshCwIcon className={busy === "load" ? "animate-spin" : undefined} />
+          <RefreshCwIcon
+            className={busy === "load" ? "animate-spin motion-reduce:animate-none" : undefined}
+            aria-hidden="true"
+          />
           {t("refresh")}
         </Button>
       </CardHeader>
       <CardContent className="space-y-5">
-        <p className="text-sky-700 text-sm dark:text-sky-300">{t("flow")}</p>
-        <div className="space-y-2 rounded-lg bg-muted/40 p-4 text-sm">
-          <p className="font-medium">{t("record", { title: record.title || record.id })}</p>
-          <p className="text-muted-foreground text-xs">
-            {t("recordSavedAt", { at: new Date(record.created_at).toLocaleString() })}
+        <p className="border-border bg-secondary text-foreground rounded-[6px] border border-l-2 border-l-[var(--tone-blue)] px-3 py-2 text-xs leading-relaxed">
+          {t("flow")}
+        </p>
+
+        <div className="border-border bg-secondary space-y-1.5 rounded-[8px] border p-4 text-sm">
+          <p className="font-medium [overflow-wrap:anywhere]">{t("record", { title: record.title || record.id })}</p>
+          <p className="text-muted-foreground font-mono text-xs tabular-nums">
+            {t("recordSavedAt", { at: fmtDateTime(record.created_at) })}
           </p>
-          <p className="break-all">
+          <p className="font-mono text-xs [overflow-wrap:anywhere]">
             {t("scope")}: {record.scope.target}
             {record.scope.path_prefix}
           </p>
-          <p className="text-muted-foreground text-xs">
-            {new Date(record.scope.start).toLocaleString()} → {new Date(record.scope.end).toLocaleString()}
+          <p className="text-muted-foreground font-mono text-xs tabular-nums">
+            {fmtDateTime(record.scope.start)} → {fmtDateTime(record.scope.end)}
           </p>
           <p className="text-muted-foreground text-xs leading-relaxed">{t("scopeHelp")}</p>
           <p className="text-muted-foreground text-xs leading-relaxed">
             {t(record.source_kind === "splunk" ? "splunkHelp" : "fileHelp")}
           </p>
         </div>
+
         {error ? (
           <Alert variant="destructive">
             <AlertDescription>{error}</AlertDescription>
@@ -372,15 +308,16 @@ export function FindingInvestigationAgentPanel({
           </Alert>
         ) : null}
         {record.state === "stale" ? (
-          <Alert>
+          <Alert className="border-l-2 border-l-[var(--tone-amber)]">
             <AlertDescription>{t("stale")}</AlertDescription>
           </Alert>
         ) : null}
         {pendingEvidence && !readOnly ? (
-          <Alert>
+          <Alert className="border-l-2 border-l-[var(--tone-amber)]">
             <AlertDescription>{t("pendingEvidence")}</AlertDescription>
           </Alert>
         ) : null}
+
         <div className="space-y-3">
           <Label htmlFor={`${fieldId}-question`}>{t("question")}</Label>
           <Textarea
@@ -397,105 +334,138 @@ export function FindingInvestigationAgentPanel({
           </p>
           <div className="flex flex-wrap items-center gap-3">
             <Button
+              variant={isPrimaryAction ? "default" : "outline"}
               onClick={() => void start()}
               disabled={!!busy || anyActive || readOnly || pendingEvidence || record.state === "stale"}
             >
-              {busy === "start" ? <Spinner /> : <SearchIcon />}
+              {busy === "start" ? <Spinner aria-hidden="true" /> : <SearchIcon aria-hidden="true" />}
               {t(runs.length ? "again" : "start")}
             </Button>
             {run && active(run.status) ? (
               <Button variant="outline" onClick={() => void cancel()} disabled={!!busy || readOnly}>
-                {busy === "cancel" ? <Spinner /> : <SquareIcon />}
+                {busy === "cancel" ? <Spinner aria-hidden="true" /> : <SquareIcon aria-hidden="true" />}
                 {t("cancel")}
               </Button>
             ) : null}
           </div>
           <p className="text-muted-foreground text-xs">{t("budget")}</p>
         </div>
+
         <div className="space-y-2">
           <Label htmlFor={`${fieldId}-history`}>{t("history")}</Label>
           {runs.length ? (
-            <select
-              id={`${fieldId}-history`}
-              value={run?.id ?? ""}
-              onChange={(event) => void open(event.target.value)}
-              disabled={!!busy}
-              className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm disabled:opacity-50"
-            >
-              {runs.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {new Date(item.created_at).toLocaleString()} · {t(`status.${item.status}`)}
-                </option>
-              ))}
-            </select>
+            <Select value={run?.id ?? undefined} onValueChange={(value) => void open(value)} disabled={!!busy}>
+              <SelectTrigger id={`${fieldId}-history`} className="w-full font-mono text-xs tabular-nums">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {runs.map((item) => (
+                  <SelectItem key={item.id} value={item.id} className="font-mono text-xs tabular-nums">
+                    {fmtDateTime(item.created_at)} · {t(`status.${item.status}`)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           ) : (
             <p className="text-muted-foreground text-sm">{t("emptyHistory")}</p>
           )}
           {truncated ? <p className="text-muted-foreground text-xs">{t("historyTruncated")}</p> : null}
         </div>
+
         {run ? (
-          <div className="space-y-5 border-t pt-5">
+          <div className="border-border space-y-5 border-t pt-5">
+            {active(run.status) ? (
+              <ExecutionStatusLine
+                state={run.status === "queued" ? "waiting" : "active"}
+                phaseLabel={t(`status.${run.status}`)}
+                startedAt={run.created_at}
+                onStop={!readOnly && !busy ? () => void cancel() : undefined}
+                stopLabel={t("cancel")}
+                stopDisabled={!!busy || readOnly}
+                compact
+              />
+            ) : null}
+
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2" role="status">
-                {active(run.status) ? <Spinner /> : null}
-                <Badge variant={run.status === "completed" ? "default" : "secondary"}>
-                  {t(`status.${run.status}`)}
-                </Badge>
-                <span className="text-muted-foreground text-xs">{new Date(run.updated_at).toLocaleString()}</span>
+              <div className="flex flex-wrap items-center gap-2" role="status">
+                <StatusBadge domain="agentStatus" value={run.status} label={t(`status.${run.status}`)} dot />
+                <span className="text-muted-foreground font-mono text-xs tabular-nums">
+                  {fmtDateTime(run.updated_at)}
+                </span>
               </div>
               <Button variant="outline" size="sm" onClick={() => void exportRun()} disabled={exporting}>
-                {exporting ? <Spinner /> : <DownloadIcon />}
+                {exporting ? <Spinner aria-hidden="true" /> : <DownloadIcon aria-hidden="true" />}
                 {t("export")}
               </Button>
             </div>
-            {run.options.question ? <p className="whitespace-pre-wrap text-sm">{run.options.question}</p> : null}
+
+            {run.options.question ? (
+              <p className="text-sm [overflow-wrap:anywhere] whitespace-pre-wrap">{run.options.question}</p>
+            ) : null}
+
             {usage ? (
-              <div className="space-y-1 text-muted-foreground text-xs">
-                <p>{t("usage", { models: usage.model_calls ?? 0, queries: usage.queries ?? 0 })}</p>
-                <p>{t("tokens", { input: usage.input_tokens ?? 0, output: usage.output_tokens ?? 0 })}</p>
+              <div className="text-muted-foreground flex flex-wrap gap-x-4 gap-y-1 font-mono text-xs tabular-nums">
+                <span>{t("usage", { models: usage.model_calls ?? 0, queries: usage.queries ?? 0 })}</span>
+                <span>{t("tokens", { input: usage.input_tokens ?? 0, output: usage.output_tokens ?? 0 })}</span>
               </div>
             ) : null}
+
             {run.error ? (
               <Alert variant="destructive">
                 <AlertDescription>{run.error}</AlertDescription>
               </Alert>
             ) : null}
             {partial ? (
-              <Alert>
+              <Alert className="border-l-2 border-l-[var(--tone-amber)]">
                 <AlertDescription>{t("partial")}</AlertDescription>
               </Alert>
             ) : null}
+
             {intents.length ? (
-              <div className="space-y-3">
-                <h3 className="font-medium text-sm">{t("plan")}</h3>
-                {intents.map((item) => (
-                  <div key={item.id} className="space-y-2 rounded-lg border p-4 text-sm">
-                    <p className="font-medium">{item.hypothesis}</p>
-                    <p>{item.objective}</p>
-                    <p className="text-muted-foreground">{item.reason}</p>
-                    <Citations refs={item.evidence_refs} evidence={evidence} onSelect={selectEvidence} />
-                  </div>
-                ))}
+              <div className="space-y-2">
+                <h3 className="text-sm font-medium">{t("plan")}</h3>
+                <div className="border-border divide-border divide-y rounded-[8px] border">
+                  {intents.map((item) => (
+                    <div key={item.id} className="space-y-1.5 p-3.5 text-sm">
+                      <p className="font-medium [overflow-wrap:anywhere]">{item.hypothesis}</p>
+                      <p className="[overflow-wrap:anywhere]">{item.objective}</p>
+                      <p className="text-muted-foreground text-xs [overflow-wrap:anywhere]">{item.reason}</p>
+                      <AgentCitations refs={item.evidence_refs} evidence={evidence} onSelect={selectEvidence} />
+                    </div>
+                  ))}
+                </div>
               </div>
             ) : null}
-            <details className="rounded-lg border p-4" open={active(run.status)}>
-              <summary className="cursor-pointer font-medium text-sm">{t("progress")}</summary>
+
+            <details className="border-border rounded-[8px] border p-4" open={active(run.status)}>
+              <summary className="cursor-pointer text-sm font-medium">{t("progress")}</summary>
               {!trace.length ? (
-                <p className="mt-3 text-muted-foreground text-sm">{t(active(run.status) ? "waiting" : "noProgress")}</p>
+                <p className="text-muted-foreground mt-3 text-sm">{t(active(run.status) ? "waiting" : "noProgress")}</p>
               ) : null}
               <ol className="mt-3 space-y-3">
                 {trace.map((item) => (
-                  <li key={item.sequence} className="space-y-2 border-sky-500/30 border-l-2 pl-3">
+                  <li
+                    key={item.sequence}
+                    className={cn(
+                      "space-y-2 border-l-2 pl-3",
+                      item.is_error ? "border-l-[var(--tone-red)]" : "border-l-[var(--tone-blue)]",
+                    )}
+                  >
                     <div className="flex flex-wrap items-center gap-2 text-xs">
                       <Badge variant="outline">{t(stageLabel(item.stage))}</Badge>
-                      <span className="text-muted-foreground">{new Date(item.created_at).toLocaleTimeString()}</span>
+                      <span className="text-muted-foreground font-mono tabular-nums">
+                        {fmtDateTime(item.created_at, { hour: "2-digit", minute: "2-digit", second: "2-digit" })}
+                      </span>
                     </div>
                     <p
-                      className={`whitespace-pre-wrap text-sm leading-relaxed ${item.is_error ? "text-destructive" : ""}`}
+                      className={cn(
+                        "text-sm leading-relaxed [overflow-wrap:anywhere] whitespace-pre-wrap",
+                        item.is_error && "text-[var(--tone-red)]",
+                      )}
                     >
                       {item.summary}
                     </p>
-                    <Citations
+                    <AgentCitations
                       refs={
                         item.evidence_refs ??
                         item.observation?.evidence_refs ??
@@ -507,8 +477,10 @@ export function FindingInvestigationAgentPanel({
                     />
                     {item.detail ? (
                       <details>
-                        <summary className="cursor-pointer text-muted-foreground text-xs">{t("stepDetails")}</summary>
-                        <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted p-3 text-xs">
+                        <summary className="text-muted-foreground hover:text-foreground cursor-pointer text-xs">
+                          {t("stepDetails")}
+                        </summary>
+                        <pre className="border-border bg-secondary mt-2 max-h-64 overflow-auto rounded-[6px] border p-3 font-mono text-xs [overflow-wrap:anywhere] whitespace-pre-wrap">
                           {item.detail}
                         </pre>
                       </details>
@@ -517,16 +489,21 @@ export function FindingInvestigationAgentPanel({
                 ))}
               </ol>
             </details>
+
             {run.result || observations.length ? (
               <div className="space-y-4">
-                <h3 className="font-medium">{t("result")}</h3>
+                <h3 className="text-sm font-semibold">{t("result")}</h3>
                 {run.result?.summary ? (
-                  <p className="whitespace-pre-wrap text-sm leading-relaxed">{run.result.summary}</p>
+                  <p className="text-sm leading-relaxed [overflow-wrap:anywhere] whitespace-pre-wrap">
+                    {run.result.summary}
+                  </p>
                 ) : null}
-                <p className="text-muted-foreground text-xs leading-relaxed">{t("assessmentBoundary")}</p>
+                <div className="border-border bg-secondary text-foreground rounded-[6px] border border-l-2 border-l-[var(--tone-amber)] px-3 py-2 text-xs leading-relaxed">
+                  {t("assessmentBoundary")}
+                </div>
                 <div className="space-y-3">
                   {(["observed", "inferred", "insufficient_data"] as const).map((kind) => (
-                    <ObservationGroup
+                    <AgentObservationGroup
                       key={kind}
                       kind={kind}
                       observations={observations}
@@ -537,94 +514,93 @@ export function FindingInvestigationAgentPanel({
                 </div>
                 {run.result?.gaps?.length ? (
                   <div className="space-y-2">
-                    <h4 className="font-medium text-sm">{t("neededLogs")}</h4>
-                    <StringList items={run.result.gaps} />
+                    <h4 className="text-sm font-medium">{t("neededLogs")}</h4>
+                    <BulletTextList items={run.result.gaps} />
                   </div>
                 ) : null}
                 {run.result?.next_steps?.length ? (
                   <div className="space-y-2">
-                    <h4 className="font-medium text-sm">{t("nextSteps")}</h4>
-                    <StringList items={run.result.next_steps} />
+                    <h4 className="text-sm font-medium">{t("nextSteps")}</h4>
+                    <BulletTextList items={run.result.next_steps} />
                   </div>
                 ) : null}
               </div>
             ) : null}
+
             {searches.length ? (
-              <details className="rounded-lg border p-4">
-                <summary className="cursor-pointer font-medium text-sm">{t("queries")}</summary>
-                <div className="mt-3 space-y-3">
+              <details className="border-border rounded-[8px] border p-4">
+                <summary className="cursor-pointer text-sm font-medium">{t("queries")}</summary>
+                <div className="border-border bg-secondary divide-border mt-3 divide-y rounded-[6px] border">
                   {searches.map((search) => (
-                    <div key={JSON.stringify(search)} className="space-y-2 rounded-md bg-muted/40 p-3 text-xs">
+                    <div key={JSON.stringify(search)} className="space-y-1.5 p-3 text-xs">
                       <Badge variant="outline">{t(search.remote ? "remoteQuery" : "localQuery")}</Badge>
-                      <p className="break-all">
+                      <p className="font-mono [overflow-wrap:anywhere]">
                         {search.scope.target}
                         {search.scope.path_prefix}
                       </p>
-                      <p className="text-muted-foreground">
-                        {new Date(search.scope.start).toLocaleString()} → {new Date(search.scope.end).toLocaleString()}
+                      <p className="text-muted-foreground font-mono tabular-nums">
+                        {fmtDateTime(search.scope.start)} → {fmtDateTime(search.scope.end)}
                       </p>
-                      {search.source_ip ? (
-                        <p>
-                          {t("sourceIP")}: {search.source_ip}
-                        </p>
+                      {SEARCH_FIELDS.map(([field, labelKey]) =>
+                        search[field] ? (
+                          <p key={field} className="font-mono [overflow-wrap:anywhere]">
+                            {t(labelKey)}: {search[field]}
+                          </p>
+                        ) : null,
+                      )}
+                      {search.offset ? (
+                        <p className="font-mono tabular-nums">{t("offset", { n: search.offset })}</p>
                       ) : null}
-                      {search.user ? (
-                        <p>
-                          {t("account")}: {search.user}
-                        </p>
-                      ) : null}
-                      {search.session ? (
-                        <p>
-                          {t("session")}: {search.session}
-                        </p>
-                      ) : null}
-                      {search.path_contains ? (
-                        <p>
-                          {t("pathContains")}: {search.path_contains}
-                        </p>
-                      ) : null}
-                      {search.event_kind ? (
-                        <p>
-                          {t("eventKind")}: {search.event_kind}
-                        </p>
-                      ) : null}
-                      {search.offset ? <p>{t("offset", { n: search.offset })}</p> : null}
                     </div>
                   ))}
                 </div>
               </details>
             ) : null}
+
             {selectedEvidence ? (
-              <div ref={evidenceRef} className="scroll-mt-28 space-y-3 rounded-lg border border-sky-500/40 p-4">
-                <div className="flex items-start justify-between gap-3">
-                  <h4 className="font-medium text-sm">
-                    {t("evidence")}: {selectedEvidence.event.file_name} ·{" "}
-                    {t("line", { n: selectedEvidence.event.line })}
-                  </h4>
+              <div
+                ref={evidenceRef}
+                className="border-border bg-card scroll-mt-28 overflow-hidden rounded-[8px] border border-l-2 border-l-[var(--tone-green)]"
+              >
+                <div className="lw-spec-bar">
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <ShieldCheckIcon className="size-3.5 shrink-0 text-[var(--tone-green)]" aria-hidden="true" />
+                    <span className="text-foreground font-semibold [overflow-wrap:anywhere] tabular-nums">
+                      {t("evidence")}: {selectedEvidence.event.file_name} ·{" "}
+                      {t("line", { n: selectedEvidence.event.line })}
+                    </span>
+                    <span className="tabular-nums">{fmtDateTime(selectedEvidence.event.timestamp)}</span>
+                  </div>
                   <Button
                     variant="ghost"
-                    size="icon"
+                    size="icon-xs"
                     onClick={() => setSelectedEvidence(null)}
                     aria-label={t("closeEvidence")}
                   >
-                    <XIcon />
+                    <XIcon aria-hidden="true" />
                   </Button>
                 </div>
-                <p className="break-all text-muted-foreground text-xs">
-                  {selectedEvidence.event.ref} · {new Date(selectedEvidence.event.timestamp).toLocaleString()}
-                </p>
-                {selectedEvidence.event.known_liminwall ? <Badge variant="secondary">{t("knownLiminwall")}</Badge> : null}
-                <pre className="max-h-80 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted p-3 text-xs">
-                  {(selectedEvidence.event.raw ?? "") || t("noRaw")}
-                </pre>
-                {selectedEvidence.query ? (
-                  <div className="space-y-2">
-                    <p className="font-medium text-xs">{t("sourceQuery")}</p>
-                    <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted p-3 text-xs">
-                      {selectedEvidence.query}
-                    </pre>
+                <div className="space-y-3 p-4">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-muted-foreground font-mono text-xs [overflow-wrap:anywhere]">
+                      {selectedEvidence.event.ref}
+                    </span>
+                    {selectedEvidence.event.known_liminwall ? (
+                      <Badge variant="secondary">{t("knownLiminwall")}</Badge>
+                    ) : null}
                   </div>
-                ) : null}
+                  <pre className="border-border bg-secondary max-h-80 overflow-auto rounded-[6px] border p-3 font-mono text-xs [overflow-wrap:anywhere] whitespace-pre-wrap">
+                    {(selectedEvidence.event.raw ?? "") || t("noRaw")}
+                  </pre>
+                  {selectedEvidence.query ? (
+                    <div className="space-y-1.5">
+                      <p className="text-muted-foreground font-mono text-xs font-medium">{t("sourceQuery")}</p>
+                      <pre className="border-border bg-secondary max-h-48 overflow-auto rounded-[6px] border p-3 font-mono text-xs [overflow-wrap:anywhere] whitespace-pre-wrap">
+                        {selectedEvidence.query}
+                      </pre>
+                    </div>
+                  ) : null}
+                </div>
               </div>
             ) : null}
           </div>

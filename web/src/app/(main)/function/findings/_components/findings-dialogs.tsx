@@ -73,10 +73,14 @@ export function FindingsDialogs({
         <DialogContent>
           <DialogHeader>
             <DialogTitle>{t("deepen.title")}</DialogTitle>
-            <DialogDescription className="break-words">
+            <DialogDescription className="[overflow-wrap:anywhere]">
               {t("deepen.description", {
                 id: deepenFinding?.task_id ?? "",
-                name: (deepenFinding?.name ?? "") || (deepenFinding?.vulnclass ?? "") || (deepenFinding?.summary ?? "") || "",
+                name:
+                  (deepenFinding?.name ?? "") ||
+                  (deepenFinding?.vulnclass ?? "") ||
+                  (deepenFinding?.summary ?? "") ||
+                  "",
               })}
             </DialogDescription>
           </DialogHeader>
@@ -93,7 +97,7 @@ export function FindingsDialogs({
               />
               <FieldDescription className="flex justify-between gap-3">
                 <span>{t("deepen.hint")}</span>
-                <span className="shrink-0 tabular-nums">{deepenDescription.length} / 4000</span>
+                <span className="shrink-0 font-mono tabular-nums">{deepenDescription.length} / 4000</span>
               </FieldDescription>
             </Field>
           </FieldGroup>
@@ -109,7 +113,7 @@ export function FindingsDialogs({
               {t("common.cancel")}
             </Button>
             <Button onClick={submitDeepen} disabled={deepening || !deepenDescription.trim()}>
-              {deepening && <Spinner data-icon="inline-start" />}
+              {deepening && <Spinner data-icon="inline-start" aria-hidden="true" />}
               {t("deepen.submit")}
             </Button>
           </DialogFooter>
@@ -127,7 +131,7 @@ export function FindingsDialogs({
             <div className="flex flex-col gap-2">
               <span className="text-muted-foreground text-xs">{t("exportDialog.scopeLabel")}</span>
               <RadioGroup value={exportScope} onValueChange={(v) => setExportScope(v as typeof exportScope)}>
-                <label htmlFor="export-scope-filtered" className="flex items-center gap-2 text-sm">
+                <label htmlFor="export-scope-filtered" className="flex items-center gap-2 text-sm tabular-nums">
                   <RadioGroupItem id="export-scope-filtered" value="filtered" />{" "}
                   {t("exportDialog.scopeFiltered", { count: filteredTotal })}
                 </label>
@@ -136,7 +140,10 @@ export function FindingsDialogs({
                 </label>
                 <label
                   htmlFor="export-scope-selected"
-                  className={cn("flex items-center gap-2 text-sm", selectedIds.size === 0 && "text-muted-foreground")}
+                  className={cn(
+                    "flex items-center gap-2 text-sm tabular-nums",
+                    selectedIds.size === 0 && "text-muted-foreground",
+                  )}
                 >
                   <RadioGroupItem id="export-scope-selected" value="selected" disabled={selectedIds.size === 0} />
                   {t("exportDialog.scopeSelected", { count: selectedIds.size })}
@@ -168,7 +175,7 @@ export function FindingsDialogs({
               {t("common.cancel")}
             </Button>
             <Button onClick={doExport} disabled={exporting || (exportScope === "selected" && selectedIds.size === 0)}>
-              <DownloadIcon /> {exporting ? t("exportDialog.exporting") : t("exportDialog.submit")}
+              <DownloadIcon aria-hidden="true" /> {exporting ? t("exportDialog.exporting") : t("exportDialog.submit")}
             </Button>
           </DialogFooter>
         </DialogContent>

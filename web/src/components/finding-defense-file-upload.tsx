@@ -8,9 +8,11 @@ import { toast } from "sonner";
 
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
+import { fmtBytes } from "@/lib/format";
 import { type DefenseExecution, type DefenseFileConfig, securityApi } from "@/lib/security-api";
 
 const MAX_UPLOAD_BYTES = 4 * 1024 * 1024;
@@ -40,6 +42,7 @@ export function FindingDefenseFileUpload({
   readOnly,
   onRunningChange,
   onUploaded,
+  primaryAction = true,
 }: {
   findingId: string;
   execution: DefenseExecution;
@@ -47,6 +50,7 @@ export function FindingDefenseFileUpload({
   readOnly: boolean;
   onRunningChange: (running: boolean) => void;
   onUploaded: () => Promise<void>;
+  primaryAction?: boolean;
 }) {
   const t = useTranslations("purple.upload");
   const fieldId = React.useId();
@@ -123,26 +127,30 @@ export function FindingDefenseFileUpload({
     }
   };
 
+  const controlsDisabled = disabled || readOnly || reading || uploading;
+
   return (
-    <div className="flex flex-col gap-3 rounded-lg border border-violet-500/30 p-4">
-      <h4 className="font-medium">{t("title")}</h4>
-      <p className="text-sm text-muted-foreground">{t("description")}</p>
+    <div className="border-border bg-card flex flex-col gap-3 rounded-[8px] border border-l-2 border-l-[var(--tone-violet)] p-4">
+      <h4 className="text-sm font-medium">{t("title")}</h4>
+      <p className="text-muted-foreground text-sm">{t("description")}</p>
       {error ? (
         <Alert variant="destructive">
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       ) : null}
-      <details>
-        <summary className="cursor-pointer text-sm">{t("mappingSnapshot")}</summary>
+      <details className="bg-secondary rounded-[6px] p-3">
+        <summary className="cursor-pointer text-sm font-medium">{t("mappingSnapshot")}</summary>
         <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-xs">
           {(["timestamp_field", "correlation_field", "action_field", "event_id_field"] as const).map((key) => (
             <React.Fragment key={key}>
               <dt className="text-muted-foreground">{t(key)}</dt>
-              <dd className="break-all font-mono">{config[key]}</dd>
+              <dd className="font-mono [overflow-wrap:anywhere]">{config[key]}</dd>
             </React.Fragment>
           ))}
         </dl>
-        <p className="mt-3 text-xs text-muted-foreground">{t("correlationHelp", { id: execution.correlation_id })}</p>
+        <p className="text-muted-foreground mt-3 font-mono text-xs [overflow-wrap:anywhere]">
+          {t("correlationHelp", { id: execution.correlation_id })}
+        </p>
       </details>
       <form
         onSubmit={(event) => {
@@ -150,7 +158,7 @@ export function FindingDefenseFileUpload({
           void upload();
         }}
       >
-        <fieldset className="flex flex-col gap-4" disabled={disabled || readOnly || reading || uploading}>
+        <fieldset className="flex flex-col gap-4" disabled={controlsDisabled}>
           <div className="grid gap-4 sm:grid-cols-2">
             {(["audit", "alert"] as const).map((kind) => {
               const file = kind === "audit" ? auditFile : alertFile;
@@ -168,11 +176,11 @@ export function FindingDefenseFileUpload({
                       void readFile(selectedFile, kind);
                     }}
                   />
-                  <p className="text-xs text-muted-foreground">{t(`${kind}Help`)}</p>
+                  <p className="text-muted-foreground text-xs">{t(`${kind}Help`)}</p>
                   {file ? (
-                    <div className="flex items-center justify-between gap-2 rounded-md bg-muted p-2">
-                      <span className="min-w-0 break-all text-xs">
-                        {file.name} · {(file.bytes / 1024).toFixed(1)} KiB
+                    <div className="border-border bg-secondary flex items-center justify-between gap-2 rounded-[6px] border px-2.5 py-1.5">
+                      <span className="min-w-0 font-mono text-xs [overflow-wrap:anywhere] tabular-nums">
+                        {file.name} · {fmtBytes(file.bytes)}
                       </span>
                       <Button
                         type="button"
@@ -185,7 +193,7 @@ export function FindingDefenseFileUpload({
                           setCoverageComplete(false);
                         }}
                       >
-                        <XIcon />
+                        <XIcon aria-hidden="true" />
                       </Button>
                     </div>
                   ) : null}
@@ -193,15 +201,14 @@ export function FindingDefenseFileUpload({
               );
             })}
           </div>
-          <div className="flex items-start gap-2">
-            <input
+          <div className="flex items-start gap-2.5">
+            <Checkbox
               id={`${fieldId}-no-alerts`}
-              type="checkbox"
               className="mt-0.5"
               checked={noAlerts}
-              disabled={alertFile !== null}
-              onChange={(event) => {
-                setNoAlerts(event.target.checked);
+              disabled={controlsDisabled || alertFile !== null}
+              onCheckedChange={(checked) => {
+                setNoAlerts(checked === true);
                 setCoverageComplete(false);
               }}
             />
@@ -209,9 +216,7 @@ export function FindingDefenseFileUpload({
               {t("noAlerts")}
             </Label>
           </div>
-          {!alertFile && !noAlerts ? (
-            <p className="text-xs text-amber-700 dark:text-amber-300">{t("missingAlert")}</p>
-          ) : null}
+          {!alertFile && !noAlerts ? <p className="text-xs text-[var(--tone-amber)]">{t("missingAlert")}</p> : null}
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="flex flex-col gap-2">
               <Label htmlFor={`${fieldId}-from`}>{t("coverageStart")}</Label>
@@ -220,6 +225,7 @@ export function FindingDefenseFileUpload({
                 type="datetime-local"
                 step="1"
                 required
+                className="tabular-nums"
                 value={coverageStart}
                 onChange={(event) => {
                   setCoverageStart(event.target.value);
@@ -234,6 +240,7 @@ export function FindingDefenseFileUpload({
                 type="datetime-local"
                 step="1"
                 required
+                className="tabular-nums"
                 value={coverageEnd}
                 onChange={(event) => {
                   setCoverageEnd(event.target.value);
@@ -242,24 +249,31 @@ export function FindingDefenseFileUpload({
               />
             </div>
           </div>
-          <p className="text-xs text-muted-foreground">{t("periodHelp")}</p>
-          <div className="flex items-start gap-2">
-            <input
+          <p className="text-muted-foreground text-xs">{t("periodHelp")}</p>
+          <div className="flex items-start gap-2.5">
+            <Checkbox
               id={`${fieldId}-complete`}
-              type="checkbox"
               className="mt-0.5"
               checked={coverageComplete}
-              onChange={(event) => setCoverageComplete(event.target.checked)}
+              disabled={controlsDisabled}
+              onCheckedChange={(checked) => setCoverageComplete(checked === true)}
             />
             <Label htmlFor={`${fieldId}-complete`} className="leading-relaxed">
               {t("coverageComplete")}
             </Label>
           </div>
-          <p className="text-xs text-muted-foreground">{t("attestation")}</p>
-          <p className="text-xs text-muted-foreground">{t("limits", { n: (totalBytes / 1024).toFixed(1) })}</p>
-          <p className="text-xs text-muted-foreground">{t("privacy")}</p>
-          <Button type="submit" className="self-start" disabled={!auditFile || totalBytes > MAX_UPLOAD_BYTES}>
-            {uploading || reading ? <Spinner /> : <UploadIcon />}
+          <p className="text-muted-foreground text-xs">{t("attestation")}</p>
+          <p className="text-muted-foreground font-mono text-xs tabular-nums">
+            {t("limits", { n: (totalBytes / 1024).toFixed(1) })}
+          </p>
+          <p className="text-muted-foreground text-xs">{t("privacy")}</p>
+          <Button
+            type="submit"
+            variant={primaryAction ? "default" : "outline"}
+            className="self-start"
+            disabled={!auditFile || totalBytes > MAX_UPLOAD_BYTES}
+          >
+            {uploading || reading ? <Spinner aria-hidden="true" /> : <UploadIcon aria-hidden="true" />}
             {t("submit")}
           </Button>
         </fieldset>

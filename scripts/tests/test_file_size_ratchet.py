@@ -16,24 +16,17 @@ ROOT = Path(__file__).resolve().parents[2]
 MAX_NEW_FILE_LINES = 800
 SOURCE_EXTS = {".go", ".rs", ".ts", ".tsx", ".js", ".mjs", ".py"}
 
-# ベースライン実測（2026-12-24 時点 55 件 → Wave 1 で 51 件 → Wave 2 で 38 件 → Wave 3 で 33 件 → Wave 5 で 21 件、1,000 行超は 0 件）。各 Wave の分割完了ごとに削減する。
+# ベースライン実測（2026-12-24 時点 55 件 → Wave 1 で 51 件 → Wave 2 で 38 件 → Wave 3 で 33 件 → Wave 5 で 21 件 → Web UI 全面刷新で 14 件、web/src の 800 行超は 0 件）。各 Wave の分割完了ごとに削減する。
 LEGACY_LINE_BUDGETS: dict[str, int] = {
-    "web/src/app/(main)/system/llm/page.tsx": 983,
-    "web/src/app/(main)/system/tools/page.tsx": 962,
-    "web/src/components/transcript.tsx": 962,
-    "web/src/components/approval-records.tsx": 960,
     "web/scripts/ui-audit.mjs": 963,
     "internal/core/server/orchestration.go": 954,
     "internal/core/db/closedloop_live.go": 928,
     "internal/containment/intercept/intercept.go": 923,
     "detections/triage/liminwall_host_triage.py": 911,
     "internal/core/server/conversations.go": 907,
-    "web/src/app/(main)/system/intercept/page.tsx": 902,
     "internal/containment/launcher/launcher.go": 869,
     "internal/core/db/task_archives_restore.go": 863,
-    "web/src/components/finding-defense-execution-panel.tsx": 847,
     "internal/containment/runner/runner_linux.go": 841,
-    "web/src/app/(main)/function/traffic/page.tsx": 837,
     "internal/core/db/purple_execution.go": 833,
     "internal/core/server/customtool.go": 820,
     "internal/core/db/findings.go": 816,

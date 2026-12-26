@@ -5,7 +5,7 @@ import * as React from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 
-import { ArrowUpRightIcon, FileSearchIcon, PlusIcon, RefreshCwIcon, SearchIcon, UploadIcon, XIcon } from "lucide-react";
+import { ArrowUpRightIcon, FileSearchIcon, PlusIcon, RefreshCwIcon } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
 
@@ -16,10 +16,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Spinner } from "@/components/ui/spinner";
-import { Textarea } from "@/components/ui/textarea";
+import { OFFENSIVE } from "@/config/app-config";
 import { HttpError } from "@/lib/api";
 import {
   type DefensiveCase,
@@ -35,13 +33,22 @@ import {
 } from "@/lib/investigation-api";
 import { investigationMappingForSource } from "@/lib/investigation-mapping";
 import { downloadSecurityJSON, type SecuritySource, securityApi } from "@/lib/security-api";
+import { cn } from "@/lib/utils";
+
+import { DefensiveCaseForm, type LoadedFile } from "./_components/defensive-case-form";
 
 const MAX_BYTES = 8 * 1024 * 1024;
-const SELECT_CLASS = "h-9 w-full rounded-md border border-input bg-background px-3 text-sm disabled:opacity-50";
-type LoadedFile = { name: string; content: string; bytes: number };
+
 function localTime(time: number) {
   const date = new Date(time);
   return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 19);
+}
+
+function preferredScrollBehavior(): ScrollBehavior {
+  if (typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    return "auto";
+  }
+  return "smooth";
 }
 
 function DefensivePageContent() {
@@ -49,7 +56,6 @@ function DefensivePageContent() {
   const ta = useTranslations("Aegis");
   const params = useSearchParams();
   const queryCase = params.get("case");
-  const fieldId = React.useId();
   const [cases, setCases] = React.useState<DefensiveCaseSummary[]>([]);
   const [total, setTotal] = React.useState<number | null>(null);
   const [truncated, setTruncated] = React.useState(false);
@@ -127,6 +133,7 @@ function DefensivePageContent() {
     } else setSourceError((results[1].reason as Error).message);
     setBusy(null);
   }, [queryCase]);
+
   React.useEffect(() => {
     void load();
     return () => {
@@ -182,6 +189,7 @@ function DefensivePageContent() {
       target_scope_confirmed: sourceKind === "file" && targetScopeConfirmed,
     };
   };
+
   const handleError = async (caught: unknown) => {
     if (caught instanceof HttpError && caught.status === 409) {
       setPreview(null);
@@ -189,6 +197,7 @@ function DefensivePageContent() {
       setError(ta("defensive.conflict"));
     } else setError((caught as Error).message);
   };
+
   const readFiles = async (chosen: FileList | null) => {
     if (!chosen?.length) return;
     const additions = Array.from(chosen);
@@ -223,6 +232,7 @@ function DefensivePageContent() {
       setBusy(null);
     }
   };
+
   const previewQuery = async () => {
     if (busy) return;
     setError("");
@@ -238,6 +248,7 @@ function DefensivePageContent() {
       setBusy(null);
     }
   };
+
   const create = async () => {
     if (busy) return;
     setError("");
@@ -267,13 +278,16 @@ function DefensivePageContent() {
       } catch {
         setError(t("historyRefreshError"));
       }
-      requestAnimationFrame(() => resultRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
+      requestAnimationFrame(() =>
+        resultRef.current?.scrollIntoView({ behavior: preferredScrollBehavior(), block: "start" }),
+      );
     } catch (caught) {
       await handleError(caught);
     } finally {
       setBusy(null);
     }
   };
+
   const openRecord = async (id: string) => {
     const seq = ++requestSeq.current;
     setBusy("record");
@@ -284,13 +298,16 @@ function DefensivePageContent() {
       setRecord(next);
       setNewMode(false);
       setPendingEvidence(false);
-      requestAnimationFrame(() => resultRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
+      requestAnimationFrame(() =>
+        resultRef.current?.scrollIntoView({ behavior: preferredScrollBehavior(), block: "start" }),
+      );
     } catch (caught) {
       if (seq === requestSeq.current) setError((caught as Error).message);
     } finally {
       if (seq === requestSeq.current) setBusy(null);
     }
   };
+
   const exportRecord = async () => {
     if (!record || exporting) return;
     setExporting(true);
@@ -302,367 +319,160 @@ function DefensivePageContent() {
       setExporting(false);
     }
   };
+
   const changeMode = (next: "file" | "splunk") => {
     setSourceKind(next);
     setPreview(null);
     setCoverageConfirmed(false);
     setTargetScopeConfirmed(false);
+    setPendingEvidence(true);
     setMapping((current) => investigationMappingForSource(current, sourceKind, next));
   };
+
+  const selectSource = (id: string) => {
+    setSourceId(id);
+    setPendingEvidence(true);
+    const source = sources.find((item) => item.id === id);
+    setSourcetypes(
+      Array.from(new Set([source?.config.audit_sourcetype, source?.config.alert_sourcetype].filter(Boolean))).join(
+        ", ",
+      ),
+    );
+  };
+
   const visibleCases = cases.filter((item) =>
     `${item.title} ${item.summary} ${item.scope.target}`.toLowerCase().includes(filter.toLowerCase()),
   );
+
   return (
-    <div className="mx-auto flex w-full max-w-6xl flex-col gap-5 p-4 md:p-6">
+    <div className="mx-auto flex w-full max-w-6xl min-w-0 flex-col gap-5">
+      {/* Build Boundary Spec Bar */}
+      <div className="lw-spec-bar border-border rounded-[8px] border">
+        <span className="text-foreground inline-flex items-center gap-2 font-semibold">
+          <span
+            aria-hidden="true"
+            className="lw-pip"
+            style={{ ["--badge-accent" as string]: OFFENSIVE ? "var(--ice-black)" : "var(--accent-brand)" }}
+          />
+          <span>{OFFENSIVE ? "FULL BUILD · RFC 0004" : "DEFENSE-ONLY · RFC 0003"}</span>
+        </span>
+        <span>DEFENSIVE_INVESTIGATION · RFC 0001</span>
+      </div>
+
+      {/* Header */}
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="space-y-2">
-          <Badge variant="outline">Defensive</Badge>
+        <div className="min-w-0 space-y-1.5">
           <h1 className="text-2xl font-semibold tracking-tight">{ta("defensive.title")}</h1>
           <p className="text-muted-foreground max-w-3xl text-sm leading-relaxed">{ta("defensive.description")}</p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex shrink-0 gap-2">
           <Button size="sm" variant="outline" onClick={() => void load()} disabled={!!busy}>
-            <RefreshCwIcon className={busy === "load" ? "animate-spin" : ""} />
+            <RefreshCwIcon className={busy === "load" ? "animate-spin" : ""} aria-hidden="true" />
             {ta("refresh")}
           </Button>
-          <Button size="sm" onClick={() => setNewMode(true)} disabled={!!busy}>
-            <PlusIcon />
+          <Button
+            size="sm"
+            variant={newMode ? "outline" : "default"}
+            onClick={() => setNewMode(true)}
+            disabled={!!busy}
+          >
+            <PlusIcon aria-hidden="true" />
             {ta("defensive.newCase")}
           </Button>
         </div>
       </div>
+
       {error ? (
         <Alert variant="destructive">
-          <AlertDescription>{error}</AlertDescription>
+          <AlertDescription className="[overflow-wrap:anywhere]">{error}</AlertDescription>
         </Alert>
       ) : null}
-      <div className="border-border bg-card rounded-[8px] border border-l-2 border-l-[var(--accent-brand)] p-4">
+
+      <div className="border-border bg-card rounded-[8px] border p-4">
         <p className="text-foreground text-sm font-medium">{ta("defensive.flow")}</p>
         <p className="text-muted-foreground mt-1 text-xs leading-relaxed">{ta("defensive.boundary")}</p>
       </div>
+
       {newMode ? (
-        <Card>
-          <CardHeader className="flex flex-row items-start justify-between gap-3">
-            <div className="space-y-1.5">
-              <CardTitle className="flex items-center gap-2">
-                <UploadIcon className="size-4 text-[var(--accent-brand)]" />
-                {ta("defensive.prepareTitle")}
-              </CardTitle>
-              <CardDescription>{ta("defensive.prepareHelp")}</CardDescription>
-            </div>
-            {cases.length ? (
-              <Button size="icon" variant="ghost" onClick={() => setNewMode(false)} aria-label={ta("close")}>
-                <XIcon />
-              </Button>
-            ) : null}
-          </CardHeader>
-          <CardContent>
-            <fieldset
-              disabled={!!busy}
-              onChangeCapture={() => setPendingEvidence(true)}
-              className="space-y-5 disabled:opacity-70"
-            >
-              <div className="grid gap-4 md:grid-cols-2">
-                <div className="space-y-2">
-                  <Label htmlFor={`${fieldId}-title`}>{t("caseTitle")}</Label>
-                  <Input
-                    id={`${fieldId}-title`}
-                    value={title}
-                    onChange={(event) => setTitle(event.target.value)}
-                    maxLength={200}
-                    placeholder={t("titlePlaceholder")}
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor={`${fieldId}-mode`}>{t("source")}</Label>
-                  <select
-                    id={`${fieldId}-mode`}
-                    className={SELECT_CLASS}
-                    value={sourceKind}
-                    onChange={(event) => changeMode(event.target.value as "file" | "splunk")}
-                  >
-                    <option value="file">{t("fileSource")}</option>
-                    <option value="splunk">{t("splunkSource")}</option>
-                  </select>
-                </div>
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor={`${fieldId}-question`}>{t("question")}</Label>
-                <Textarea
-                  id={`${fieldId}-question`}
-                  value={question}
-                  onChange={(event) => setQuestion(event.target.value)}
-                  maxLength={4000}
-                  rows={2}
-                  placeholder={t("questionPlaceholder")}
-                />
-                <p className="text-muted-foreground text-xs">{t("questionHelp")}</p>
-              </div>
-              <div className="grid gap-4 md:grid-cols-2">
-                <div className="space-y-2">
-                  <Label htmlFor={`${fieldId}-target`}>{t("target")}</Label>
-                  <Input
-                    id={`${fieldId}-target`}
-                    value={target}
-                    onChange={(event) => {
-                      setTarget(event.target.value);
-                      setTargetScopeConfirmed(false);
-                      setCoverageConfirmed(false);
-                    }}
-                    placeholder={t("targetPlaceholder")}
-                  />
-                  <p className="text-muted-foreground text-xs">{t("targetHelp")}</p>
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor={`${fieldId}-path`}>{t("pathPrefix")}</Label>
-                  <Input
-                    id={`${fieldId}-path`}
-                    value={pathPrefix}
-                    onChange={(event) => {
-                      setPathPrefix(event.target.value);
-                      setCoverageConfirmed(false);
-                    }}
-                    placeholder="/ftp"
-                  />
-                  <p className="text-muted-foreground text-xs">{t("pathHelp")}</p>
-                </div>
-              </div>
-              <div className="grid gap-4 md:grid-cols-2">
-                <div className="space-y-2">
-                  <Label htmlFor={`${fieldId}-start`}>{t("start")}</Label>
-                  <Input
-                    id={`${fieldId}-start`}
-                    type="datetime-local"
-                    step="1"
-                    value={start}
-                    onChange={(event) => {
-                      setStart(event.target.value);
-                      setCoverageConfirmed(false);
-                    }}
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor={`${fieldId}-end`}>{t("end")}</Label>
-                  <Input
-                    id={`${fieldId}-end`}
-                    type="datetime-local"
-                    step="1"
-                    value={end}
-                    onChange={(event) => {
-                      setEnd(event.target.value);
-                      setCoverageConfirmed(false);
-                    }}
-                  />
-                </div>
-              </div>
-              <p className="text-muted-foreground text-xs">{t("timeHelp")}</p>
-              {sourceKind === "file" ? (
-                <div className="space-y-4 rounded-lg border p-4">
-                  <div className="space-y-2">
-                    <Label htmlFor={`${fieldId}-label`}>{t("fileLabel")}</Label>
-                    <Input
-                      id={`${fieldId}-label`}
-                      value={fileLabel}
-                      onChange={(event) => setFileLabel(event.target.value)}
-                      maxLength={120}
-                      placeholder={t("fileLabelPlaceholder")}
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <Label htmlFor={`${fieldId}-files`}>{t("files")}</Label>
-                    <Input
-                      id={`${fieldId}-files`}
-                      type="file"
-                      multiple
-                      accept=".json,.jsonl,.ndjson,.csv,application/json,text/csv"
-                      onChange={(event) => {
-                        void readFiles(event.target.files);
-                        event.target.value = "";
-                      }}
-                    />
-                    <p className="text-muted-foreground text-xs leading-relaxed">
-                      {t("fileLimits", { n: Math.ceil(totalBytes / 1024) })}
-                    </p>
-                  </div>
-                  {files.length ? (
-                    <div className="space-y-2">
-                      {files.map((file) => (
-                        <div
-                          key={file.name}
-                          className="bg-muted/50 flex items-center justify-between gap-2 rounded-md px-3 py-2"
-                        >
-                          <span className="min-w-0 truncate text-sm">
-                            {file.name}{" "}
-                            <span className="text-muted-foreground text-xs">({Math.ceil(file.bytes / 1024)} KiB)</span>
-                          </span>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon"
-                            aria-label={t("removeFile", { name: file.name })}
-                            onClick={() => {
-                              setPendingEvidence(true);
-                              setFiles((current) => current.filter((item) => item.name !== file.name));
-                              setCoverageConfirmed(false);
-                              setTargetScopeConfirmed(false);
-                            }}
-                          >
-                            <XIcon />
-                          </Button>
-                        </div>
-                      ))}
-                    </div>
-                  ) : null}
-                  <label className="flex items-start gap-2 text-sm leading-relaxed">
-                    <input
-                      type="checkbox"
-                      className="mt-1"
-                      checked={coverageConfirmed}
-                      onChange={(event) => setCoverageConfirmed(event.target.checked)}
-                    />
-                    <span>{t("confirmCoverage")}</span>
-                  </label>
-                  <label className="flex items-start gap-2 text-sm leading-relaxed">
-                    <input
-                      type="checkbox"
-                      className="mt-1"
-                      checked={targetScopeConfirmed}
-                      onChange={(event) => setTargetScopeConfirmed(event.target.checked)}
-                    />
-                    <span>{t("confirmTarget")}</span>
-                  </label>
-                  <p className="text-muted-foreground text-xs leading-relaxed">{t("attestationHelp")}</p>
-                </div>
-              ) : (
-                <div className="space-y-4 rounded-lg border p-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <Label htmlFor={`${fieldId}-splunk`}>{t("splunkConnection")}</Label>
-                    <Link
-                      href="/function/purple/sources/"
-                      className="inline-flex items-center gap-1 text-xs underline underline-offset-2"
-                    >
-                      {t("manageSources")}
-                      <ArrowUpRightIcon className="size-3" />
-                    </Link>
-                  </div>
-                  {sourceError ? (
-                    <Alert variant="destructive">
-                      <AlertDescription>{sourceError}</AlertDescription>
-                    </Alert>
-                  ) : null}
-                  <select
-                    id={`${fieldId}-splunk`}
-                    className={SELECT_CLASS}
-                    value={sourceId}
-                    onChange={(event) => {
-                      const id = event.target.value;
-                      setSourceId(id);
-                      const source = sources.find((item) => item.id === id);
-                      setSourcetypes(
-                        Array.from(
-                          new Set([source?.config.audit_sourcetype, source?.config.alert_sourcetype].filter(Boolean)),
-                        ).join(", "),
-                      );
-                    }}
-                  >
-                    <option value="">{t("chooseSource")}</option>
-                    {sources.map((source) => (
-                      <option key={source.id} value={source.id} disabled={!source.enabled || !source.credential_set}>
-                        {source.name}
-                        {!source.enabled || !source.credential_set ? ` · ${t("unavailableSource")}` : ""}
-                      </option>
-                    ))}
-                  </select>
-                  {!sources.length ? <p className="text-muted-foreground text-sm">{t("noSources")}</p> : null}
-                  <div className="space-y-2">
-                    <Label htmlFor={`${fieldId}-sourcetypes`}>{t("sourcetypes")}</Label>
-                    <Input
-                      id={`${fieldId}-sourcetypes`}
-                      value={sourcetypes}
-                      onChange={(event) => setSourcetypes(event.target.value)}
-                    />
-                    <p className="text-muted-foreground text-xs">{t("sourcetypesHelp")}</p>
-                  </div>
-                  <p className="text-muted-foreground text-xs leading-relaxed">{t("splunkHelp")}</p>
-                  <p className="text-sm leading-relaxed">{t("splunkTargetMappingHelp", { field: mapping.target })}</p>
-                </div>
-              )}
-              <details className="rounded-lg border p-4">
-                <summary className="cursor-pointer text-sm font-medium">{t("mapping")}</summary>
-                <p className="text-muted-foreground mt-3 text-xs leading-relaxed">{t("mappingHelp")}</p>
-                <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                  {(Object.keys(mapping) as (keyof InvestigationMapping)[]).map((key) => (
-                    <div key={key} className="space-y-1.5">
-                      <Label htmlFor={`${fieldId}-map-${key}`}>{t(`fields.${key}`)}</Label>
-                      <Input
-                        id={`${fieldId}-map-${key}`}
-                        value={mapping[key]}
-                        onChange={(event) => {
-                          setMapping((current) => ({ ...current, [key]: event.target.value }));
-                          setCoverageConfirmed(false);
-                          setTargetScopeConfirmed(false);
-                        }}
-                        maxLength={128}
-                      />
-                    </div>
-                  ))}
-                </div>
-                <p className="text-muted-foreground mt-3 text-xs leading-relaxed">{t("actionHelp")}</p>
-              </details>
-              {sourceKind === "splunk" ? (
-                <div className="space-y-3">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => void previewQuery()}
-                    disabled={!selectedSource?.enabled || !selectedSource.credential_set}
-                  >
-                    {busy === "preview" ? <Spinner /> : <SearchIcon />}
-                    {t("preview")}
-                  </Button>
-                  {validPreview ? (
-                    <div className="space-y-2 rounded-lg border border-sky-500/30 p-4">
-                      <p className="text-xs font-medium">{t("previewReady")}</p>
-                      <pre className="bg-muted overflow-auto rounded-md p-3 text-xs break-all whitespace-pre-wrap">
-                        {validPreview.query}
-                      </pre>
-                      <p className="text-muted-foreground text-xs">
-                        {t("previewHelp", { revision: validPreview.source_revision })}
-                      </p>
-                    </div>
-                  ) : (
-                    <p className="text-muted-foreground text-xs">{t("previewRequired")}</p>
-                  )}
-                </div>
-              ) : null}
-              <div className="flex flex-wrap items-center gap-3">
-                <Button
-                  type="button"
-                  onClick={() => void create()}
-                  disabled={sourceKind === "file" ? !files.length || !fileLabel.trim() : !validPreview}
-                >
-                  {busy === "create" ? <Spinner /> : <UploadIcon />}
-                  {t(sourceKind === "file" ? "analyzeFile" : "analyzeSplunk")}
-                </Button>
-                <p className="text-muted-foreground text-xs">{t("privacy")}</p>
-              </div>
-            </fieldset>
-            {busy === "create" ? (
-              <p role="status" className="text-muted-foreground mt-4 flex items-center gap-2 text-sm">
-                <Spinner />
-                {t(sourceKind === "splunk" ? "searching" : "analyzing")}
-              </p>
-            ) : null}
-          </CardContent>
-        </Card>
+        <DefensiveCaseForm
+          busy={busy}
+          hasCases={cases.length > 0}
+          sourceKind={sourceKind}
+          onChangeMode={changeMode}
+          sourceId={sourceId}
+          onSelectSource={selectSource}
+          sources={sources}
+          selectedSource={selectedSource}
+          sourceError={sourceError}
+          sourcetypes={sourcetypes}
+          setSourcetypes={setSourcetypes}
+          title={title}
+          setTitle={setTitle}
+          question={question}
+          setQuestion={setQuestion}
+          target={target}
+          onChangeTarget={(value) => {
+            setTarget(value);
+            setTargetScopeConfirmed(false);
+            setCoverageConfirmed(false);
+          }}
+          pathPrefix={pathPrefix}
+          onChangePathPrefix={(value) => {
+            setPathPrefix(value);
+            setCoverageConfirmed(false);
+          }}
+          start={start}
+          onChangeStart={(value) => {
+            setStart(value);
+            setCoverageConfirmed(false);
+          }}
+          end={end}
+          onChangeEnd={(value) => {
+            setEnd(value);
+            setCoverageConfirmed(false);
+          }}
+          mapping={mapping}
+          onChangeMapping={(key, value) => {
+            setMapping((current) => ({ ...current, [key]: value }));
+            setCoverageConfirmed(false);
+            setTargetScopeConfirmed(false);
+          }}
+          fileLabel={fileLabel}
+          setFileLabel={setFileLabel}
+          files={files}
+          totalBytes={totalBytes}
+          onReadFiles={readFiles}
+          onRemoveFile={(name) => {
+            setPendingEvidence(true);
+            setFiles((current) => current.filter((item) => item.name !== name));
+            setCoverageConfirmed(false);
+            setTargetScopeConfirmed(false);
+          }}
+          coverageConfirmed={coverageConfirmed}
+          onChangeCoverageConfirmed={(checked) => {
+            setCoverageConfirmed(checked);
+            setPendingEvidence(true);
+          }}
+          targetScopeConfirmed={targetScopeConfirmed}
+          onChangeTargetScopeConfirmed={(checked) => {
+            setTargetScopeConfirmed(checked);
+            setPendingEvidence(true);
+          }}
+          validPreview={validPreview}
+          onPreviewQuery={previewQuery}
+          onCreate={create}
+          onClose={() => setNewMode(false)}
+          onMarkPending={() => setPendingEvidence(true)}
+        />
       ) : null}
-      <Card>
+
+      <Card className="min-w-0">
         <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3">
-          <div className="space-y-1.5">
-            <CardTitle className="text-base">
-              {ta("defensive.history")}
+          <div className="min-w-0 space-y-1.5">
+            <CardTitle className="flex flex-wrap items-center gap-2 text-base">
+              <span>{ta("defensive.history")}</span>
               {total !== null ? (
-                <Badge variant="secondary" className="ml-2">
+                <Badge variant="secondary" className="tabular-nums">
                   {total}
                 </Badge>
               ) : null}
@@ -678,54 +488,88 @@ function DefensivePageContent() {
           />
         </CardHeader>
         <CardContent className="space-y-3">
-          {busy === "load" && total === null ? <Skeleton className="h-24 w-full" /> : null}
+          {busy === "load" && total === null ? (
+            <div className="grid gap-3 md:grid-cols-2">
+              <Skeleton className="h-28 w-full rounded-[8px]" />
+              <Skeleton className="h-28 w-full rounded-[8px]" />
+            </div>
+          ) : null}
           {truncated ? <p className="text-muted-foreground text-xs">{ta("defensive.truncated")}</p> : null}
           {!visibleCases.length && total !== null ? (
-            <div className="rounded-lg border border-dashed p-6 text-center">
-              <FileSearchIcon className="text-muted-foreground mx-auto mb-2 size-6" />
+            <div className="rounded-[8px] border border-dashed p-6 text-center">
+              <FileSearchIcon className="text-muted-foreground mx-auto mb-2 size-6" aria-hidden="true" />
               <p className="text-muted-foreground text-sm">{ta(filter ? "defensive.noMatches" : "defensive.empty")}</p>
             </div>
           ) : null}
           <div className="grid gap-3 md:grid-cols-2">
-            {visibleCases.map((item) => (
-              <button
-                type="button"
-                key={item.id}
-                disabled={!!busy}
-                onClick={() => void openRecord(item.id)}
-                className={`hover:bg-muted/50 space-y-2 rounded-lg border p-4 text-left transition-colors disabled:opacity-50 ${record?.id === item.id ? "border-sky-500/50 bg-sky-500/5" : ""}`}
-              >
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-sm font-medium">{item.title || item.id}</span>
-                  <Badge variant="outline">{item.source_kind === "splunk" ? "Splunk" : ta("defensive.file")}</Badge>
-                  <Badge variant="secondary">{ta(item.complete ? "defensive.complete" : "defensive.partial")}</Badge>
-                </div>
-                <p className="text-muted-foreground line-clamp-2 text-sm">{item.summary}</p>
-                <p className="text-muted-foreground truncate text-xs">
-                  {item.scope.target}
-                  {item.scope.path_prefix} · {new Date(item.created_at).toLocaleString()}
-                </p>
-              </button>
-            ))}
+            {visibleCases.map((item) => {
+              const isSelected = record?.id === item.id;
+              return (
+                <button
+                  type="button"
+                  key={item.id}
+                  disabled={!!busy}
+                  onClick={() => void openRecord(item.id)}
+                  className={cn(
+                    "min-w-0 space-y-2 rounded-[8px] border p-4 text-left transition-colors duration-[120ms] disabled:opacity-50",
+                    isSelected
+                      ? "border-input bg-secondary border-l-2 border-l-[var(--accent-brand)]"
+                      : "border-border bg-card hover:bg-secondary",
+                  )}
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="min-w-0 text-sm font-medium [overflow-wrap:anywhere]">
+                      {item.title || item.id}
+                    </span>
+                    <Badge variant="outline">{item.source_kind === "splunk" ? "Splunk" : ta("defensive.file")}</Badge>
+                    <Badge
+                      variant="outline"
+                      className={
+                        item.complete
+                          ? "border-input bg-card border-l-2 border-l-[var(--tone-green)] text-[var(--tone-green)]"
+                          : "border-input bg-card border-l-2 border-l-[var(--tone-amber)] text-[var(--tone-amber)]"
+                      }
+                    >
+                      {ta(item.complete ? "defensive.complete" : "defensive.partial")}
+                    </Badge>
+                  </div>
+                  <p className="text-muted-foreground line-clamp-2 text-sm [overflow-wrap:anywhere]">{item.summary}</p>
+                  <p className="text-muted-foreground font-mono text-xs [overflow-wrap:anywhere] tabular-nums">
+                    {item.scope.target}
+                    {item.scope.path_prefix} · {new Date(item.created_at).toLocaleString()}
+                  </p>
+                </button>
+              );
+            })}
           </div>
         </CardContent>
       </Card>
+
       {record ? (
-        <div ref={resultRef} className="scroll-mt-24 space-y-5">
-          <div className="bg-muted/20 flex flex-wrap items-center justify-between gap-3 rounded-lg border p-4">
-            <div>
-              <p className="font-medium">{record.title}</p>
-              <p className="text-muted-foreground mt-1 text-xs">
+        <div ref={resultRef} className="min-w-0 scroll-mt-24 space-y-5">
+          <div className="border-border bg-secondary flex flex-wrap items-center justify-between gap-3 rounded-[8px] border p-4">
+            <div className="min-w-0">
+              <p className="font-medium [overflow-wrap:anywhere]">{record.title}</p>
+              <p className="text-muted-foreground mt-1 text-xs tabular-nums">
                 {ta("defensive.evidenceSaved", { n: record.collection.stats.selected })}
               </p>
             </div>
-            {record.finding_id ? (
+            {record.finding_id && OFFENSIVE ? (
               <Button size="sm" variant="outline" asChild>
                 <Link href={`/function/findings/detail/?id=${encodeURIComponent(record.finding_id)}`}>
                   {ta("defensive.relatedFinding")}
-                  <ArrowUpRightIcon />
+                  <ArrowUpRightIcon aria-hidden="true" />
                 </Link>
               </Button>
+            ) : record.finding_id ? (
+              <Badge
+                variant="outline"
+                className="border-input bg-card border-l-2 border-l-[var(--tone-slate)] text-[var(--tone-slate)]"
+              >
+                {ta.has("defensive.relatedFindingReadOnly")
+                  ? ta("defensive.relatedFindingReadOnly", { id: record.finding_id })
+                  : `${ta("defensive.relatedFinding")} #${record.finding_id}`}
+              </Badge>
             ) : (
               <Badge variant="secondary">{ta("defensive.independent")}</Badge>
             )}
@@ -751,12 +595,17 @@ function DefensivePageContent() {
     </div>
   );
 }
+
 export default function DefensivePage() {
   return (
     <React.Suspense
       fallback={
-        <div className="p-6">
-          <Skeleton className="h-64 w-full" />
+        <div className="mx-auto flex w-full max-w-6xl min-w-0 flex-col gap-5">
+          <Skeleton className="h-9 w-full rounded-[8px]" />
+          <div className="grid gap-3 md:grid-cols-2">
+            <Skeleton className="h-28 w-full rounded-[8px]" />
+            <Skeleton className="h-28 w-full rounded-[8px]" />
+          </div>
         </div>
       }
     >

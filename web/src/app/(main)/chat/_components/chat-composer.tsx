@@ -1,61 +1,25 @@
 "use client";
 
 import * as React from "react";
-import {
-  ArrowUpIcon,
-  ChevronDownIcon,
-  Loader2Icon,
-  PaperclipIcon,
-  Square,
-  XIcon,
-  ZapIcon,
-} from "lucide-react";
+
+import { ArrowUpIcon, ChevronDownIcon, Loader2Icon, PaperclipIcon, Square, XIcon, ZapIcon } from "lucide-react";
 import { useTranslations } from "next-intl";
+
 import { MentionTextarea } from "@/components/mention-textarea";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
+import { fmtBytes } from "@/lib/format";
 import { isBtwCommand } from "@/lib/side-questions";
-import type {
-  Agent,
-  ChatAttachment,
-  Conversation,
-  LLMProfile,
-} from "@/lib/types";
+import type { Agent, ChatAttachment, Conversation, LLMProfile } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-export function fmtBytes(n: number): string {
-  if (n >= 1 << 20) return `${(n / (1 << 20)).toFixed(1)} MB`;
-  if (n >= 1 << 10) return `${(n / (1 << 10)).toFixed(1)} KB`;
-  return `${n} B`;
-}
-
-// fmtTokens renders a compact token count (1234 → 1.2k, 2_000_000 → 2M).
-export function fmtTokens(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 1)}M`;
-  if (n >= 1000) return `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k`;
-  return String(n);
-}
-
-// fmtDuration renders an elapsed milliseconds span compactly (90s → 1m30s).
-export function fmtDuration(ms: number): string {
-  const s = Math.floor(ms / 1000);
-  if (s < 60) return `${s}s`;
-  const m = Math.floor(s / 60);
-  if (m < 60) return `${m}m${String(s % 60).padStart(2, "0")}s`;
-  const h = Math.floor(m / 60);
-  return `${h}h${String(m % 60).padStart(2, "0")}m`;
-}
-
 // HISTORY_PAGE is how many steps one history page loads: the latest page on open,
-// then one more page each time the user scrolls to the top. Kept modest so a long
-// thread stays snappy (only ~a page of rows is in the DOM until you scroll up).
+// then one more page each time the user scrolls to the top.
 export const HISTORY_PAGE = 200;
 export const CONVERSATION_LIST_PAGE = 100;
 
-// Which agent groups the user has collapsed in the left rail. Persisted so the
-// rail looks the same after a reload; unknown keys are harmless (a deleted agent
-// simply never renders a group again).
+// Which agent groups the user has collapsed in the left rail.
 export const COLLAPSED_AGENTS_KEY = "liminwall.chat.collapsed-agents";
 
 export function conversationIsPinned(conversation: Conversation): boolean {
@@ -72,8 +36,7 @@ export interface AgentGroup {
 }
 
 // groupByAgent buckets conversations by agent, preserving the incoming order
-// both inside a group and across groups. The server already sorts by updated_at
-// DESC, so first-appearance order == most-recently-active group first.
+// both inside a group and across groups.
 export function groupByAgent(conversations: Conversation[], agentByKey: Map<string, Agent>): AgentGroup[] {
   const groups = new Map<string, AgentGroup>();
   for (const conversation of conversations) {
@@ -93,8 +56,7 @@ export function groupByAgent(conversations: Conversation[], agentByKey: Map<stri
   return [...groups.values()];
 }
 
-// LiveBadge is the small pulsing "リアルタイム" chip reused from the task's main-agent
-// console — shown while a turn is streaming.
+// LiveBadge renders the instrument status badge shown while a turn is streaming.
 export function LiveBadge() {
   const t = useTranslations("chat");
   return (
@@ -105,8 +67,7 @@ export function LiveBadge() {
   );
 }
 
-// Composer is the shared bottom input (textarea grows to a cap, Enter sends,
-// Shift+Enter newlines) — the same affordance across DraftChat and ChatView.
+// Composer is the shared bottom input across DraftChat and ChatView.
 export function Composer({
   value,
   onChange,
@@ -132,7 +93,6 @@ export function Composer({
   running?: boolean;
   onStop?: () => void;
   stopDisabled?: boolean;
-  // 方式1のファイルアップロード: onPickFiles を渡して、クリップボタンと添付 chip のプレビューを出す。
   attachments?: ChatAttachment[];
   onPickFiles?: (files: File[]) => void;
   onRemoveAttachment?: (path: string) => void;
@@ -142,43 +102,52 @@ export function Composer({
   const t = useTranslations("chat");
   const fileInputRef = React.useRef<HTMLInputElement>(null);
   const atts = attachments ?? [];
-  // 送信キーはシステム設定（localStorage）で決まり、既定は Enter 送信。
   const sendMode = useChatSendMode();
+
   function onKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
     if (!shouldSubmitOnKey(e, sendMode)) return;
     e.preventDefault();
     onSend();
   }
+
   return (
     <div className="border-t p-3">
-      {atts.length > 0 && (
+      {atts.length > 0 ? (
         <div className="mb-2 flex flex-wrap gap-1.5">
-          {atts.map((a) => (
-            <div
-              key={a.path}
-              className="bg-muted/50 flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs"
-              title={a.path}
-            >
-              <PaperclipIcon className="text-primary size-3 shrink-0" />
-              <span className="max-w-[160px] truncate">{a.name}</span>
-              <span className="text-muted-foreground">{fmtBytes(a.size)}</span>
-              {onRemoveAttachment && (
-                <button
-                  type="button"
-                  className="text-muted-foreground hover:text-foreground ml-0.5"
-                  onClick={() => onRemoveAttachment(a.path)}
-                  title={t("composer.removeAttachment")}
-                >
-                  <XIcon className="size-3" />
-                </button>
-              )}
-            </div>
-          ))}
+          {atts.map((a) => {
+            const removeAria = t.has("composer.removeAttachmentAria")
+              ? t("composer.removeAttachmentAria", { name: a.name })
+              : `${t("composer.removeAttachment")}: ${a.name}`;
+            return (
+              <div
+                key={a.path}
+                className="border-border bg-secondary flex max-w-full items-center gap-1.5 rounded-[6px] border py-0.5 pr-1 pl-2 text-xs"
+                title={a.path}
+              >
+                <PaperclipIcon className="text-primary size-3 shrink-0" aria-hidden="true" />
+                <span className="max-w-[160px] truncate">{a.name}</span>
+                <span className="text-muted-foreground shrink-0 font-mono text-[11px] tabular-nums">
+                  {fmtBytes(a.size)}
+                </span>
+                {onRemoveAttachment ? (
+                  <button
+                    type="button"
+                    className="text-muted-foreground hover:bg-card hover:text-foreground focus-visible:ring-ring inline-flex size-6 shrink-0 items-center justify-center rounded-[4px] transition-colors focus-visible:ring-2 focus-visible:outline-none"
+                    onClick={() => onRemoveAttachment(a.path)}
+                    title={t("composer.removeAttachment")}
+                    aria-label={removeAria}
+                  >
+                    <XIcon className="size-3.5" aria-hidden="true" />
+                  </button>
+                ) : null}
+              </div>
+            );
+          })}
         </div>
-      )}
+      ) : null}
       <div className="flex flex-wrap items-center gap-2">
         {leftSlot ? <div className="w-full sm:w-auto">{leftSlot}</div> : null}
-        {onPickFiles && (
+        {onPickFiles ? (
           <>
             <input
               ref={fileInputRef}
@@ -186,24 +155,29 @@ export function Composer({
               multiple
               className="hidden"
               onChange={(e) => {
-                // FileList は input 要素に live で束縛されているので、先に配列へスナップショットしてから value を空にする。
-                // そうしないと、非同期の onPickFiles（例: 下書きの状態で先に会話を作る）が再開したとき空の一覧を受け取る。
+                // Snapshot FileList before resetting value so async draft uploads keep the picked files.
                 const picked = Array.from(e.target.files ?? []);
-                e.target.value = ""; // allow re-picking the same file
+                e.target.value = "";
                 if (picked.length > 0) onPickFiles(picked);
               }}
             />
             <Button
               size="icon"
               variant="ghost"
+              className="size-9 sm:size-8"
               onClick={() => fileInputRef.current?.click()}
               disabled={disabled || uploading}
               title={t("composer.uploadFile")}
+              aria-label={t("composer.uploadFile")}
             >
-              {uploading ? <Loader2Icon className="size-4 animate-spin" /> : <PaperclipIcon className="size-4" />}
+              {uploading ? (
+                <Loader2Icon className="size-4 animate-spin" aria-hidden="true" />
+              ) : (
+                <PaperclipIcon className="size-4" aria-hidden="true" />
+              )}
             </Button>
           </>
-        )}
+        ) : null}
         <MentionTextarea
           className="max-h-40 min-h-10 min-w-0 flex-1 resize-none"
           rows={1}
@@ -213,37 +187,39 @@ export function Composer({
           onValueChange={onChange}
           onKeyDown={onKeyDown}
         />
-        {running && allowBtw && isBtwCommand(value) && (
+        {running && allowBtw && isBtwCommand(value) ? (
           <Button
             size="icon"
+            className="size-9 sm:size-8"
             onClick={onSend}
             aria-label={t("composer.sendSideQuestion")}
             title={t("composer.sendSideQuestion")}
           >
-            <ArrowUpIcon />
+            <ArrowUpIcon aria-hidden="true" />
           </Button>
-        )}
+        ) : null}
         {running ? (
-          // while a run is in flight the send button becomes a stop button —
-          // aborts just this session (the trigger queue keeps going).
           <Button
             size="icon"
             variant="destructive"
+            className="size-9 sm:size-8"
             onClick={onStop}
             disabled={stopDisabled}
             title={t("composer.stopRun")}
+            aria-label={t("composer.stopRun")}
           >
-            <Square className="size-3.5 fill-current" />
+            <Square className="size-3.5 fill-current" aria-hidden="true" />
           </Button>
         ) : (
           <Button
             size="icon"
+            className="size-9 sm:size-8"
             onClick={onSend}
             disabled={disabled || (!value.trim() && atts.length === 0)}
             title={t("composer.sendMessage")}
             aria-label={t("composer.sendMessage")}
           >
-            <ArrowUpIcon />
+            <ArrowUpIcon aria-hidden="true" />
           </Button>
         )}
       </div>
@@ -276,8 +252,8 @@ export function LLMProfileRow({
   const label = current ? current.name : defaultLabel;
 
   return (
-    <div className="flex min-w-0 shrink-0 items-center gap-1 px-1 pt-0.5 pb-1">
-      <ZapIcon className="text-muted-foreground size-3 shrink-0" />
+    <div className="border-border flex min-w-0 shrink-0 items-center gap-1.5 border-t px-3 py-1.5">
+      <ZapIcon className="text-muted-foreground size-3.5 shrink-0" aria-hidden="true" />
       <span className="text-muted-foreground truncate text-xs" title={label}>
         {label}
       </span>
@@ -286,60 +262,59 @@ export function LLMProfileRow({
           <button
             type="button"
             disabled={disabled}
-            className="text-primary flex shrink-0 items-center gap-0.5 text-xs hover:underline disabled:pointer-events-none disabled:opacity-40"
+            className="text-primary focus-visible:ring-ring flex shrink-0 items-center gap-0.5 rounded-[4px] px-1 py-0.5 text-xs hover:underline focus-visible:ring-2 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-40"
           >
             {t("llmProfile.change")}
-            <ChevronDownIcon className="size-3" />
+            <ChevronDownIcon className="size-3" aria-hidden="true" />
           </button>
         </PopoverTrigger>
-        <PopoverContent align="start" className="w-64 p-1">
+        <PopoverContent align="start" className="w-[min(16rem,calc(100vw-2rem))] p-1">
           <p className="text-muted-foreground px-2 py-1 text-[11px] font-medium">{t("llmProfile.select")}</p>
-          {/* default option */}
           <button
             type="button"
+            aria-current={selected == null ? "true" : undefined}
             onClick={() => {
               onChange(null);
               setOpen(false);
             }}
             className={cn(
-              "hover:bg-accent flex w-full flex-col rounded px-2 py-1.5 text-left",
+              "hover:bg-secondary focus-visible:ring-ring flex w-full flex-col rounded-[6px] px-2 py-1.5 text-left transition-colors focus-visible:ring-2 focus-visible:outline-none",
               selected == null && "bg-accent",
             )}
           >
-            <span className="text-sm">{defaultLabel}</span>
-            {activeDefault && (
-              <span className="text-muted-foreground text-[11px]">
+            <span className="text-sm [overflow-wrap:anywhere]">{defaultLabel}</span>
+            {activeDefault ? (
+              <span className="text-muted-foreground font-mono text-[11px] [overflow-wrap:anywhere]">
                 {activeDefault.format} · {activeDefault.model}
               </span>
-            )}
+            ) : null}
           </button>
-          {profiles.map((p) => (
-            <button
-              key={p.id}
-              type="button"
-              onClick={() => {
-                onChange(Number(p.id));
-                setOpen(false);
-              }}
-              className={cn(
-                "hover:bg-accent flex w-full flex-col rounded px-2 py-1.5 text-left",
-                selected === Number(p.id) && "bg-accent",
-              )}
-            >
-              <span className="text-sm">{p.name}</span>
-              <span className="text-muted-foreground text-[11px]">
-                {p.format} · {p.model}
-              </span>
-            </button>
-          ))}
+          {profiles.map((p) => {
+            const isSelected = selected === Number(p.id);
+            return (
+              <button
+                key={p.id}
+                type="button"
+                aria-current={isSelected ? "true" : undefined}
+                onClick={() => {
+                  onChange(Number(p.id));
+                  setOpen(false);
+                }}
+                className={cn(
+                  "hover:bg-secondary focus-visible:ring-ring flex w-full flex-col rounded-[6px] px-2 py-1.5 text-left transition-colors focus-visible:ring-2 focus-visible:outline-none",
+                  isSelected && "bg-accent",
+                )}
+              >
+                <span className="text-sm [overflow-wrap:anywhere]">{p.name}</span>
+                <span className="text-muted-foreground font-mono text-[11px] [overflow-wrap:anywhere]">
+                  {p.format} · {p.model}
+                </span>
+              </button>
+            );
+          })}
         </PopoverContent>
       </Popover>
-      {rightSlot}
+      {rightSlot ? <div className="ml-auto shrink-0">{rightSlot}</div> : null}
     </div>
   );
 }
-
-// DraftChat is the default right-pane view: a fresh chat (agent picker in the
-// header, centered empty state, composer) with NO conversation created yet. The
-// conversation is created lazily on the first send (ChatGPT-style), then the
-// parent switches to the real ChatView.

@@ -2,10 +2,21 @@
 
 import * as React from "react";
 
-import { CpuIcon, FlaskConicalIcon, KeyboardIcon, RadioTowerIcon, SearchIcon, ShieldAlertIcon } from "lucide-react";
+import {
+  CpuIcon,
+  FlaskConicalIcon,
+  GlobeIcon,
+  KeyboardIcon,
+  NetworkIcon,
+  RadioTowerIcon,
+  ShieldAlertIcon,
+  TerminalIcon,
+  TriangleAlertIcon,
+} from "lucide-react";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
 
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -18,6 +29,14 @@ import type { Settings } from "@/lib/types";
 
 import { proxyFieldFromSettings, proxyForSave, proxyStatus } from "./_components/proxy-field";
 import { UpdateCard } from "./_components/update-card";
+import { WebSearchCard } from "./_components/web-search-card";
+
+interface SavedTextFields {
+  globalProxy: string;
+  proxy: string;
+  pyInterp: string;
+  workers: string;
+}
 
 export default function SystemSettingsPage() {
   const t = useTranslations("settingsPage");
@@ -47,11 +66,18 @@ export default function SystemSettingsPage() {
   const [savingGlobalProxy, setSavingGlobalProxy] = React.useState(false);
   const [testing, setTesting] = React.useState(false);
   const [loaded, setLoaded] = React.useState(false);
+  const [loadError, setLoadError] = React.useState<string | null>(null);
   const [saving, setSaving] = React.useState(false);
   const [savingKey, setSavingKey] = React.useState(false);
   const [pyInterp, setPyInterp] = React.useState("");
   const [workers, setWorkers] = React.useState("3");
   const [savingWorkers, setSavingWorkers] = React.useState(false);
+  const [savedFields, setSavedFields] = React.useState<SavedTextFields>({
+    globalProxy: "",
+    proxy: "",
+    pyInterp: "",
+    workers: "3",
+  });
   // 操作约束注入范围(默认都开)。
   const [injectPlanner, setInjectPlanner] = React.useState(true);
   const [injectWorker, setInjectWorker] = React.useState(true);
@@ -73,16 +99,43 @@ export default function SystemSettingsPage() {
     // パスワードは伏せて返る。伏せ字のまま保存すると、サーバーは保存済みのパスワードを使う。
     const searchProxy = proxyFieldFromSettings(s.web_search_proxy, s.web_search_proxy_unreadable);
     const globalProxy = proxyFieldFromSettings(s.global_proxy, s.global_proxy_unreadable);
+    const nextPy = s.python_interpreter ?? "";
+    const nextWorkers = String(s.workers ?? 3);
     setProxyInput(searchProxy.input);
     setProxyUnreadable(searchProxy.unreadable);
     setGlobalProxyInput(globalProxy.input);
     setGlobalProxyUnreadable(globalProxy.unreadable);
-    setPyInterp(s.python_interpreter ?? "");
-    setWorkers(String(s.workers ?? 3));
+    setPyInterp(nextPy);
+    setWorkers(nextWorkers);
+    setSavedFields({
+      globalProxy: globalProxy.input,
+      proxy: searchProxy.input,
+      pyInterp: nextPy,
+      workers: nextWorkers,
+    });
     setInjectPlanner(s.constraints_inject_planner !== false);
     setInjectWorker(s.constraints_inject_worker !== false);
     setNoaCompaction(!!s.noa_compaction);
   }, []);
+
+  const loadSettings = React.useCallback(() => {
+    setLoadError(null);
+    api
+      .settings()
+      .then((s) => {
+        apply(s);
+        setLoaded(true);
+      })
+      .catch((e) => {
+        const msg = (e as Error).message;
+        setLoadError(msg);
+        toast.error(t("toast.loadFailed", { error: msg }));
+      });
+  }, [apply, t]);
+
+  React.useEffect(() => {
+    loadSettings();
+  }, [loadSettings]);
 
   const saveWorkers = () => {
     const n = Number(workers);
@@ -112,39 +165,38 @@ export default function SystemSettingsPage() {
       .catch((e) => toast.error(t("toast.saveFailed", { error: (e as Error).message })))
       .finally(() => setSaving(false));
   };
+
   const detectPython = () => {
     setSaving(true);
     api
       .detectPython()
       .then((r) => setPyInterp(r.python_interpreter))
-      .catch(() => undefined)
+      .catch((e) => toast.error(t("toast.detectPythonFailed", { error: (e as Error).message })))
       .finally(() => setSaving(false));
   };
 
-  React.useEffect(() => {
-    api
-      .settings()
-      .then(apply)
-      .catch(() => undefined)
-      .finally(() => setLoaded(true));
-  }, [apply]);
-
   const toggleTraffic = (v: boolean) => {
-    setTrafficCapture(v); // optimistic
+    setTrafficCapture(v);
     setSaving(true);
     api
       .setSettings({ traffic_capture: v })
       .then(apply)
-      .catch(() => setTrafficCapture(!v)) // revert on failure
+      .catch((e) => {
+        setTrafficCapture(!v);
+        toast.error(t("toast.saveFailed", { error: (e as Error).message }));
+      })
       .finally(() => setSaving(false));
   };
 
   const toggleInjectPlanner = (v: boolean) => {
-    setInjectPlanner(v); // optimistic
+    setInjectPlanner(v);
     api
       .setSettings({ constraints_inject_planner: v })
       .then(apply)
-      .catch(() => setInjectPlanner(!v)); // revert on failure
+      .catch((e) => {
+        setInjectPlanner(!v);
+        toast.error(t("toast.saveFailed", { error: (e as Error).message }));
+      });
   };
 
   const toggleAgentTrafficBinding = (v: boolean) => {
@@ -164,15 +216,18 @@ export default function SystemSettingsPage() {
   };
 
   const toggleInjectWorker = (v: boolean) => {
-    setInjectWorker(v); // optimistic
+    setInjectWorker(v);
     api
       .setSettings({ constraints_inject_worker: v })
       .then(apply)
-      .catch(() => setInjectWorker(!v)); // revert on failure
+      .catch((e) => {
+        setInjectWorker(!v);
+        toast.error(t("toast.saveFailed", { error: (e as Error).message }));
+      });
   };
 
   const toggleNoaCompaction = (v: boolean) => {
-    setNoaCompaction(v); // optimistic
+    setNoaCompaction(v);
     api
       .setSettings({ noa_compaction: v })
       .then((s) => {
@@ -180,7 +235,7 @@ export default function SystemSettingsPage() {
         toast.success(v ? t("toast.noaOn") : t("toast.noaOff"));
       })
       .catch((e) => {
-        setNoaCompaction(!v); // revert on failure
+        setNoaCompaction(!v);
         toast.error(t("toast.saveFailed", { error: (e as Error).message }));
       });
   };
@@ -273,8 +328,10 @@ export default function SystemSettingsPage() {
       .finally(() => setTesting(false));
   };
 
-  // brave-free selected but no key stored and none being entered → tool stays off.
-  const braveNeedsKey = webSearch && backend === "brave-free" && !braveKeySet;
+  const globalProxyDirty = globalProxyInput !== savedFields.globalProxy;
+  const proxyDirty = proxyInput !== savedFields.proxy;
+  const pythonDirty = pyInterp !== savedFields.pyInterp;
+  const workersDirty = workers !== savedFields.workers;
 
   return (
     <div className="flex flex-1 flex-col gap-4 md:gap-6">
@@ -282,6 +339,19 @@ export default function SystemSettingsPage() {
         <h1 className="text-xl font-semibold tracking-tight">{t("title")}</h1>
         <p className="text-muted-foreground text-sm">{t("subtitle")}</p>
       </div>
+
+      {loadError && (
+        <Alert variant="destructive" className="border-input border-l-2 border-l-[var(--tone-red)]">
+          <TriangleAlertIcon />
+          <AlertTitle>{t("loadErrorTitle")}</AlertTitle>
+          <AlertDescription>{loadError}</AlertDescription>
+          <AlertAction>
+            <Button type="button" size="sm" variant="outline" onClick={loadSettings}>
+              {t("retry")}
+            </Button>
+          </AlertAction>
+        </Alert>
+      )}
 
       {/* 多列而非 grid：网络搜索卡片比其余高数倍，且高度随所选后端变化（brave/tavily
           的 key 输入是条件渲染）。grid 会按最高的一张撑满整行、在旁边留下大片空白，
@@ -293,7 +363,7 @@ export default function SystemSettingsPage() {
         <Card className="mb-4 break-inside-avoid md:mb-6">
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
-              <RadioTowerIcon className="size-4" />
+              <RadioTowerIcon className="size-4 shrink-0" />
               {t("trafficCapture.title")}
             </CardTitle>
             <CardDescription>{t.rich("trafficCapture.desc", richTags)}</CardDescription>
@@ -314,7 +384,7 @@ export default function SystemSettingsPage() {
         <Card className="mb-4 break-inside-avoid md:mb-6">
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
-              <RadioTowerIcon className="size-4" />
+              <NetworkIcon className="size-4 shrink-0" />
               {t("agentBinding.title")}
             </CardTitle>
             <CardDescription id="agent-traffic-binding-description">
@@ -338,7 +408,7 @@ export default function SystemSettingsPage() {
         <Card className="mb-4 break-inside-avoid md:mb-6">
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
-              <RadioTowerIcon className="size-4" />
+              <GlobeIcon className="size-4 shrink-0" />
               {t("globalProxy.title")}
             </CardTitle>
             <CardDescription>{t.rich("globalProxy.desc", richTags)}</CardDescription>
@@ -356,14 +426,19 @@ export default function SystemSettingsPage() {
                 disabled={!loaded || savingGlobalProxy}
                 onChange={(e) => setGlobalProxyInput(e.target.value)}
               />
-              <Button type="button" onClick={saveGlobalProxy} disabled={!loaded || savingGlobalProxy}>
+              <Button
+                type="button"
+                variant={globalProxyDirty ? "default" : "outline"}
+                onClick={saveGlobalProxy}
+                disabled={!loaded || savingGlobalProxy}
+              >
                 {t("save")}
               </Button>
             </div>
             <p
               className={
                 proxyStatus(globalProxyInput, globalProxyUnreadable) === "unreadable"
-                  ? "text-xs text-amber-500"
+                  ? "text-xs text-[var(--tone-amber)]"
                   : "text-muted-foreground text-xs"
               }
             >
@@ -378,7 +453,7 @@ export default function SystemSettingsPage() {
         <Card className="mb-4 break-inside-avoid md:mb-6">
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
-              <ShieldAlertIcon className="size-4" />
+              <ShieldAlertIcon className="size-4 shrink-0" />
               {t("constraints.title")}
             </CardTitle>
             <CardDescription>{t.rich("constraints.desc", richTags)}</CardDescription>
@@ -414,7 +489,7 @@ export default function SystemSettingsPage() {
         <Card className="mb-4 break-inside-avoid md:mb-6">
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
-              <FlaskConicalIcon className="size-4" />
+              <FlaskConicalIcon className="size-4 shrink-0" />
               {t("experimental.title")}
             </CardTitle>
             <CardDescription>{t.rich("experimental.desc", richTags)}</CardDescription>
@@ -433,203 +508,69 @@ export default function SystemSettingsPage() {
           </CardContent>
         </Card>
 
-        <Card className="mb-4 break-inside-avoid md:mb-6">
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-base">
-              <SearchIcon className="size-4" />
-              {t("webSearch.title")}
-            </CardTitle>
-            <CardDescription>{t.rich("webSearch.desc", richTags)}</CardDescription>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-4">
-            <div className="flex items-center justify-between gap-4">
-              <Label htmlFor="web-search" className="text-sm font-normal text-muted-foreground">
-                {webSearch ? t("webSearch.on") : t("webSearch.off")}
-              </Label>
-              <Switch
-                id="web-search"
-                checked={webSearch}
-                disabled={!loaded || saving}
-                onCheckedChange={(v) => {
-                  setWebSearch(v); // optimistic
-                  saveWebSearch({ web_search_enabled: v });
-                }}
-              />
-            </div>
-
-            {webSearch && (
-              <div className="flex items-center justify-between gap-4">
-                <Label className="text-sm font-normal text-muted-foreground">{t("webSearch.sourceLabel")}</Label>
-                <Select
-                  value={backend}
-                  disabled={!loaded || saving}
-                  onValueChange={(v) => {
-                    setBackend(v); // optimistic
-                    saveWebSearch({ web_search_backend: v });
-                  }}
-                >
-                  <SelectTrigger className="w-48 shrink-0">
-                    <SelectValue placeholder={t("webSearch.sourcePlaceholder")} />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="ddgs">{t("webSearch.sourceDdgs")}</SelectItem>
-                    <SelectItem value="brave-free">{t("webSearch.sourceBrave")}</SelectItem>
-                    <SelectItem value="tavily">{t("webSearch.sourceTavily")}</SelectItem>
-                    <SelectItem value="deepseek">{t("webSearch.sourceDeepseek")}</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-            )}
-
-            {webSearch && backend === "deepseek" && (
-              <div className="border-border/60 bg-muted/30 flex flex-col gap-2 rounded-md border p-3">
-                <p className="text-sm font-medium">{t("webSearch.deepseekTitle")}</p>
-                <p className="text-muted-foreground text-xs leading-relaxed">
-                  {t.rich("webSearch.deepseekDesc1", richTags)}
-                </p>
-                <p className="text-muted-foreground text-xs leading-relaxed">
-                  {t.rich("webSearch.deepseekDesc2", richTags)}
-                </p>
-                <p className="text-muted-foreground text-xs leading-relaxed">{t("webSearch.deepseekDesc3")}</p>
-              </div>
-            )}
-
-            {webSearch && backend === "brave-free" && (
-              <div className="flex flex-col gap-2">
-                <Label htmlFor="brave-key" className="text-sm font-normal text-muted-foreground">
-                  {t("webSearch.braveKeyLabel")}
-                  {braveKeySet && <span className="ml-2 text-xs text-emerald-500">{t("configured")}</span>}
-                  {braveKeyUnreadable && (
-                    <span className="text-destructive ml-2 text-xs">{t("webSearch.keyUnreadable")}</span>
-                  )}
-                </Label>
-                <div className="flex items-center gap-2">
-                  <Input
-                    id="brave-key"
-                    type="password"
-                    autoComplete="off"
-                    placeholder={
-                      braveKeySet ? t("webSearch.braveKeyPlaceholderSet") : t("webSearch.braveKeyPlaceholderUnset")
-                    }
-                    value={braveKeyInput}
-                    disabled={!loaded || savingKey}
-                    onChange={(e) => setBraveKeyInput(e.target.value)}
-                  />
-                  <Button
-                    type="button"
-                    onClick={saveBraveKey}
-                    disabled={!loaded || savingKey || braveKeyInput.trim() === ""}
-                  >
-                    {t("save")}
-                  </Button>
-                </div>
-                {braveNeedsKey && <p className="text-xs text-amber-500">{t("webSearch.braveNeedsKey")}</p>}
-                <p className="text-muted-foreground text-xs">{t("webSearch.braveQuota")}</p>
-              </div>
-            )}
-
-            {webSearch && backend === "tavily" && (
-              <div className="flex flex-col gap-2">
-                <Label htmlFor="tavily-key" className="text-sm font-normal text-muted-foreground">
-                  {t("webSearch.tavilyKeyLabel")}
-                  {tavilyKeySet && <span className="ml-2 text-xs text-emerald-500">{t("configured")}</span>}
-                  {tavilyKeyUnreadable && (
-                    <span className="text-destructive ml-2 text-xs">{t("webSearch.keyUnreadable")}</span>
-                  )}
-                </Label>
-                <div className="flex items-center gap-2">
-                  <Input
-                    id="tavily-key"
-                    type="password"
-                    autoComplete="off"
-                    placeholder={
-                      tavilyKeySet ? t("webSearch.tavilyKeyPlaceholderSet") : t("webSearch.tavilyKeyPlaceholderUnset")
-                    }
-                    value={tavilyKeyInput}
-                    disabled={!loaded || savingTavilyKey}
-                    onChange={(e) => setTavilyKeyInput(e.target.value)}
-                  />
-                  <Button
-                    type="button"
-                    onClick={saveTavilyKey}
-                    disabled={!loaded || savingTavilyKey || tavilyKeyInput.trim() === ""}
-                  >
-                    {t("save")}
-                  </Button>
-                </div>
-                {webSearch && backend === "tavily" && !tavilyKeySet && (
-                  <p className="text-xs text-amber-500">{t("webSearch.tavilyNeedsKey")}</p>
-                )}
-                <p className="text-muted-foreground text-xs">{t("webSearch.tavilyGetKey")}</p>
-              </div>
-            )}
-
-            {webSearch && (
-              <div className="flex flex-col gap-2">
-                <Label htmlFor="ws-proxy" className="text-sm font-normal text-muted-foreground">
-                  {t("webSearch.proxyLabel")}
-                </Label>
-                <div className="flex items-center gap-2">
-                  <Input
-                    id="ws-proxy"
-                    autoComplete="off"
-                    placeholder={t("webSearch.proxyPlaceholder")}
-                    value={proxyInput}
-                    disabled={!loaded || savingProxy}
-                    onChange={(e) => setProxyInput(e.target.value)}
-                  />
-                  <Button type="button" onClick={saveProxy} disabled={!loaded || savingProxy}>
-                    {t("save")}
-                  </Button>
-                </div>
-                {proxyStatus(proxyInput, proxyUnreadable) === "unreadable" && (
-                  <p className="text-xs text-amber-500">{t("webSearch.proxyUnreadable")}</p>
-                )}
-                {proxyFieldFromSettings(proxyInput, false).passwordMasked && (
-                  <p className="text-muted-foreground text-xs">{t("proxyMaskedHint")}</p>
-                )}
-                <p className="text-muted-foreground text-xs">{t("webSearch.proxyHint")}</p>
-              </div>
-            )}
-
-            {webSearch && (
-              <div className="flex items-center justify-between gap-4 border-t pt-4">
-                <p className="text-muted-foreground text-xs">{t("webSearch.testHint")}</p>
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={runTest}
-                  disabled={!loaded || testing}
-                  className="shrink-0"
-                >
-                  {testing ? t("webSearch.testRunning") : t("webSearch.testButton")}
-                </Button>
-              </div>
-            )}
-          </CardContent>
-        </Card>
+        <WebSearchCard
+          loaded={loaded}
+          saving={saving}
+          webSearch={webSearch}
+          backend={backend}
+          braveKeySet={braveKeySet}
+          braveKeyUnreadable={braveKeyUnreadable}
+          braveKeyInput={braveKeyInput}
+          savingKey={savingKey}
+          tavilyKeySet={tavilyKeySet}
+          tavilyKeyUnreadable={tavilyKeyUnreadable}
+          tavilyKeyInput={tavilyKeyInput}
+          savingTavilyKey={savingTavilyKey}
+          proxyInput={proxyInput}
+          proxyUnreadable={proxyUnreadable}
+          proxyDirty={proxyDirty}
+          savingProxy={savingProxy}
+          testing={testing}
+          richTags={richTags}
+          onToggleWebSearch={(v) => {
+            setWebSearch(v);
+            saveWebSearch({ web_search_enabled: v });
+          }}
+          onChangeBackend={(v) => {
+            setBackend(v);
+            saveWebSearch({ web_search_backend: v });
+          }}
+          onChangeBraveKey={setBraveKeyInput}
+          onSaveBraveKey={saveBraveKey}
+          onChangeTavilyKey={setTavilyKeyInput}
+          onSaveTavilyKey={saveTavilyKey}
+          onChangeProxy={setProxyInput}
+          onSaveProxy={saveProxy}
+          onRunTest={runTest}
+        />
 
         <Card className="mb-4 break-inside-avoid md:mb-6">
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
-              <RadioTowerIcon className="size-4" />
+              <TerminalIcon className="size-4 shrink-0" />
               {t("python.title")}
             </CardTitle>
             <CardDescription>{t.rich("python.desc", richTags)}</CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-3">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Input
-                className="font-mono text-sm"
+                aria-label={t("python.title")}
+                className="min-w-0 flex-1 font-mono text-sm"
                 placeholder={t("python.placeholder")}
                 value={pyInterp}
                 disabled={!loaded || saving}
                 onChange={(e) => setPyInterp(e.target.value)}
               />
-              <Button variant="outline" onClick={detectPython} disabled={!loaded || saving}>
+              <Button type="button" variant="outline" onClick={detectPython} disabled={!loaded || saving}>
                 {t("python.detect")}
               </Button>
-              <Button onClick={savePython} disabled={!loaded || saving}>
+              <Button
+                type="button"
+                variant={pythonDirty ? "default" : "outline"}
+                onClick={savePython}
+                disabled={!loaded || saving}
+              >
                 {t("save")}
               </Button>
             </div>
@@ -639,7 +580,7 @@ export default function SystemSettingsPage() {
         <Card className="mb-4 break-inside-avoid md:mb-6">
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
-              <CpuIcon className="size-4" />
+              <CpuIcon className="size-4 shrink-0" />
               {t("workers.title")}
             </CardTitle>
             <CardDescription>{t.rich("workers.desc", richTags)}</CardDescription>
@@ -647,15 +588,21 @@ export default function SystemSettingsPage() {
           <CardContent className="flex flex-col gap-3">
             <div className="flex items-center gap-2">
               <Input
+                aria-label={t("workers.title")}
                 type="number"
                 min={1}
-                className="w-32 font-mono text-sm"
+                className="w-32 font-mono text-sm tabular-nums"
                 placeholder="3"
                 value={workers}
                 disabled={!loaded || savingWorkers}
                 onChange={(e) => setWorkers(e.target.value)}
               />
-              <Button onClick={saveWorkers} disabled={!loaded || savingWorkers}>
+              <Button
+                type="button"
+                variant={workersDirty ? "default" : "outline"}
+                onClick={saveWorkers}
+                disabled={!loaded || savingWorkers}
+              >
                 {t("save")}
               </Button>
             </div>
@@ -665,17 +612,17 @@ export default function SystemSettingsPage() {
         <Card className="mb-4 break-inside-avoid md:mb-6">
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
-              <KeyboardIcon className="size-4" />
+              <KeyboardIcon className="size-4 shrink-0" />
               {t("sendKey.title")}
             </CardTitle>
             <CardDescription>{t.rich("sendKey.desc", richTags)}</CardDescription>
           </CardHeader>
-          <CardContent className="flex items-center justify-between gap-4">
+          <CardContent className="flex flex-col items-start justify-between gap-3 sm:flex-row sm:items-center sm:gap-4">
             <Label htmlFor="chat-send-mode" className="text-sm font-normal text-muted-foreground">
               {t("sendKey.label")}
             </Label>
             <Select value={sendMode} onValueChange={(v) => setChatSendMode(v as ChatSendMode)}>
-              <SelectTrigger id="chat-send-mode" className="w-72">
+              <SelectTrigger id="chat-send-mode" className="w-full sm:w-72">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>

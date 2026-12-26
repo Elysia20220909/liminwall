@@ -7,17 +7,6 @@ import { useTranslations } from "next-intl";
 
 import { Markdown } from "@/components/markdown";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Drawer, DrawerContent, DrawerDescription, DrawerHeader, DrawerTitle } from "@/components/ui/drawer";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
@@ -26,6 +15,9 @@ import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/componen
 import { Skeleton } from "@/components/ui/skeleton";
 import { useIsMobile } from "@/hooks/use-mobile";
 import type { SideQuestions } from "@/hooks/use-side-questions";
+import { DATE_LOCALE } from "@/i18n/config";
+import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
+import { statusMeta, toneClasses, toneDot } from "@/lib/status";
 import { cn } from "@/lib/utils";
 
 type ComposerLayout = "inline" | "stacked";
@@ -35,7 +27,7 @@ export function SideQuestionButton({ side }: { side: SideQuestions }) {
   if (!side.enabled) return null;
   return (
     <Button variant="outline" size="sm" onClick={() => side.setOpen(true)} title={t("buttonTitle")}>
-      <MessageCircleQuestionIcon data-icon="inline-start" />
+      <MessageCircleQuestionIcon data-icon="inline-start" aria-hidden="true" />
       {t("button")}
     </Button>
   );
@@ -52,46 +44,90 @@ function SidePanel({
 }) {
   const t = useTranslations("sideQuestion");
   const inlineComposer = composerLayout === "inline";
-  const [confirm, setConfirm] = useState(false);
+  const sendMode = useChatSendMode();
+  const composingRef = useRef<boolean>(false);
+  const [confirmClear, setConfirmClear] = useState(false);
   const viewport = useRef<HTMLDivElement>(null);
-  const pinned = useRef(true);
+  const pinned = useRef<boolean>(true);
   const tail = side.items.at(-1);
+
+  useEffect(() => {
+    if (!side.items.length || !side.open) setConfirmClear(false);
+  }, [side.items.length, side.open]);
+
   // biome-ignore lint/correctness/useExhaustiveDependencies: New cumulative text scrolls only readers who remain at the bottom.
   useEffect(() => {
     if (pinned.current && viewport.current) viewport.current.scrollTop = viewport.current.scrollHeight;
   }, [tail?.answer, tail?.id]);
+
+  const inlineConfirmText = t.has("clearConfirmInline") ? t("clearConfirmInline") : t("clearConfirmTitle");
+
   return (
-    <section className="flex h-full min-h-0 flex-col bg-background" aria-label={t("panelLabel")}>
+    <section className="bg-background flex h-full min-h-0 flex-col" aria-label={t("panelLabel")}>
       <div className="flex items-center gap-2 border-b p-3">
         <div className="min-w-0 flex-1">
           <p className="font-medium">
-            {t("title")} <span className="text-muted-foreground">/btw</span>
+            {t("title")} <span className="text-muted-foreground font-mono text-xs">/btw</span>
           </p>
-          <p className="truncate text-muted-foreground text-xs">{label}</p>
+          <p className="text-muted-foreground truncate text-xs [overflow-wrap:anywhere]">{label}</p>
         </div>
         <Button
           variant="ghost"
           size="icon-sm"
-          onClick={() => setConfirm(true)}
+          onClick={() => setConfirmClear((open) => !open)}
           disabled={!side.items.length || side.busy}
+          aria-expanded={confirmClear}
           aria-label={t("clearHistory")}
         >
-          <Trash2Icon />
+          <Trash2Icon aria-hidden="true" />
         </Button>
         <Button variant="ghost" size="icon-sm" onClick={() => side.setOpen(false)} aria-label={t("closePanel")}>
-          <XIcon />
+          <XIcon aria-hidden="true" />
         </Button>
       </div>
-      <div className="border-b px-3 py-2 text-muted-foreground text-xs">
+
+      {/* Inline two-step clear confirmation avoids nesting an AlertDialog inside a mobile Vaul Drawer. */}
+      {confirmClear ? (
+        <section
+          aria-label={t("clearConfirmTitle")}
+          className="border-border bg-secondary flex flex-wrap items-center justify-between gap-2 border-b border-l-2 border-l-[var(--tone-red)] px-3 py-2 text-xs"
+        >
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <p className="text-foreground font-medium [overflow-wrap:anywhere]">{inlineConfirmText}</p>
+            <p className="text-muted-foreground [overflow-wrap:anywhere]">{t("clearConfirmDesc")}</p>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <Button size="sm" variant="outline" disabled={side.busy} onClick={() => setConfirmClear(false)}>
+              {t("cancel")}
+            </Button>
+            <Button
+              size="sm"
+              variant="destructive"
+              disabled={side.busy}
+              onClick={() => {
+                setConfirmClear(false);
+                void side.clear();
+              }}
+            >
+              {t("clearConfirm")}
+            </Button>
+          </div>
+        </section>
+      ) : null}
+
+      <div className="text-muted-foreground border-b px-3 py-2 text-xs">
         {side.snapshot ? (
           <>
-            <p>{side.snapshot.model.model}</p>
-            <p>{t("contextUpdatedAt", { time: new Date(side.snapshot.captured_at).toLocaleString() })}</p>
+            <p className="font-mono [overflow-wrap:anywhere]">{side.snapshot.model.model}</p>
+            <p className="tabular-nums">
+              {t("contextUpdatedAt", { time: new Date(side.snapshot.captured_at).toLocaleString(DATE_LOCALE) })}
+            </p>
           </>
         ) : (
-          t("firstRunHint")
+          <p className="[overflow-wrap:anywhere]">{t("firstRunHint")}</p>
         )}
       </div>
+
       <div
         ref={viewport}
         onScroll={(event) => {
@@ -100,59 +136,79 @@ function SidePanel({
         }}
         className="min-h-0 flex-1 overflow-y-auto p-3"
       >
-        {side.nextCursor > 0 && (
+        {side.nextCursor > 0 ? (
           <Button variant="ghost" size="sm" onClick={() => void side.load(side.nextCursor)}>
             {t("loadEarlier")}
           </Button>
-        )}
-        {side.loading && <Skeleton className="h-16 w-full" />}
-        {!side.loading && side.items.length === 0 && (
+        ) : null}
+        {side.loading ? <Skeleton className="h-16 w-full" /> : null}
+        {!side.loading && side.items.length === 0 ? (
           <Empty>
             <EmptyHeader>
               <EmptyTitle>{t("emptyTitle")}</EmptyTitle>
               <EmptyDescription>{t("emptyDesc")}</EmptyDescription>
             </EmptyHeader>
           </Empty>
-        )}
+        ) : null}
         <div className="flex flex-col gap-5">
-          {side.items.map((item) => (
-            <article key={item.id} className="flex min-w-0 flex-col gap-2">
-              <div className="whitespace-pre-wrap break-words rounded-lg bg-muted p-3 text-sm">{item.question}</div>
-              <div className="flex flex-wrap items-center gap-2 text-muted-foreground text-xs">
-                <Badge variant="secondary">{t(`status.${item.status}`)}</Badge>
-                <span className="truncate">{item.model.model}</span>
-                <time dateTime={item.snapshot_at} title={new Date(item.snapshot_at).toLocaleString()}>
-                  {t("contextTime", { time: new Date(item.snapshot_at).toLocaleTimeString() })}
-                </time>
-              </div>
-              {item.context?.estimated_input_tokens != null && (
-                <p className="text-muted-foreground text-xs">
-                  {t("recentExchanges", { count: item.context.recent_exchanges })}
-                  {item.context.history_summarized && ` · ${t("historySummarized")}`}
-                  {item.context.snapshot_summarized && ` · ${t("snapshotSummarized")}`}
-                </p>
-              )}
-              {item.answer && <Markdown text={item.answer} />}
-              {!item.answer && item.status === "running" && (
-                <p role="status" className="text-muted-foreground text-sm">
-                  {t(`phase.${item.context?.phase ?? "answering"}`)}
-                </p>
-              )}
-              {item.error && (
-                <Alert variant="destructive">
-                  <AlertDescription>{item.error}</AlertDescription>
-                </Alert>
-              )}
-            </article>
-          ))}
+          {side.items.map((item) => {
+            const tone = statusMeta("agentStatus", item.status).tone;
+            return (
+              <article key={item.id} className="flex min-w-0 flex-col gap-2">
+                <div className="border-border bg-secondary rounded-[8px] border p-3 text-sm [overflow-wrap:anywhere] whitespace-pre-wrap">
+                  {item.question}
+                </div>
+                <div className="text-muted-foreground flex flex-wrap items-center gap-2 text-xs">
+                  <span
+                    className={cn(
+                      "inline-flex items-center gap-1.5 rounded-[4px] border px-1.5 py-0.5 text-[11px] font-medium tabular-nums",
+                      toneClasses[tone],
+                    )}
+                  >
+                    <span className={cn("size-1.5 shrink-0 rounded-[1px]", toneDot[tone])} aria-hidden="true" />
+                    {t(`status.${item.status}`)}
+                  </span>
+                  <span className="min-w-0 truncate font-mono [overflow-wrap:anywhere]">{item.model.model}</span>
+                  <time
+                    dateTime={item.snapshot_at}
+                    title={new Date(item.snapshot_at).toLocaleString(DATE_LOCALE)}
+                    className="font-mono tabular-nums"
+                  >
+                    {t("contextTime", { time: new Date(item.snapshot_at).toLocaleTimeString(DATE_LOCALE) })}
+                  </time>
+                </div>
+                {item.context?.estimated_input_tokens != null ? (
+                  <p className="text-muted-foreground text-xs [overflow-wrap:anywhere] tabular-nums">
+                    {t("recentExchanges", { count: item.context.recent_exchanges })}
+                    {item.context.history_summarized ? ` · ${t("historySummarized")}` : null}
+                    {item.context.snapshot_summarized ? ` · ${t("snapshotSummarized")}` : null}
+                  </p>
+                ) : null}
+                {item.answer ? <Markdown text={item.answer} /> : null}
+                {!item.answer && item.status === "running" ? (
+                  <p role="status" className="text-muted-foreground text-sm [overflow-wrap:anywhere]">
+                    {t(`phase.${item.context?.phase ?? "answering"}`)}
+                  </p>
+                ) : null}
+                {item.error ? (
+                  <Alert variant="destructive">
+                    <AlertDescription className="[overflow-wrap:anywhere]">{item.error}</AlertDescription>
+                  </Alert>
+                ) : null}
+              </article>
+            );
+          })}
         </div>
       </div>
+
       <div className="shrink-0 border-t p-3">
-        {(side.error || side.snapshot?.reason) && (
+        {side.error || side.snapshot?.reason ? (
           <Alert variant="destructive" className="mb-2">
-            <AlertDescription>{side.error || side.snapshot?.reason}</AlertDescription>
+            <AlertDescription className="[overflow-wrap:anywhere]">
+              {side.error || side.snapshot?.reason}
+            </AlertDescription>
           </Alert>
-        )}
+        ) : null}
         <InputGroup className={inlineComposer ? "min-h-10" : "min-h-9"}>
           <InputGroupTextarea
             rows={1}
@@ -163,15 +219,22 @@ function SidePanel({
             maxLength={4000}
             disabled={side.busy}
             onChange={(event) => side.setDraft(event.target.value)}
+            onCompositionStart={() => {
+              composingRef.current = true;
+            }}
+            onCompositionEnd={() => {
+              composingRef.current = false;
+            }}
             onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-                event.preventDefault();
-                void side.ask(side.draft);
-              }
+              if (composingRef.current || !shouldSubmitOnKey(event, sendMode)) return;
+              event.preventDefault();
+              void side.ask(side.draft);
             }}
           />
           <InputGroupAddon align={inlineComposer ? "inline-end" : "block-end"}>
-            {!inlineComposer && <span className="text-muted-foreground text-xs">{t("independentNote")}</span>}
+            {!inlineComposer ? (
+              <span className="text-muted-foreground text-xs [overflow-wrap:anywhere]">{t("independentNote")}</span>
+            ) : null}
             {side.running ? (
               <InputGroupButton
                 className="ml-auto"
@@ -180,7 +243,7 @@ function SidePanel({
                 onClick={() => void side.stop()}
                 aria-label={t("stopAnswer")}
               >
-                <SquareIcon />
+                <SquareIcon aria-hidden="true" />
               </InputGroupButton>
             ) : (
               <InputGroupButton
@@ -191,27 +254,15 @@ function SidePanel({
                 disabled={side.busy || !side.draft.trim() || !side.snapshot?.available}
                 aria-label={t("sendQuestion")}
               >
-                <ArrowUpIcon />
+                <ArrowUpIcon aria-hidden="true" />
               </InputGroupButton>
             )}
           </InputGroupAddon>
         </InputGroup>
       </div>
-      {inlineComposer && (
-        <div className="shrink-0 truncate px-3 pt-0.5 pb-1 text-muted-foreground text-xs">{t("independentNote")}</div>
-      )}
-      <AlertDialog open={confirm} onOpenChange={setConfirm}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t("clearConfirmTitle")}</AlertDialogTitle>
-            <AlertDialogDescription>{t("clearConfirmDesc")}</AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t("cancel")}</AlertDialogCancel>
-            <AlertDialogAction onClick={() => void side.clear()}>{t("clearConfirm")}</AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      {inlineComposer ? (
+        <div className="text-muted-foreground shrink-0 truncate px-3 pt-0.5 pb-1 text-xs">{t("independentNote")}</div>
+      ) : null}
     </section>
   );
 }
@@ -235,14 +286,14 @@ export function SideQuestionWorkspace({
         <ResizablePanel id="main-conversation" minSize="35%" className="flex min-h-0 min-w-0 flex-col">
           {children}
         </ResizablePanel>
-        {side.open && side.enabled && !mobile && (
+        {side.open && side.enabled && !mobile ? (
           <>
             <ResizableHandle withHandle />
             <ResizablePanel id="side-question" defaultSize="38%" minSize="280px" maxSize="65%">
               <SidePanel side={side} label={label} composerLayout={composerLayout} />
             </ResizablePanel>
           </>
-        )}
+        ) : null}
       </ResizablePanelGroup>
       <Drawer open={mobile && side.open && side.enabled} onOpenChange={side.setOpen}>
         <DrawerContent className="h-[85svh]">

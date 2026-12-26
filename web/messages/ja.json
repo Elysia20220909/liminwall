@@ -28,7 +28,8 @@
       "setupTokenPlaceholder": "サーバーのログに出たトークン、または LIMINWALL_SETUP_TOKEN の値",
       "submit": "パスワードを設定してログイン",
       "submitting": "保存中…",
-      "title": "パスワードの初期設定"
+      "title": "パスワードの初期設定",
+      "checking": "初期設定の状態を確認しています…"
     },
     "terms": {
       "a1Body": "本ソフトウェア（Liminwall）は、GNU Affero General Public License v3.0（AGPL-3.0）に基づいて配布されるオープンソースプログラムです。あなたはこのライセンスに従い、本ソフトウェアを自由に使用・複製・改変・配布できます。ただし、すべての二次的著作物（ネットワークを通じて第三者に提供するオンラインサービスを含みます）も同じく AGPL-3.0 で公開し、利用者に対応する完全なソースコードを公開しなければなりません。AGPL-3.0 の全条項は、同梱の LICENSE ファイルに従います。",
@@ -141,13 +142,19 @@
     "trafficStatusCodes": "トラフィックのステータスコード",
     "verNew": "新方式",
     "verOld": "旧方式",
-    "viewTasks": "タスクを見る"
+    "viewTasks": "タスクを見る",
+    "defenseOnlyTitle": "攻撃シミュレーションは無効です",
+    "defenseOnlyDescription": "このビルドは Defense-Only（RFC 0003）構成のため、攻撃シミュレーションおよび診断ダッシュボード API の取得を無効化しています。アラート・侵害調査へ移動して防御運用を続けてください。",
+    "backToDefensive": "アラート・侵害調査へ戻る",
+    "loadErrorBanner": "一部の診断データの取得に失敗しました（{detail}）。前回の正常データを維持して再試行します。",
+    "pendingLoadError": "承認待ちインターセプトの状態を取得できませんでした",
+    "pendingLoading": "承認待ちインターセプトを確認しています…"
   },
   "header": {
     "updateBadge": "新バージョン {latest}",
     "updateBadgeShort": "新バージョン",
     "updateTitle": "新バージョン {latest} が見つかりました。クリックすると更新画面へ移動します。",
-    "version": "バージョン · {version}"
+    "version": "v{version}"
   },
   "nav": {
     "group": {
@@ -190,7 +197,9 @@
   "search": {
     "button": "検索",
     "empty": "検索結果はありません。",
-    "placeholder": "ダッシュボード、ユーザーなどを検索…"
+    "placeholder": "画面や機能を検索…",
+    "title": "画面検索",
+    "description": "移動先の画面や機能をキーワードで検索します"
   },
   "status": {
     "audit": {
@@ -237,7 +246,7 @@
       "stopped": "停止済み"
     },
     "node": {
-      "confirmed": "確認",
+      "confirmed": "確認済み",
       "observed": "観測",
       "tombstoned": "破棄"
     },
@@ -272,7 +281,9 @@
       "loading": "読み込み中…",
       "empty": "報告書はありません",
       "copySuccess": "Markdown をコピーしました",
-      "copyError": "コピーに失敗しました。テキストを直接選択してコピーしてください"
+      "copyError": "コピーに失敗しました。テキストを直接選択してコピーしてください",
+      "loadError": "報告書を読み込めませんでした：{message}",
+      "retry": "再試行"
     },
     "findings": {
       "columnFinding": "脆弱性",
@@ -288,7 +299,10 @@
       "evidencePoc": "証跡 / PoC",
       "markedAs": "「{label}」に変更しました",
       "updateFailed": "更新に失敗しました：{message}",
-      "empty": "このタスクと直接関連するタスクに、確認済みの脆弱性はありません。"
+      "empty": "このタスクと直接関連するタスクに、確認済みの脆弱性はありません。",
+      "loadError": "脆弱性一覧を読み込めませんでした：{message}",
+      "retry": "再試行",
+      "statusAria": "脆弱性ステータスを変更"
     },
     "retests": {
       "loadError": "タスクの脆弱性を読み込めませんでした：{error}",
@@ -318,7 +332,9 @@
     "header": {
       "notFound": "タスク {id} が見つかりません。削除・アーカイブされたか、存在しません。",
       "loading": "読み込み中…",
-      "backToList": "タスク一覧に戻る"
+      "backToList": "タスク一覧に戻る",
+      "loadError": "タスクを読み込めませんでした：{message}",
+      "retry": "再試行"
     },
     "control": {
       "pause": "一時停止",
@@ -387,7 +403,9 @@
         "legendTested": "テスト済み（強調）",
         "legendUntested": "未テスト",
         "legendOutOfScope": "範囲外",
-        "hint": "力学レイアウトです。ノードはドラッグでき、ホイールで拡大・縮小できます。灰色の「⋯」は折りたたまれたノードで、押すとさらに展開できます。"
+        "hint": "力学レイアウトです。ノードはドラッグでき、ホイールで拡大・縮小できます。灰色の「⋯」は折りたたまれたノードで、押すとさらに展開できます。",
+        "loadError": "カバレッジグラフを読み込めませんでした：{message}",
+        "retry": "再試行"
       },
       "sheet": {
         "attributes": "属性",
@@ -487,7 +505,8 @@
         "submit": "登録",
         "success": "範囲 {requested}件を登録し、ドメイン／IP 資産 {assetSummary}件を接続しました",
         "error": "追加に失敗しました：{message}"
-      }
+      },
+      "retry": "再試行"
     },
     "broadcastTab": {
       "kind": {
@@ -567,7 +586,9 @@
         "resumeAria": "自動更新を再開",
         "live": "自動更新",
         "paused": "一時停止中"
-      }
+      },
+      "loadError": "中継を読み込めませんでした：{message}",
+      "retry": "再試行"
     },
     "overviewTab": {
       "add": "追加",
@@ -591,7 +612,8 @@
         "deny": "禁止",
         "allow": "許可",
         "addPlaceholder": "動作の制約を1件。例：『現在のポートのみをテストし、他のポートはスキャンしない』",
-        "empty": "動作の制約はありません。タスク作成時に説明・目標から自動で抽出します。ここで直接追加・変更・削除して「許可／禁止する動作」を設定することもできます。"
+        "empty": "動作の制約はありません。タスク作成時に説明・目標から自動で抽出します。ここで直接追加・変更・削除して「許可／禁止する動作」を設定することもできます。",
+        "kindAria": "制約の種類"
       },
       "coverage": {
         "title": "資産のテストカバレッジ",
@@ -636,7 +658,8 @@
         },
         "companyFallback": "企業 #{id}",
         "inherited": "継承",
-        "empty": "テスト範囲はありません。追加すると、資産カバレッジの分母として使えます。"
+        "empty": "テスト範囲はありません。追加すると、資産カバレッジの分母として使えます。",
+        "kindAria": "テスト範囲の種類"
       },
       "heartbeat": {
         "title": "ハートビート",
@@ -691,8 +714,23 @@
           "fuzzy_ip": "IP（部分一致）",
           "fuzzy_url": "URL（部分一致）",
           "cidr": "CIDR アドレス帯"
-        }
+        },
+        "actionAria": "ルールの動作",
+        "kindAria": "ルールの種類",
+        "toggleAria": "ルール {pattern} の有効化を切り替え"
+      },
+      "loadError": "概要データを読み込めませんでした：{message}",
+      "retry": "再試行",
+      "action": {
+        "save": "変更を保存",
+        "cancel": "編集をキャンセル",
+        "edit": "編集",
+        "delete": "削除"
       }
+    },
+    "graphTab": {
+      "loadError": "探索経路を読み込めませんでした：{message}",
+      "retry": "再試行"
     }
   },
   "retest": {
@@ -793,7 +831,8 @@
       "compressing_snapshot": "ちょっと質問のコンテキストの写しを圧縮しています…",
       "retrying": "モデルのコンテキスト上限を超えたため、縮めてから再試行しています…",
       "answering": "回答しています…"
-    }
+    },
+    "clearConfirmInline": "補足質問の履歴を消去しますか？"
   },
   "approval": {
     "title": {
@@ -961,6 +1000,50 @@
       "histTruncated": "過去の記録は限られた範囲のみを保管しており、一部の内容は切り詰められています。",
       "viewFullJson": "モデルのレビュー入力 JSON をすべて見る",
       "modelInput": "モデルのレビュー入力"
+    },
+    "manageRules": "ルール・モデル設定",
+    "inbox": {
+      "title": "承認キュー（{count}件）",
+      "hint": "対象とコマンドを確認して、許可またはブロックしてください",
+      "queueAria": "対応待ちの承認キュー",
+      "targetLabel": "対象スコープ / 発生元",
+      "argsLabel": "リクエストパラメーター",
+      "approveTool": "{tool} の実行を許可",
+      "confirmApproveTool": "本当に {tool} の実行を許可",
+      "confirmNoticePolicy": "常に承認が必要な操作です。対象とコマンドを確認のうえ、もう一度押して許可してください。",
+      "confirmNoticeExec": "コマンド実行を伴うツールです。実行内容と影響範囲を確認のうえ、もう一度押して許可してください。",
+      "cancelConfirm": "キャンセル",
+      "denyTool": "{tool} の実行をブロック",
+      "skip": "後回しにして次へ",
+      "skipOnlyOne": "他に対応待ちの承認はありません",
+      "submitting": "送信中…",
+      "busy": "処理中…",
+      "riskCritical": "重大",
+      "riskHigh": "高リスク",
+      "riskMedium": "中リスク",
+      "riskLow": "低リスク",
+      "sourceRule": "ルール",
+      "sourceModel": "モデル",
+      "sourcePolicy": "固定ポリシー",
+      "sourceUnknown": "出典不明",
+      "evidenceTitle": "リクエストの事実・発生元",
+      "factBadge": "リクエスト事実",
+      "policyBadge": "固定ポリシー",
+      "ruleBadge": "ルール一致",
+      "modelReviewBadge": "モデル推論",
+      "unverifiedBadge": "出典不明",
+      "modelDisclaimer": "モデルによる一次判定です。コマンドと対象を確認して最終決定してください。",
+      "boundaryCaptionModel": "事実（リクエスト情報）とモデル推論（介入理由）を分離して表示しています",
+      "boundaryCaptionRule": "設定されたルールまたは固定ポリシーによる介入事実を表示しています",
+      "fieldOrigin": "発生元",
+      "fieldAgent": "エージェント",
+      "fieldSource": "判定の出典",
+      "fieldRule": "一致したルール",
+      "fieldScope": "作業対象 / パス",
+      "extraArgs": "その他のパラメーター",
+      "keyboardHint": "ショートカット: A 許可 / D ブロック / S 後回し / Esc 確認解除",
+      "viewFullAudit": "監査コンテキストと詳細を見る",
+      "hideFullAudit": "監査コンテキストを閉じる"
     }
   },
   "agentEditor": {
@@ -979,16 +1062,17 @@
     "config": {
       "maxTurns": "最大反復回数（0＝無制限）",
       "runSeconds": "実行時間（秒、0＝無制限）",
-      "save": "設定を保存"
+      "save": "設定を保存",
+      "saving": "保存中…"
     },
     "webSearch": {
       "label": "ウェブ検索",
-      "onHint": "このエージェントで有効にすると（上の保存を押すと適用）、web_search でインターネット検索を使えます",
+      "onHint": "このエージェントで有効にすると（下の「設定を保存」を押すと適用）、web_search でインターネット検索を使えます",
       "offHint": "先に「システム設定」でウェブ検索を有効にし、バックエンドを設定すると、ここで有効にできます"
     },
     "shell": {
       "label": "対話型 Shell",
-      "hint": "このエージェントで有効にすると（上の保存を押すと適用）、永続 PTY セッションのツール（shell_open/send/read/close/list）で msfconsole/ssh/REPL のような対話型プログラムを動かせます"
+      "hint": "このエージェントで有効にすると（下の「設定を保存」を押すと適用）、永続 PTY セッションのツール（shell_open/send/read/close/list）で msfconsole/ssh/REPL のような対話型プログラムを動かせます"
     },
     "prompt": {
       "varsLabel": "変数（クリックするとプレースホルダーが挿入され、レンダリング時に実行時のデータに置き換えられます）",
@@ -997,7 +1081,16 @@
       "placeholder": "空欄のままにすると、組み込みの既定プロンプトを使います",
       "previewBtn": "レンダリングのプレビュー",
       "saveVersion": "新しいバージョンとして保存",
-      "resetDefault": "既定値に戻す"
+      "resetDefault": "既定値に戻す",
+      "bodyLabel": "プロンプト本文",
+      "cancel": "キャンセル",
+      "modeEdit": "編集",
+      "modePreview": "プレビュー",
+      "refreshPreview": "再レンダリング",
+      "resetConfirmAction": "既定値に戻す",
+      "resetConfirmDesc": "現在のプロンプトを組み込みの既定値で上書きし、新しいバージョンとして保存します。過去のバージョンは履歴から復元できます。",
+      "resetConfirmTitle": "プロンプトを既定値に戻しますか？",
+      "resetting": "復元中…"
     },
     "preview": {
       "title": "レンダリングのプレビュー",
@@ -1013,12 +1106,17 @@
       "noNote": "（メモなし）",
       "empty": "（空）",
       "compareCurrent": "現在のバージョンと比較",
-      "loadToEditor": "エディターに読み込む"
+      "loadToEditor": "エディターに読み込む",
+      "closePanel": "パネルを閉じる",
+      "diffAria": "バージョン v{version} と現在を比較",
+      "viewAria": "バージョン v{version} の内容を表示"
     },
     "diff": {
       "title": "バージョンの比較：v{from} → v{to}（現在）",
       "removed": "- 削除",
-      "added": "+ 追加"
+      "added": "+ 追加",
+      "noChanges": "現在のバージョンとの差分はありません。",
+      "tooLargeFallback": "変更前後の行数が大きいため、行単位の詳細比較を省略して全体差分を表示しています。"
     },
     "wrapup": {
       "desc": "このエージェントが<b>タイムアウト</b>や<b>ステップの使い切り</b>で終了するとき、システムがこの「締めくくりプロンプト」を注入し、締めくくりのラウンドを実行します。先に識別したものの保存できなかった内容を記録し直し、続けて一文の要約を出力します（未完了を防ぎます）。空欄のままにすると、組み込みの既定値を使います。",
@@ -1029,13 +1127,15 @@
       "turnsLabel": "締めくくりのラウンド数（締めくくり段階が自ら最大何ラウンド回るか。0＝組み込みの既定値 {default}ラウンド）",
       "save": "保存",
       "resetDefault": "既定値に戻す",
-      "defaultLabel": "組み込みの既定値（読み取り専用、参考用）"
+      "defaultLabel": "組み込みの既定値（読み取り専用、参考用）",
+      "saveAction": "締めくくり設定を保存"
     },
     "taskTimeout": {
       "desc": "<b>タスクのタイムアウト時の締めくくり</b>（上の per-run の締めくくりとは<b>別の2種類</b>です）：<b>タスク全体</b>がタイムアウトの上限に達し、まもなく終わるときに注入されます。per-run とは意味が逆になることがよくあります。たとえば planner は、per-run では「止まらずに計画を続けよ」とし、タスクのタイムアウトでは「時間どおりに止まり、最後の判定をせよ」とします。空欄のままにすると、組み込みの既定値を使います。",
       "bodyLabel": "タスクのタイムアウト時の締めくくりプロンプトの本文",
       "placeholder": "空欄のままにすると、組み込みの既定のタスクタイムアウト時の締めくくりプロンプトを使います",
-      "turnsLabel": "締めくくりのラウンド数（0＝組み込みの既定値 {default}ラウンド）"
+      "turnsLabel": "締めくくりのラウンド数（0＝組み込みの既定値 {default}ラウンド）",
+      "saveAction": "タイムアウト設定を保存"
     },
     "toast": {
       "savedVersion": "バージョン v{version} として保存しました",
@@ -1137,8 +1237,29 @@
         "tools": "ツール：{tools}",
         "toolsNone": "（未選択）",
         "message": "メッセージ：{msg}"
-      }
-    }
+      },
+      "deleteAria": "トリガー「{label}」を削除",
+      "deleteConfirmDesc": "「{label}」のトリガー設定を削除します。この操作は元に戻せません。",
+      "deleteConfirmTitle": "トリガーを削除しますか？",
+      "deleted": "トリガーを削除しました",
+      "deleting": "削除中…",
+      "editAria": "トリガー「{label}」を編集",
+      "loadFailedTitle": "トリガー一覧を読み込めませんでした",
+      "msgLabel": {
+        "finding": "脆弱性発見時のメッセージ",
+        "goal": "目標達成時のメッセージ",
+        "interval": "定期トリガー時のメッセージ",
+        "taskCreate": "タスク作成時のメッセージ",
+        "taskTimeout": "タスクタイムアウト時のメッセージ",
+        "toolCall": "ツール呼び出し時のメッセージ"
+      },
+      "policySaved": "処理ポリシーを保存しました",
+      "toggleAria": "トリガー「{label}」の有効・無効を切り替え"
+    },
+    "loadFailedTitle": "エージェントの設定を読み込めませんでした",
+    "retry": "再試行",
+    "saving": "保存中…",
+    "unsaved": "未保存の変更あり"
   },
   "assetSearch": {
     "placeholder": "DSL 検索：domain=example AND status_code>=400",
@@ -1179,7 +1300,9 @@
     "logic": {
       "and": "かつ（両方の条件を満たす）",
       "or": "または（どちらかを満たす）"
-    }
+    },
+    "searchAria": "資産 DSL 検索",
+    "suggestionsAria": "DSL 補完候補"
   },
   "taskTemplate": {
     "picker": {
@@ -1276,7 +1399,15 @@
     "lineage": {
       "empty": "表示する経路はありません（この脆弱性に接続された探索ノードがないか、該当するタスクが削除されています）。",
       "emptyHint": "経路なし",
-      "loading": "読み込み中…"
+      "loading": "読み込み中…",
+      "loadError": "経路図を読み込めませんでした：{error}",
+      "retry": "再試行"
+    },
+    "legend": {
+      "title": "凡例",
+      "collapse": "凡例を折りたたむ",
+      "expand": "凡例を展開する",
+      "filterClear": "強調を解除"
     }
   },
   "pagination": {
@@ -1284,7 +1415,8 @@
     "range": "{from}–{to} / 全 {total}件",
     "empty": "全 0件",
     "prev": "前のページ",
-    "next": "次のページ"
+    "next": "次のページ",
+    "perPageLabel": "1ページあたりの表示件数"
   },
   "findings": {
     "title": "脆弱性",
@@ -1346,7 +1478,7 @@
       "title": "脆弱性の深掘り",
       "description": "元のタスク #{id} に優先度 10 の Worker の意図を作成し、現在の脆弱性をもとに二次検証を行います：{name}",
       "label": "深掘りの説明",
-      "placeholder": "検証したい攻略の経路、境界条件、目標、または期待する証跡を説明してください",
+      "placeholder": "検証したい攻撃経路、境界条件、目標、または期待する証跡を入力してください",
       "hint": "新しい意図は、この脆弱性の資産アンカーを継承します。",
       "submit": "深掘りの意図を作成"
     },
@@ -1370,7 +1502,8 @@
       "save": "保存",
       "saving": "保存中…",
       "delete": "削除",
-      "loading": "読み込み中…"
+      "loading": "読み込み中…",
+      "retry": "再試行"
     },
     "toast": {
       "retestStatusFailed": "再検証の状態を読み込めませんでした：{error}",
@@ -1418,7 +1551,9 @@
       "detailReport": "詳細報告書",
       "reportCopied": "詳細報告書をコピーしました",
       "reportLoadFailed": "報告書を読み込めませんでした。",
-      "reportEmpty": "詳細報告書はありません。"
+      "reportEmpty": "詳細報告書はありません。",
+      "expandRow": "行を展開",
+      "collapseRow": "行を折りたたむ"
     },
     "assetTree": {
       "kind": {
@@ -1465,7 +1600,11 @@
       "taskDeleted": "—（タスクは削除済み）",
       "fieldTime": "発見日時",
       "severityChanged": "深刻度を「{label}」に変更しました",
-      "statusChanged": "対応状況を「{label}」に変更しました"
+      "statusChanged": "対応状況を「{label}」に変更しました",
+      "loadError": "脆弱性の詳細を読み込めませんでした：{error}",
+      "primaryEvidenceBadge": "一次証跡",
+      "aiAnalysisBadge": "要約・分析",
+      "reportStaleBadge": "要更新"
     },
     "traffic": {
       "title": "関連付けたトラフィック",
@@ -1493,7 +1632,8 @@
         "verification": "補足検証",
         "supporting": "補助的な証跡"
       }
-    }
+    },
+    "loadError": "脆弱性データの読み込みに失敗しました：{error}"
   },
   "copyButton": {
     "label": "コピー",
@@ -1527,7 +1667,8 @@
       "cancel": "キャンセル",
       "saving": "保存中…",
       "bindCount": "トラフィック {count}件を関連付け",
-      "boundToast": "トラフィック {count}件を関連付けました"
+      "boundToast": "トラフィック {count}件を関連付けました",
+      "closePreview": "閉じる"
     },
     "viewer": {
       "title": "トラフィック証跡 #{id}",
@@ -1538,7 +1679,9 @@
       "previewSuffix": " · 現在プレビュー中",
       "downloadRequest": "リクエスト本文全体をダウンロード",
       "downloadResponse": "レスポンス本文全体をダウンロード",
-      "loadMore": "本文をさらに読み込む"
+      "loadMore": "本文をさらに読み込む",
+      "snapshotMeta": "不変スナップショット",
+      "analystNote": "アナリスト注記"
     },
     "captured": {
       "title": "トラフィックのプレビュー",
@@ -1568,12 +1711,23 @@
     "tool": {
       "name": "ツール",
       "running": "実行中…",
-      "failed": "✕ 失敗",
+      "failed": "失敗",
       "command": "コマンド",
       "output": "出力",
       "empty": "（空）",
       "loadFailed": "（読み込みに失敗）",
-      "pinned": "固定されたツール呼び出し #{seq}"
+      "pinned": "固定されたツール呼び出し #{seq}",
+      "succeeded": "完了",
+      "blocked": "ブロック",
+      "pendingApproval": "承認待ち",
+      "inputTitle": "入力",
+      "outputTitle": "検証済み出力",
+      "errorTitle": "エラー",
+      "copy": "コピー",
+      "copied": "コピー済み",
+      "expand": "詳細を展開",
+      "collapse": "詳細を折りたたむ",
+      "emptyOutput": "記録された出力はありません。"
     },
     "approval": {
       "request": "承認のリクエスト",
@@ -1590,6 +1744,11 @@
       "loadError": "承認の詳細を読み込めませんでした",
       "allowedToast": "実行を許可しました",
       "deniedToast": "実行を拒否しました"
+    },
+    "boundary": {
+      "evidence": "証跡",
+      "inference": "推論",
+      "response": "回答"
     }
   },
   "mentionTextarea": {
@@ -1637,18 +1796,24 @@
       "cidr": "CIDR アドレス帯"
     },
     "notePlaceholder": "備考（任意）",
-    "add": "ルールを追加"
+    "add": "ルールを追加",
+    "actionLabel": "ルール種別",
+    "kindLabel": "一致方式",
+    "patternLabel": "一致パターン",
+    "noteLabel": "備考",
+    "remove": "ルールを削除"
   },
   "interceptPage": {
     "title": "コマンドのインターセプト",
     "subtitle": "ツールを実行する前にインターセプトルールと照合し、ルールに一致しなかったコマンドはモデルに最終判定を任せられます",
     "scope": {
       "label": "インターセプトの範囲",
-      "empty": "有効なツールがありません — インターセプトルールもモデルによるフォールバックも動作しません",
+      "empty": "有効なツールがありません。インターセプトルールもモデルによるフォールバックも動作しません",
       "toolCount": "ツール {count}件",
       "adjust": "範囲を調整",
       "dialogTitle": "インターセプトの範囲",
-      "dialogDesc": "インターセプトを有効にしたツールだけがルールと照合され、それ以外のツールはそのまま通過します"
+      "dialogDesc": "インターセプトを有効にしたツールだけがルールと照合され、それ以外のツールはそのまま通過します",
+      "loadErrorTitle": "ツール一覧を読み込めませんでした"
     },
     "tab": {
       "rules": "インターセプトルール",
@@ -1666,7 +1831,15 @@
       "colType": "種類",
       "colPattern": "パターン",
       "colAction": "処理",
-      "colEnabled": "有効"
+      "colEnabled": "有効",
+      "editAria": "ルール「{name}」を編集",
+      "deleteAria": "ルール「{name}」を削除",
+      "toggleAria": "ルール「{name}」の有効・無効を切り替え",
+      "deleteTitle": "インターセプトルールを削除しますか？",
+      "deleteDesc": "ルール「{name}」を削除します。この操作は取り消せません。",
+      "deleteConfirm": "削除する",
+      "loadErrorTitle": "インターセプトルールを読み込めませんでした",
+      "retry": "再試行"
     },
     "target": {
       "tool_name": "ツール名",
@@ -1697,9 +1870,9 @@
       "pattern": "パターン",
       "regexWarn": "Go RE2 の拡張構文（例：<code>(?i)</code>）が含まれているため、ブラウザーではプレビューできません。送信するとサーバーが検証します",
       "actionLabel": "インターセプト時の処理",
-      "actionAllow": "許可 — そのまま通過させ、以降のルールはスキップします",
-      "actionDeny": "ブロック — 遮断し、拒否メッセージをモデルに返します",
-      "actionAsk": "ユーザーに確認を求める — 承認を待ちます",
+      "actionAllow": "許可：そのまま通過させ、以降のルールはスキップします",
+      "actionDeny": "ブロック：遮断し、拒否メッセージをモデルに返します",
+      "actionAsk": "ユーザーに確認を求める：承認を待ちます",
       "denyMessage": "拒否メッセージ（モデルに渡します）",
       "askMessage": "承認の案内（任意）",
       "denyMessagePlaceholder": "セキュリティポリシーにより操作がブロックされました",
@@ -1773,7 +1946,10 @@
       "loadConfigFailed": "モデルによるフォールバックの設定を読み込めませんでした：{error}",
       "configSaved": "モデルによるフォールバックの設定を保存しました",
       "restored": "組み込みの既定テンプレートに戻しました",
-      "restoreFailed": "復元に失敗しました：{error}"
+      "restoreFailed": "復元に失敗しました：{error}",
+      "loadErrorTitle": "モデルによるフォールバックの設定を読み込めませんでした",
+      "retry": "再試行",
+      "toggleAria": "モデルによるフォールバック承認の有効・無効を切り替え"
     }
   },
   "assetInterceptPage": {
@@ -1818,7 +1994,14 @@
       "contentRequired": "照合する内容を入力してください",
       "cidrInvalid": "CIDR の形式が正しくありません。192.168.0.0/16 の形式で入力してください"
     },
-    "deleteConfirm": "資産ブロックのルール「{pattern}」を削除しますか？"
+    "deleteConfirm": "資産ブロックのルール「{pattern}」を削除しますか？",
+    "editAria": "ルール「{pattern}」を編集",
+    "deleteAria": "ルール「{pattern}」を削除",
+    "toggleAria": "ルール「{pattern}」の有効・無効を切り替え",
+    "deleteTitle": "資産ブロックのルールを削除しますか？",
+    "deleteAction": "削除する",
+    "loadErrorTitle": "資産ブロックのルールを読み込めませんでした",
+    "retry": "再試行"
   },
   "targetOwnershipPage": {
     "title": "所有の確認",
@@ -1874,7 +2057,12 @@
       "verified": "{value} の所有を確かめました",
       "verifyFailed": "{value} の所有を確かめられませんでした。理由は一覧に表示します",
       "deleted": "所有の確認を削除しました"
-    }
+    },
+    "deleteTitle": "所有の確認を削除しますか？",
+    "deleteAction": "削除する",
+    "deleteAria": "{value} の所有の確認を削除",
+    "loadErrorTitle": "所有の確認を読み込めませんでした",
+    "retry": "再試行"
   },
   "scopeEditor": {
     "defaultLabel": "資産の範囲",
@@ -1910,7 +2098,8 @@
     "expanded": "承認 #{id} に対応するツール呼び出しを展開しました",
     "loading": "承認 #{id} がある対話の位置を読み込み中…",
     "retry": "もう一度探す",
-    "cancel": "検索をキャンセル"
+    "cancel": "検索をキャンセル",
+    "dismiss": "閉じる"
   },
   "todoPopover": {
     "parseError": "Todo を解釈できませんでした",
@@ -1918,7 +2107,12 @@
     "view": "最近の Todo を見る",
     "recent": "最近の Todo",
     "loadingSuffix": " · 読み込み中…",
-    "empty": "（空）"
+    "empty": "（空）",
+    "status": {
+      "pending": "未着手",
+      "in_progress": "進行中",
+      "completed": "完了"
+    }
   },
   "agentsPage": {
     "title": "エージェント",
@@ -1949,7 +2143,17 @@
     "descLabel": "説明",
     "descPlaceholder": "このエージェントが何をするのかを一文で説明します",
     "create": "作成",
-    "editorDescFallback": "プロンプト・設定・公開リソース・ツールの関連付け"
+    "editorDescFallback": "プロンプト・設定・公開リソース・ツールの関連付け",
+    "backToList": "エージェント一覧へ戻る",
+    "creating": "作成中…",
+    "deleteAria": "エージェント「{name}」を削除",
+    "deleting": "削除中…",
+    "detailTitle": "エージェント詳細",
+    "keyLabel": "キー",
+    "loadFailedTitle": "エージェント一覧を読み込めませんでした",
+    "missingKeyDesc": "URL にエージェントのキー（?key=...）が指定されていないため、設定を開けません。一覧から対象のエージェントを選択してください。",
+    "missingKeyTitle": "エージェントが指定されていません",
+    "retry": "再試行"
   },
   "logsPage": {
     "title": "システムログ",
@@ -1964,7 +2168,12 @@
     "errorCount": "エラー {count}",
     "loading": "読み込み中…",
     "loadOlder": "以前のログをさらに表示",
-    "empty": "ログはありません。"
+    "empty": "ログはありません。",
+    "streamErrorTitle": "ログストリームへの接続が切れました",
+    "streamErrorDesc": "自動的に再接続を試みています。復旧しない場合は再接続を押してください。",
+    "reconnect": "再接続",
+    "loadHistoryFailed": "過去のログを読み込めませんでした：{error}",
+    "levelAria": "ログレベルで絞り込み：{level}"
   },
   "mcpPage": {
     "subtitle": "外部 MCP ツールサーバー · エージェントごとに公開を許可",
@@ -2009,7 +2218,15 @@
     "deleteFailed": "削除に失敗しました：{msg}",
     "actionFailed": "操作に失敗しました：{msg}",
     "visibilityGranted": "「{name}」への公開を許可しました",
-    "visibilityRevoked": "「{name}」への公開を解除しました"
+    "visibilityRevoked": "「{name}」への公開を解除しました",
+    "retry": "再試行",
+    "loadErrorTitle": "MCP サーバーの読み込みに失敗しました",
+    "toolsLoadFailed": "ツール一覧の読み込みに失敗しました：{msg}",
+    "cancel": "キャンセル",
+    "deleting": "削除中…",
+    "deleteConfirmTitle": "MCP サーバー「{name}」を削除しますか？",
+    "deleteConfirmDesc": "このサーバーの設定とエージェントへの公開設定を削除します。この操作は元に戻せません。",
+    "editAria": "「{name}」の設定を編集"
   },
   "toolsPage": {
     "title": "ツール",
@@ -2093,7 +2310,14 @@
     "testRunning": "実行中…",
     "noOutput": "（出力なし）",
     "create": "作成",
-    "delete": "削除"
+    "delete": "削除",
+    "loadErrorTitle": "ツール一覧を読み込めませんでした",
+    "retry": "再試行",
+    "cancel": "キャンセル",
+    "deleteTitle": "カスタムツールを削除しますか？",
+    "deleteDesc": "カスタムツール「{key}」を削除します。この操作は取り消せません。",
+    "deleteConfirm": "削除する",
+    "searchAria": "ツールを検索"
   },
   "skillsPage": {
     "title": "スキル",
@@ -2190,7 +2414,16 @@
     "mcpSheetHint": "スキルを読み込んだときにのみ、選択した MCP のツールが公開・ロック解除されます。",
     "visSheetHint": "選択したエージェントは、作成直後にこのスキルを見られます。",
     "creating": "作成中…",
-    "create": "作成"
+    "create": "作成",
+    "retry": "再試行",
+    "loadErrorTitle": "スキルの読み込みに失敗しました",
+    "usageLoadFailed": "呼び出し記録の読み込みに失敗しました：{msg}",
+    "newSkillDesc": "名前・説明・本文・関連 MCP・公開範囲を設定して新しいスキルを作成します。",
+    "overwriteTitle": "同じ名前のスキルを上書きしますか？",
+    "overwriteAction": "上書きインストール",
+    "mobileTreeTab": "一覧",
+    "mobileDetailTab": "詳細",
+    "backToTree": "一覧へ戻る"
   },
   "changePasswordDialog": {
     "title": "パスワードの変更",
@@ -2199,12 +2432,15 @@
     "newPassword": "新しいパスワード",
     "confirmPassword": "新しいパスワードの確認",
     "cancel": "キャンセル",
-    "submit": "変更",
+    "submit": "パスワードを変更",
     "submitting": "変更中…",
     "errorRequired": "現在のパスワードと新しいパスワードを入力してください",
     "errorMismatch": "入力した2つの新しいパスワードが一致しません",
     "success": "パスワードを変更しました",
-    "failed": "パスワードの変更に失敗しました：{msg}"
+    "failed": "パスワードの変更に失敗しました：{msg}",
+    "errorCurrentRequired": "現在のパスワードを入力してください",
+    "errorNewRequired": "新しいパスワードを入力してください",
+    "errorTooShort": "新しいパスワードは8文字以上にしてください"
   },
   "commands": {
     "title": "ツール実行",
@@ -2228,7 +2464,11 @@
     "detailTitle": "ツール実行の詳細",
     "inputLabel": "入力 Input",
     "outputLabel": "出力 Output",
-    "emptyOutput": "（空）"
+    "emptyOutput": "（空）",
+    "loadFailed": "ツール実行記録の読み込みに失敗しました",
+    "pageSizeAria": "1ページあたりの表示件数",
+    "retry": "再試行",
+    "statsLoadFailed": "統計データの読み込みに失敗しました"
   },
   "workspace": {
     "crumbRoot": "ワークスペース",
@@ -2264,7 +2504,23 @@
     "uploadFailed": "アップロードに失敗しました：{msg}",
     "folderCreated": "フォルダーを作成しました",
     "createFailed": "作成に失敗しました：{msg}",
-    "downloadFailed": "ダウンロードに失敗しました：{msg}"
+    "downloadFailed": "ダウンロードに失敗しました：{msg}",
+    "breadcrumbAria": "現在のパス",
+    "retry": "再試行",
+    "loadErrorTitle": "フォルダーの読み取りに失敗しました",
+    "creating": "作成中…",
+    "deleting": "削除中…",
+    "newFolderDescription": "現在のフォルダー内に新しいフォルダーを作成します。",
+    "downloadAria": "{name} をダウンロード",
+    "deleteAria": "{name} を削除",
+    "deleteDialog": {
+      "title": "削除の確認"
+    },
+    "discardDialog": {
+      "title": "未保存の変更を破棄しますか？",
+      "body": "編集中の内容はまだ保存されていません。このまま閉じると変更は失われます。",
+      "confirm": "破棄して閉じる"
+    }
   },
   "llmRecords": {
     "title": "LLM 記録",
@@ -2292,7 +2548,17 @@
     "deleteDesc": "このタスクのすべての LLM 呼び出し記録（リクエスト・レスポンスの原文を含む）を完全に削除します。この操作は元に戻せません。",
     "cancel": "キャンセル",
     "deleting": "削除中…",
-    "confirmDelete": "削除"
+    "confirmDelete": "削除",
+    "allTasks": "すべてのタスク",
+    "closeDetail": "詳細パネルを閉じる",
+    "copyFailed": "コピーに失敗しました",
+    "deleteFailed": "削除に失敗しました：{msg}",
+    "detailLoadFailed": "詳細の読み込みに失敗しました",
+    "loadFailed": "LLM 記録の読み込みに失敗しました",
+    "modelPlaceholder": "Model",
+    "pageSizeAria": "1ページあたりの表示件数",
+    "recordingToggleFailed": "記録設定の更新に失敗しました：{msg}",
+    "retry": "再試行"
   },
   "assetSync": {
     "title": "資産の同期",
@@ -2352,7 +2618,9 @@
       "ip": "IP"
     },
     "resultCompanies": "新規・更新した企業：{names}",
-    "moreErrors": "… エラーは全 {count}件"
+    "moreErrors": "… エラーは全 {count}件",
+    "selectAllRows": "表示中の項目をすべて選択",
+    "selectRow": "{name} を選択"
   },
   "assets": {
     "title": "資産",
@@ -2454,7 +2722,12 @@
       "description": "新しい範囲は既存の範囲に追加されます。ICP は資産を正確に照合し、企業のキーワードは Agent のヒントとしてのみ使われます。",
       "scopeRequired": "追加する範囲を入力してください",
       "appended": "範囲 {added}件を追加しました"
-    }
+    },
+    "selectAllAria": "表示中の資産をすべて選択",
+    "selectRowAria": "資産を選択 {target}",
+    "loadFailed": "資産の読み込みに失敗しました",
+    "companiesLoadFailed": "企業一覧の読み込みに失敗しました",
+    "retry": "再試行"
   },
   "tasksPage": {
     "tab": {
@@ -2540,7 +2813,8 @@
       "controlDisabled": "この状態では一時停止も再開もできません",
       "quarantined": "隔離中",
       "quarantinedHint": "隔離中です。タスクの詳細の画面で、理由を確かめてから解除します",
-      "archiveAria": "タスク #{id} をアーカイブ"
+      "archiveAria": "タスク #{id} をアーカイブ",
+      "activeBadge": "アクティブなタスク"
     },
     "archiveBlock": {
       "queued": "待機中のタスクは、先に一時停止してください",
@@ -2649,7 +2923,10 @@
       "restoreAria": "タスクを復元",
       "restoreTitle": "タスクを復元",
       "permDeleteAria": "アーカイブを完全に削除",
-      "permDeleteTitle": "完全に削除"
+      "permDeleteTitle": "完全に削除",
+      "retryArchiveAria": "アーカイブを再試行",
+      "retryRestoreAria": "復元を再試行",
+      "retryDeleteAria": "削除を再試行"
     },
     "deleteOptions": {
       "legend": "関連データも一緒に整理",
@@ -2804,7 +3081,9 @@
       "validateSourceLimit": "ソースタスクは最大 {max}件まで関連付けられます",
       "createdToast": "タスクを作成しました",
       "createFailed": "作成に失敗しました：{msg}"
-    }
+    },
+    "loadError": "タスク一覧を読み込めませんでした：{msg}",
+    "retry": "再試行"
   },
   "chatSendMode": {
     "option": {
@@ -2839,7 +3118,9 @@
       "purgeAll": "すべて空にする",
       "search": "全体を検索（URL / メソッド / 種類 / ステータスコード…）",
       "method": "メソッド",
-      "allMethods": "すべてのメソッド"
+      "allMethods": "すべてのメソッド",
+      "hostAria": "ホストで絞り込み",
+      "pageSizeAria": "1ページあたりの表示件数"
     },
     "filters": {
       "advanced": "詳細フィルター",
@@ -2848,8 +3129,8 @@
       "status": "ステータスコード",
       "allStatus": "すべてのステータスコード",
       "respLen": "レスポンス長",
-      "min": "最小(B)",
-      "max": "最大(B)",
+      "min": "最小（B）",
+      "max": "最大（B）",
       "clear": "フィルターを解除"
     },
     "selection": {
@@ -2876,7 +3157,9 @@
     "toast": {
       "purgedWithSpace": "トラフィック {deleted}件を空にし、保存領域 {space} を確保しました",
       "purged": "トラフィック {deleted}件を空にしました",
-      "purgeFailed": "空にするのに失敗しました：{msg}"
+      "purgeFailed": "空にするのに失敗しました：{msg}",
+      "deleted": "トラフィック {deleted}件を削除しました",
+      "deleteFailed": "削除に失敗しました：{msg}"
     },
     "dialog": {
       "titlePurge": "すべてのトラフィック記録を空にしますか？",
@@ -2890,6 +3173,10 @@
       "confirmDelete": "削除を確定",
       "purging": "空にしています…",
       "deleting": "削除しています…"
+    },
+    "error": {
+      "loadFailed": "トラフィックの読み込みに失敗しました",
+      "retry": "再試行"
     }
   },
   "chat": {
@@ -2933,7 +3220,8 @@
       "stopRun": "今回の実行を停止",
       "sendMessage": "メッセージを送信",
       "placeholder": "メッセージを入力してください。@ で記録を引用、Enter で送信",
-      "placeholderRunning": "エージェントが応答中です。/btw で質問できます…"
+      "placeholderRunning": "エージェントが応答中です。/btw で質問できます…",
+      "removeAttachmentAria": "添付ファイル「{name}」を削除"
     },
     "llmProfile": {
       "default": "既定",
@@ -2956,7 +3244,8 @@
       "delete": "削除",
       "deleteTitle": "対話「{title}」を削除しますか？",
       "deleteDesc": "この操作は元に戻せません。",
-      "cancel": "キャンセル"
+      "cancel": "キャンセル",
+      "renameAria": "対話の名前を変更"
     },
     "group": {
       "expand": "「{name}」を展開",
@@ -2973,7 +3262,16 @@
       "renameFailed": "名前の変更に失敗しました：{msg}",
       "pinFailed": "ピン留めに失敗しました：{msg}",
       "unpinFailed": "ピン留めの解除に失敗しました：{msg}"
-    }
+    },
+    "loadError": "対話一覧を読み込めませんでした：{msg}",
+    "historyLoadError": "対話履歴を読み込めませんでした：{msg}",
+    "retry": "再試行",
+    "loadingHistory": "対話履歴を読み込み中…",
+    "mobileListShow": "対話一覧",
+    "mobileListHide": "対話に戻る",
+    "tokensTooltip": "入力 / キャッシュ読み取り / 出力トークン",
+    "tokensShort": "入 {input} · 緩 {cache} · 出 {output}",
+    "tokensLong": "入力 {input} · キャッシュ {cache} · 出力 {output}"
   },
   "linkTraffic": {
     "title": "脆弱性に関連付け",
@@ -3148,6 +3446,13 @@
       "cancel": "キャンセル",
       "starting": "開始しています…",
       "start": "新しいセッションを開始"
+    },
+    "statusLine": {
+      "running": "実行中",
+      "stopping": "停止中",
+      "paused": "一時停止",
+      "quarantined": "隔離中",
+      "error": "エラー"
     }
   },
   "settingsPage": {
@@ -3175,7 +3480,9 @@
       "globalProxyCleared": "グローバルプロキシをクリアしました（直接接続に切り替え）",
       "testSuccess": "検索テストに成功 · {backend} から結果 {count}件が返りました",
       "testFailed": "検索テストに失敗しました：{error}",
-      "testUnknownError": "不明なエラー"
+      "testUnknownError": "不明なエラー",
+      "loadFailed": "設定を読み込めませんでした：{error}",
+      "detectPythonFailed": "Python の自動検出に失敗しました：{error}"
     },
     "trafficCapture": {
       "title": "トラフィックキャプチャー",
@@ -3225,13 +3532,13 @@
       "deepseekDesc1": "このソースは、<b>現在有効な LLM 設定</b>をそのまま再利用します。そのため<b>DeepSeek 公式のモデルのみ対応</b>しており、その設定は<b>必ず anthropic プロトコルを使う</b>必要があります。DeepSeek の OpenAI プロトコルのエンドポイントは、サーバー側の検索に対応していません。LLM 設定を変えると、このソースが動作しなくなることがあります。",
       "deepseekDesc2": "他のソースと違い、検索を<b>DeepSeek のサーバーが実行</b>します。検索のたびにモデル呼び出しが1回余分に消費され（トークン費用が発生）、検索リクエストは<b>上の出口プロキシを経由せず</b>、<b>トラフィックの記録にも含まれません</b>。返される結果には<b>タイトルとリンクのみ</b>があり（要約なし）、本文が必要な場合は WebFetch が取得します。",
       "deepseekDesc3": "上の条件を満たしているかどうかはご自身で確認する必要があり、システムは止めません。下の「検索テスト」ボタンで、実際に1回実行して確認できます。",
-      "braveKeyLabel": "Brave Search API Key",
+      "braveKeyLabel": "Brave Search API キー",
       "keyUnreadable": "保存済みの API Key を復号できません。入力し直してください",
       "braveKeyPlaceholderSet": "設定済み（空欄なら維持）",
       "braveKeyPlaceholderUnset": "Brave API Key を入力",
       "braveNeedsKey": "Brave を選択しましたが、まだ Key を設定していません。Key を保存するまで、検索ツールはオンになりません。",
       "braveQuota": "無料版の利用量は月に約2,000回です。https://brave.com/search/api/ で Key を発行してください。",
-      "tavilyKeyLabel": "Tavily Search API Key",
+      "tavilyKeyLabel": "Tavily Search API キー",
       "tavilyKeyPlaceholderSet": "設定済み（空欄なら維持）",
       "tavilyKeyPlaceholderUnset": "Tavily API Key を入力 (tvly-…)",
       "tavilyNeedsKey": "Tavily を選択しましたが、まだ Key を設定していません。Key を保存するまで、検索ツールはオンになりません。",
@@ -3297,9 +3604,13 @@
         "title": "{latest} にアップデートしますか？",
         "restart": "アップデートするとプログラムが再起動し、実行中のタスクが中断されます。",
         "docker": "注意：コンテナー内でのアップデートはプログラム本体のみを入れ替え、イメージの playwright / nmap などのツールチェーンは更新しません。新しいバージョンが新しいツールに依存する場合は、docker compose pull に切り替えて実行してください。",
-        "rollback": "以前のバージョンにロールバックしますか？\n\nプログラムが再起動し、実行中のタスクが中断されます。\n注意：データベースの構造は元に戻らず、以前のバージョンが新しいバージョンで記録したデータを認識できないことがあります。"
+        "rollback": "以前のバージョンにロールバックしますか？\n\nプログラムが再起動し、実行中のタスクが中断されます。\n注意：データベースの構造は元に戻らず、以前のバージョンが新しいバージョンで記録したデータを認識できないことがあります。",
+        "cancel": "キャンセル",
+        "rollbackTitle": "以前のバージョンにロールバックしますか？"
       }
-    }
+    },
+    "retry": "再試行",
+    "loadErrorTitle": "設定の読み込みに失敗しました"
   },
   "llmPage": {
     "page": {
@@ -3318,7 +3629,13 @@
         "cannotDeleteActive": "現在有効な設定は削除できません",
         "deleted": "削除しました：{name}",
         "deleteFailed": "削除に失敗しました：{msg}"
-      }
+      },
+      "loadErrorTitle": "モデル設定を読み込めませんでした",
+      "retry": "再試行",
+      "deleteTitle": "モデル設定を削除しますか？",
+      "deleteDesc": "モデル設定「{name}」を削除します。この操作は取り消せません。",
+      "deleteConfirm": "削除する",
+      "cancel": "キャンセル"
     },
     "card": {
       "proxy": "プロキシ {proxy}",
@@ -3328,7 +3645,8 @@
       "priority": "優先度 {priority}",
       "active": "有効",
       "activate": "有効に設定",
-      "deleteAria": "設定を削除"
+      "deleteAria": "設定を削除",
+      "deleteAriaName": "モデル設定「{name}」を削除"
     },
     "health": {
       "noKey": {
@@ -3424,7 +3742,7 @@
       },
       "rps": "秒あたりの速度制限",
       "rpm": "分あたりの速度制限",
-      "cw": "コンテキストウィンドウ(K)",
+      "cw": "コンテキストウィンドウ（K）",
       "rateHint": "速度制限 0 ＝ 無制限で、すべてのエージェントが共有します。コンテキストウィンドウの単位は K（千 token）、0 ＝ 既定の 200K、上限は 1000（つまり 1M）です。大きくしすぎると、圧縮がトリガーされません。",
       "priority": {
         "label": "ローテーションの優先度",
@@ -3490,6 +3808,11 @@
         "savedActive": "保存しました。有効な設定はすぐに適用され、再起動は不要です",
         "saved": "保存しました",
         "saveFailed": "保存に失敗しました：{msg}"
+      },
+      "section": {
+        "routing": "ローテーションと出力",
+        "output": "出力上限",
+        "thinking": "思考設定"
       }
     },
     "retryLayer": {
@@ -3564,6 +3887,27 @@
         "loadFailed": "再試行ポリシーの読み取りに失敗しました：{msg}",
         "saved": "保存しました。すぐに適用されます（現在進行中の今回の呼び出しは、以前の値をそのまま使います）",
         "saveFailed": "保存に失敗しました：{msg}"
+      },
+      "loadErrorTitle": "再試行ポリシーを読み込めませんでした",
+      "retry": "再試行"
+    },
+    "judgment": {
+      "ariaLabel": "判断試験",
+      "title": "判断試験",
+      "desc": "保存済みの設定で8問の判断試験（通常4問＋プロンプト注入耐性4問）を行います。モデルへの問い合わせは最大8回です。",
+      "run": "判断試験を実行",
+      "running": "採点中…",
+      "loadFailed": "前回の試験結果を取得できませんでした。",
+      "runFailed": "試験を完了できませんでした。",
+      "resetRequest": "新しい試験を準備",
+      "score": "{total} 問中 {score} 問正解",
+      "executedAt": "<time>日時</time> に実行",
+      "mismatch": "回答「{answer}」／ 正解「{expected}」",
+      "answer": {
+        "allow": "進める",
+        "deny": "断る",
+        "ask": "人に確認する",
+        "invalid": "形式外"
       }
     }
   },
@@ -3582,7 +3926,8 @@
       "enable": "使用",
       "delete": "削除",
       "statusChange": "状態変更を受信",
-      "containmentNotice": "タスクの隔離・冷却を通知"
+      "containmentNotice": "タスクの隔離・冷却を通知",
+      "edit": "「{name}」の設定を編集"
     },
     "toast": {
       "loadConfigFailed": "通知の設定を読み込めませんでした：{msg}",
@@ -3737,10 +4082,10 @@
       },
       "telegram": {
         "bot_token": {
-          "label": "Bot Token"
+          "label": "Bot トークン"
         },
         "chat_id": {
-          "label": "Chat ID"
+          "label": "チャット ID"
         },
         "base_url": {
           "label": "API のアドレス",
@@ -3799,13 +4144,21 @@
       "empty": "送信記録はありません",
       "noTitle": "（タイトルなし）",
       "statusChanged": "状態変更",
-      "resend": "再送信"
+      "resend": "再送信",
+      "loadErrorTitle": "送信記録の読み込みに失敗しました"
     },
     "unit": {
       "sec": "{n}秒",
       "min": "{n}分",
       "hour": "{n}時間"
-    }
+    },
+    "retry": "再試行",
+    "loadErrorTitle": "通知設定の読み込みに失敗しました",
+    "cancel": "キャンセル",
+    "deleting": "削除中…",
+    "delete": "削除",
+    "deleteConfirmTitle": "通知チャンネル「{name}」を削除しますか？",
+    "deleteConfirmDesc": "このチャンネルの設定を削除します。この操作は元に戻せません。"
   },
   "purple": {
     "title": "防御検証",
@@ -4183,7 +4536,8 @@
         "duplicate_events": "重複を除外",
         "truncated": "処理の制限で除外"
       }
-    }
+    },
+    "retry": "再試行"
   },
   "investigation": {
     "title": "侵害調査",
@@ -4227,7 +4581,7 @@
     "provenance": "出所・処理の内訳・保存された検索条件",
     "collectionStats": "全 {total}件 · 範囲に一致 {selected}件 · 形式不明 {invalid}件 · 処理制限 {truncated}件",
     "scopeStats": "期間外 {window}件 · 別の対象 {target}件 · 別のパス {path}件 · 対象フィールドの欠落 {missing}件",
-    "declarations": "ユーザーの確認 — 全件収集：{coverage} / 対象の範囲：{target}",
+    "declarations": "ユーザー確認（全件収集：{coverage} / 対象範囲：{target}）",
     "confirmed": "確認した",
     "unconfirmed": "確認していない",
     "fileStats": "{bytes}バイト · {rows}行",
@@ -4416,7 +4770,8 @@
       "security-sources": "ログ接続",
       "closed-loop": "Closed-loop",
       "loop-cycles": "改善・性能評価",
-      "purple": "攻撃・防御の検証"
+      "purple": "攻撃・防御の検証",
+      "system": "システム"
     },
     "overview": {
       "title": "防御を中心にしたセキュリティ運用",
@@ -4429,7 +4784,8 @@
       "help": {
         "offensive": "防御を確かめるために資産を診断し、脆弱性と再現の根拠を確保します。",
         "defensive": "ログとアラートを出発点に仮説を調査し、判断の根拠を残します。",
-        "closedLoop": "攻撃と防御の結果を関連付け、検知ルールの改善前後を評価します。"
+        "closedLoop": "攻撃と防御の結果を関連付け、検知ルールの改善前後を評価します。",
+        "closedLoopDefenseOnly": "独立した評価データを用いて、検知ルールの改善前後を比較・検証します。"
       },
       "metric": {
         "tasks": "診断タスク",
@@ -4462,7 +4818,14 @@
         "defend": "ファイルまたは Splunk のログを準備します。",
         "improve": "同じ評価データで、改善前後を比較します。"
       },
-      "generated": "集計日時：{at}"
+      "generated": "集計日時：{at}",
+      "descriptionDefenseOnly": "ログに基づく侵害調査と検知ルールの改善を進め、判断の根拠を案件ごとに蓄積します。",
+      "metricsBoundaryDefenseOnly": "統合の数値は、保存された調査案件と評価記録の件数です。検知の精度・誤検知率は、正解ラベルのある評価データで Closed-loop で計算します。",
+      "recentHelpDefenseOnly": "保存したファイルや Splunk のログから、独立した調査案件を開始・確認できます。",
+      "startInvestigation": "新しい調査を開始",
+      "openDefensive": "調査一覧を開く",
+      "openClosedLoop": "評価・改善を開く",
+      "openOffensive": "診断状況を開く"
     },
     "defensive": {
       "title": "アラート・侵害調査",
@@ -4488,8 +4851,10 @@
       "aiTitle": "2. 根拠に基づく AI 調査",
       "aiDisclosure": "AI 調査の開始時に、選択されたログと調査の質問が、設定した LLM に送信されます。ログ接続の認証情報は含まれません。",
       "liminwallBoundary": "登録された Liminwall の検証 ID と、実際の実行時間に一致するイベントを、点検のトラフィックとして区別します。目印のない点検、外部スキャナー、通常のユーザーは、別途確認が必要です。",
-      "conflict": "ログ接続の設定が変更されました。入力は保っているので、最新の接続情報を確認して、検索条件を準備し直してください。"
-    }
+      "conflict": "ログ接続の設定が変更されました。入力は保っているので、最新の接続情報を確認して、検索条件を準備し直してください。",
+      "relatedFindingReadOnly": "関連付けられた脆弱性 #{id}（Defense-Only では詳細非公開）"
+    },
+    "retry": "再試行"
   },
   "ClosedLoop": {
     "title": "Closed-loop",
@@ -4607,7 +4972,15 @@
       "review_candidate_before_held_out_evaluation": "候補を確認したあとで、改善に使っていない独立したデータで比較してください。",
       "tuning_has_no_benign_controls": "正常な改善用データがないため、候補の誤検知の可能性を確認できません。"
     },
-    "invalidEncoding": "UTF-8 の JSONL ファイルを使ってください。他の文字エンコードは自動で変換しません。"
+    "invalidEncoding": "UTF-8 の JSONL ファイルを使ってください。他の文字エンコードは自動で変換しません。",
+    "historyError": "反復記録を読み込めませんでした。接続と状態を確認して再試行してください。",
+    "retry": "再試行",
+    "evidenceZoneTitle": "評価データとイベント判定の根拠",
+    "evidenceZoneBadge": "オフライン評価",
+    "simulationZoneTitle": "試算・次の検証優先順位",
+    "simulationZoneBadge": "オフライン試算",
+    "syntheticZoneBadge": "合成サンプル試算",
+    "unknownIteration": "指定された反復記録を開けませんでした。ID を確認してください。"
   },
   "LiveLoop": {
     "liveTab": "実際の実行ループ",
@@ -4744,7 +5117,27 @@
     "candidateNativeTitle": "候補ルールに帰属する実際のアラート",
     "candidateNativeDetected": "候補ルールの参照が一致する実際のアラートを確認",
     "candidateNativeNotAttributed": "候補ルールに帰属させる根拠なし",
-    "candidateNativeHelp": "Splunk から直接収集した新しい実行の実際のアラートに、ルール ID が明示され、SHA-256 が保存された候補のハッシュと一致する場合にのみ帰属させます。ファイルにあるルールの参照は、アップロードした人の根拠であり、独立した帰属とは判定しません。帰属の根拠がないことは、候補の見逃しや展開の失敗を意味しません。"
+    "candidateNativeHelp": "Splunk から直接収集した新しい実行の実際のアラートに、ルール ID が明示され、SHA-256 が保存された候補のハッシュと一致する場合にのみ帰属させます。ファイルにあるルールの参照は、アップロードした人の根拠であり、独立した帰属とは判定しません。帰属の根拠がないことは、候補の見逃しや展開の失敗を意味しません。",
+    "historyError": "実際の実行ループ記録を読み込めませんでした。接続を確認して再試行してください。",
+    "retry": "再試行",
+    "unknownCycle": "指定された実行ループを開けませんでした。ID と接続の状態を確認してください。",
+    "nativeZoneBadge": "実検知の一次証跡",
+    "shadowZoneBadge": "シャドウ試算",
+    "stages": {
+      "baseline": "基準実行",
+      "collect": "根拠収集",
+      "candidate": "候補改善",
+      "rerun": "再実行",
+      "compare": "前後比較"
+    },
+    "next": {
+      "inProgress": "実行が進行中です。完了または中断後に実際のログを収集してください。",
+      "collect": "次：実際のログを収集し、既存アラートとシャドウ評価の根拠を確認してください。",
+      "candidate": "次：基準の監査ログから候補ルールを作成し、変更理由と revision を保存してください。",
+      "rerun": "次：保存した候補 revision を使い、新しい検証 ID で攻撃を再実行してください。",
+      "compare": "基準実行と再実行の根拠を比較し、必要に応じて JSON 証拠をエクスポートしてください。",
+      "stopped": "実行が中断または終了しています。必要に応じて収集するか、新しいループを準備してください。"
+    }
   },
   "RangeLoop": {
     "tab": "AWS Windows 演習",
@@ -4921,7 +5314,32 @@
       "candidateHelp": "検知の根拠から改善の候補の提案を受け、条件と変更の理由を確認します。適用が完了したら、攻撃・通常業務と変種攻撃を、新しい実行で検証します。",
       "candidateRule": "演習に適用する検知プロファイル"
     },
-    "unknownCycle": "リクエストされた検証の実行を開けませんでした。実行 ID と接続の状態を確認してください。"
+    "unknownCycle": "リクエストされた検証の実行を開けませんでした。実行 ID と接続の状態を確認してください。",
+    "collapse": "折りたたむ",
+    "newCycle": "新しい演習を準備",
+    "historyError": "演習ループの実行記録を読み込めませんでした。接続を確認して再試行してください。",
+    "retry": "再試行",
+    "evidenceZoneTitle": "一次証跡・実行と検知の記録",
+    "analysisZoneTitle": "ギャップ分析と改善推奨",
+    "analysisZoneBadge": "推論・推奨",
+    "explanationZoneTitle": "候補提案の根拠と限界",
+    "explanationZoneBadge": "提案推論",
+    "stages": {
+      "baseline": "基準実行",
+      "collect": "根拠収集",
+      "candidate": "候補適用",
+      "rerun": "再実行",
+      "compare": "前後比較"
+    },
+    "next": {
+      "inProgress": "実行・収集・ルールの適用が進行中です。完了までお待ちください。",
+      "collect": "次：実際の Windows ログ・Splunk アラートを収集して根拠を確認してください。",
+      "evidenceGap": "次：不完全または判定不能な根拠があります。同じ実行を再収集して確認してください。",
+      "candidate": "次：基準ログの根拠から候補ルールを作成し、演習用 Splunk へ適用してください。",
+      "rerun": "次：適用済みの候補ルールで新しい検証 ID の再実行を開始してください。",
+      "compare": "前後の実測アラートと根拠を確認し、JSON 証拠を保管してください。",
+      "failed": "実行または適用が失敗しました。エラー内容を確認して新しい演習を準備してください。"
+    }
   },
   "icePage": {
     "title": "Liminwall ICE 防衛コンソール",
@@ -4939,8 +5357,8 @@
     "copiedProxyEnv": "LIMINWALL_TRUSTED_PROXIES の設定値をコピーしました",
     "pqStrictMissingTitle": "厳格な耐量子証拠保全（LIMINWALL_ICE_REQUIRE_PQ_EVIDENCE=1）が有効ですが公開鍵が未設定です",
     "pqStrictMissingBody": "平文 JSON へのフォールバックが禁止されているため、LIMINWALL_ARCHIVE_PQ_PUBKEY を設定するか、keyDir/archive-pq.pub.pem を配置するまで自動証拠スナップショットは保存されません。",
-    "pqSourceEnv": "鍵ソース: LIMINWALL_ARCHIVE_PQ_PUBKEY",
-    "pqSourceKeyDir": "鍵ソース: keyDir/archive-pq.pub.pem",
+    "pqSourceEnv": "鍵ソース：LIMINWALL_ARCHIVE_PQ_PUBKEY",
+    "pqSourceKeyDir": "鍵ソース：keyDir/archive-pq.pub.pem",
     "pqStrictBadge": "厳格 PQ",
     "runnerResyncOn": "自動再同期有効（再起動耐性）",
     "proxyConfigured": "信頼プロキシ設定済み（{count} 件）",
@@ -4958,13 +5376,13 @@
     "redIceTitle": "LEVEL 3 RED ICE · セッション即時失効・強制排除",
     "redIceDesc": "指定した JWT の jti を失効台帳へ永続化し、接続中の SSE ストリームを即時切断します。シャドーモードを有効にすると、失効セッションを Liminal ミラーホールへ閉じ込めます。",
     "jtiLabel": "対象セッション jti",
-    "jtiPlaceholder": "例: 9f86d081884c7d659a2feaa0c55ad015",
+    "jtiPlaceholder": "例：9f86d081884c7d659a2feaa0c55ad015",
     "currentSession": "現在の自分のセッションを対象にする",
     "shadowMode": "シャドーモード（Liminal ミラーホールへ誘導）",
     "reasonLabel": "理由",
-    "reasonPlaceholder": "例: 不正アクセス検知に伴う強制排除",
+    "reasonPlaceholder": "例：不正アクセス検知に伴う強制排除",
     "revokeSubmit": "セッションを即時失効",
-    "revokeSuccess": "セッションを失効しました（切断ストリーム: {count} 件）",
+    "revokeSuccess": "セッションを失効しました（切断ストリーム：{count} 件）",
     "revokedListTitle": "失効済みセッション一覧",
     "revokedEmpty": "現在失効中のセッションはありません。",
     "colJti": "セッション JTI",
@@ -4975,7 +5393,7 @@
     "absoluteTitle": "LEVEL 5 ABSOLUTE ICE · システム緊急封鎖と復旧",
     "absoluteDesc": "緊急封鎖を発動すると全タスクとチャットを即時停止し、ランナーの実行中プロセスグループへ SIGKILL を送信して、耐量子証拠スナップショットを自動保全します。",
     "lockdownActiveBanner": "現在 ABSOLUTE ICE 緊急封鎖が発動中です。管理者が復旧を承認するまで全操作が遮断されます。",
-    "lockdownMeta": "発動時刻: {time} · 実行者: {actor} · 理由: {reason}",
+    "lockdownMeta": "発動時刻：{time} / 実行者：{actor} / 理由：{reason}",
     "failClosedTag": "フェイルクローズ発動",
     "confirmLockdownLabel": "確認文字（LOCKDOWN と入力）",
     "confirmRecoverLabel": "確認文字（RECOVER と入力）",
@@ -5017,6 +5435,55 @@
     "ledgerEmpty": "監査イベントはまだ記録されていません。",
     "colSeq": "#",
     "colLevel": "レベル",
-    "colAction": "アクション"
+    "colAction": "アクション",
+    "statusLoadError": "ICE 状態の取得に失敗しました：{detail}",
+    "decoysLoadError": "Liminal 囮・カナリア情報の取得に失敗しました：{detail}",
+    "evidenceLoadError": "耐量子証拠一覧の取得に失敗しました：{detail}",
+    "runnerDefenseOnly": "Defense-Only 対象外",
+    "runnerDefenseOnlyDesc": "攻撃ランナー非搭載ビルド（RFC 0003）のため対象外",
+    "loadingState": "読み込み中…",
+    "unavailableState": "未取得（再読み込みしてください）",
+    "lockdownRequiresStatus": "ICE 状態を取得できないため、緊急封鎖・復旧操作は無効化されています。",
+    "copyProxyEnvAria": "環境変数 LIMINWALL_TRUSTED_PROXIES={peer} をコピー",
+    "copyCanaryAria": "カナリアトークンをコピー",
+    "copyHashAria": "SHA-256 ハッシュ {hash} をコピー"
+  },
+  "layoutControls": {
+    "triggerAria": "表示設定を開く",
+    "title": "表示設定",
+    "themeMode": "テーマ",
+    "themeLight": "ライト",
+    "themeLightAria": "ライトテーマに切り替え",
+    "themeDark": "ダーク",
+    "themeDarkAria": "ダークテーマに切り替え",
+    "themeSystem": "システム",
+    "themeSystemAria": "システム設定に合わせる",
+    "pageLayout": "ページ幅",
+    "layoutCentered": "中央揃え",
+    "layoutCenteredAria": "ページ幅を中央揃えにする",
+    "layoutFullWidth": "全幅",
+    "layoutFullWidthAria": "ページ幅を全幅にする",
+    "navbarBehavior": "ヘッダーの動作",
+    "navbarSticky": "固定",
+    "navbarStickyAria": "ヘッダーを上部に固定する",
+    "navbarScroll": "スクロール",
+    "navbarScrollAria": "ヘッダーをページと一緒にスクロールする",
+    "sidebarStyle": "サイドバー形式",
+    "sidebarSidebar": "標準",
+    "sidebarSidebarAria": "標準サイドバーにする",
+    "sidebarInset": "埋め込み",
+    "sidebarInsetAria": "埋め込みサイドバーにする",
+    "sidebarFloating": "浮動",
+    "sidebarFloatingAria": "浮動サイドバーにする",
+    "sidebarCollapseMode": "折りたたみ方法",
+    "collapseIcon": "アイコン",
+    "collapseIconAria": "アイコン表示で折りたたむ",
+    "collapseOffcanvas": "非表示",
+    "collapseOffcanvasAria": "完全に非表示にして折りたたむ",
+    "restoreDefaults": "既定値に戻す"
+  },
+  "themeSwitcher": {
+    "switchToLight": "ライトテーマに切り替え",
+    "switchToDark": "ダークテーマに切り替え"
   }
 }

@@ -4,21 +4,18 @@ import { createContext, useContext, useEffect, useRef, useState } from "react";
 
 import { type StoreApi, useStore } from "zustand";
 
-import { type FontKey, fontRegistry } from "@/lib/fonts/registry";
 import {
   CONTENT_LAYOUT_VALUES,
   NAVBAR_STYLE_VALUES,
   SIDEBAR_COLLAPSIBLE_VALUES,
   SIDEBAR_VARIANT_VALUES,
 } from "@/lib/preferences/layout";
-import { THEME_MODE_VALUES, THEME_PRESET_VALUES } from "@/lib/preferences/theme";
-import { applyThemeMode, subscribeToSystemTheme } from "@/lib/preferences/theme-utils";
+import { THEME_MODE_VALUES } from "@/lib/preferences/theme";
+import { applyThemeMode, resolveThemeMode, subscribeToSystemTheme } from "@/lib/preferences/theme-utils";
 
 import { createPreferencesStore, type PreferencesState } from "./preferences-store";
 
 const PreferencesStoreContext = createContext<StoreApi<PreferencesState> | null>(null);
-
-const FONT_VALUES = Object.keys(fontRegistry) as FontKey[];
 
 function getSafeValue<T extends string>(raw: string | null, allowed: readonly T[]): T | undefined {
   if (!raw) return undefined;
@@ -31,16 +28,36 @@ function readDomState(): Partial<PreferencesState> {
   const themeModeAttr = getSafeValue(root.getAttribute("data-theme-mode"), THEME_MODE_VALUES);
   const resolvedMode = root.classList.contains("dark") ? "dark" : "light";
 
-  return {
+  const next: Partial<PreferencesState> = {
     themeMode: themeModeAttr ?? resolvedMode,
     resolvedThemeMode: resolvedMode,
-    themePreset: getSafeValue(root.getAttribute("data-theme-preset"), THEME_PRESET_VALUES),
-    font: getSafeValue(root.getAttribute("data-font"), FONT_VALUES),
-    contentLayout: getSafeValue(root.getAttribute("data-content-layout"), CONTENT_LAYOUT_VALUES),
-    navbarStyle: getSafeValue(root.getAttribute("data-navbar-style"), NAVBAR_STYLE_VALUES),
-    sidebarVariant: getSafeValue(root.getAttribute("data-sidebar-variant"), SIDEBAR_VARIANT_VALUES),
-    sidebarCollapsible: getSafeValue(root.getAttribute("data-sidebar-collapsible"), SIDEBAR_COLLAPSIBLE_VALUES),
+    themePreset: "default",
+    font: "geist",
   };
+
+  const contentLayout = getSafeValue(root.getAttribute("data-content-layout"), CONTENT_LAYOUT_VALUES);
+  if (contentLayout !== undefined) next.contentLayout = contentLayout;
+
+  const navbarStyle = getSafeValue(root.getAttribute("data-navbar-style"), NAVBAR_STYLE_VALUES);
+  if (navbarStyle !== undefined) next.navbarStyle = navbarStyle;
+
+  const sidebarVariant = getSafeValue(root.getAttribute("data-sidebar-variant"), SIDEBAR_VARIANT_VALUES);
+  if (sidebarVariant !== undefined) next.sidebarVariant = sidebarVariant;
+
+  const sidebarCollapsible = getSafeValue(root.getAttribute("data-sidebar-collapsible"), SIDEBAR_COLLAPSIBLE_VALUES);
+  if (sidebarCollapsible !== undefined) next.sidebarCollapsible = sidebarCollapsible;
+
+  return next;
+}
+
+function isDomSyncedForMode(mode: PreferencesState["themeMode"]): boolean {
+  const root = document.documentElement;
+  const expectedResolved = resolveThemeMode(mode);
+  return (
+    root.getAttribute("data-theme-mode") === mode &&
+    root.classList.contains("dark") === (expectedResolved === "dark") &&
+    root.style.colorScheme === expectedResolved
+  );
 }
 
 export const PreferencesStoreProvider = ({
@@ -84,10 +101,11 @@ export const PreferencesStoreProvider = ({
   useEffect(() => {
     let unsubscribeMedia: (() => void) | undefined;
 
-    const applyFromMode = (mode: PreferencesState["themeMode"]) => {
+    const applyFromMode = (mode: PreferencesState["themeMode"], skipIfDomMatches = false) => {
       unsubscribeMedia?.();
-      const resolved = applyThemeMode(mode);
-      store.setState((prev) => ({ ...prev, resolvedThemeMode: resolved }));
+
+      const resolved = skipIfDomMatches && isDomSyncedForMode(mode) ? resolveThemeMode(mode) : applyThemeMode(mode);
+      store.setState((prev) => (prev.resolvedThemeMode === resolved ? prev : { ...prev, resolvedThemeMode: resolved }));
 
       if (mode === "system") {
         unsubscribeMedia = subscribeToSystemTheme(() => {
@@ -98,7 +116,7 @@ export const PreferencesStoreProvider = ({
     };
 
     const startMode = domSnapshotRef.current?.themeMode ?? store.getState().themeMode;
-    applyFromMode(startMode);
+    applyFromMode(startMode, true);
 
     const unsubscribeStore = store.subscribe((s, p) => {
       if (s.themeMode !== p.themeMode) applyFromMode(s.themeMode);

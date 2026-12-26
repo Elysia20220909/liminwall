@@ -3,11 +3,10 @@
 import * as React from "react";
 
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 
 import { ArchiveIcon, ArrowLeftIcon, BrainIcon, CheckIcon, CircleAlertIcon, PauseIcon, PlayIcon } from "lucide-react";
 import { useTranslations } from "next-intl";
-import { TaskContainment } from "./containment";
 import { toast } from "sonner";
 
 import { StatusBadge } from "@/components/status-badge";
@@ -35,11 +34,14 @@ import {
 } from "@/components/ui/popover";
 import { Separator } from "@/components/ui/separator";
 import { SidebarTrigger } from "@/components/ui/sidebar";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { api } from "@/lib/api";
+import { api, HttpError } from "@/lib/api";
+import { toneClasses } from "@/lib/status";
 import type { LLMProfile, Task } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
 import { AssetsTab } from "./_tabs/assets-tab";
 import { BroadcastTab } from "./_tabs/broadcast-tab";
@@ -51,6 +53,7 @@ import { OverviewTab } from "./_tabs/overview-tab";
 import { ReportTab } from "./_tabs/report-tab";
 import { RetestsTab } from "./_tabs/retests-tab";
 import { SessionsTab } from "./_tabs/sessions-tab";
+import { TaskContainment } from "./containment";
 
 const TAB_VALUES = [
   "sessions",
@@ -64,6 +67,14 @@ const TAB_VALUES = [
   "intercept",
   "report",
 ] as const;
+
+type DetailTab = (typeof TAB_VALUES)[number];
+
+const VALID_TABS = new Set<string>(TAB_VALUES);
+
+function parseTabParam(raw: string | null): DetailTab {
+  return raw && VALID_TABS.has(raw) ? (raw as DetailTab) : "sessions";
+}
 
 function taskProfileIDs(task: Task): string[] {
   if (task.llm_profile_ids && task.llm_profile_ids.length > 0) {
@@ -84,19 +95,17 @@ function TaskLLMControl({ task, profiles, onUpdated }: { task: Task; profiles: L
 
   const chain = taskProfileIDs(task);
   const exhausted = task.llm_failover_state === "chain_exhausted";
-  // 任何状态都可以改链,终态也不例外:任务结束后主 Agent 对话仍走这条链,
-  // 链上模型出问题时必须能换掉,否则已完成任务就没法继续交互。
   const terminal = ["done", "failed", "timeout"].includes(task.status);
-  // A null active profile on an exhausted, non-empty chain is a persisted end
-  // cursor. Keep the status display honest; choosing the first profile is only
-  // the editor's reset draft and does not mean it is currently active.
   let activeID = chain[0] ?? "";
   if (exhausted) activeID = "";
   if (task.active_llm_profile_id) activeID = String(task.active_llm_profile_id);
   const activeProfile = profiles.find((profile) => profile.id === activeID);
-  const currentLabel = exhausted
-    ? t("exhausted")
-    : (activeProfile?.name ?? (activeID ? t("profileRef", { id: activeID }) : t("followDefault")));
+  let currentLabel = activeProfile?.name ?? t("followDefault");
+  if (exhausted) {
+    currentLabel = t("exhausted");
+  } else if (!activeProfile && activeID) {
+    currentLabel = t("profileRef", { id: activeID });
+  }
   const activeIndex = chain.indexOf(activeID);
   const backupCount = activeIndex >= 0 ? Math.max(0, chain.length - activeIndex - 1) : 0;
   const currentTitle = [
@@ -163,7 +172,9 @@ function TaskLLMControl({ task, profiles, onUpdated }: { task: Task; profiles: L
         >
           <BrainIcon data-icon="inline-start" />
           <span className="hidden max-w-36 truncate lg:inline">{currentLabel}</span>
-          {backupCount > 0 && <span className="hidden text-muted-foreground xl:inline">+{backupCount}</span>}
+          {backupCount > 0 && (
+            <span className="text-muted-foreground hidden tabular-nums xl:inline">+{backupCount}</span>
+          )}
         </Button>
       </PopoverTrigger>
       <PopoverContent ref={popoverContentRef} align="start" className="w-[min(28rem,calc(100vw-2rem))] gap-4 p-4">
@@ -195,7 +206,7 @@ function TaskLLMControl({ task, profiles, onUpdated }: { task: Task; profiles: L
           <Button type="button" variant="outline" size="sm" onClick={() => setOpen(false)}>
             {t("close")}
           </Button>
-          <Button type="button" size="sm" onClick={save} disabled={saving}>
+          <Button type="button" size="sm" onClick={() => void save()} disabled={saving}>
             {saving && <Spinner data-icon="inline-start" />}
             {saveLabel}
           </Button>
@@ -208,15 +219,38 @@ function TaskLLMControl({ task, profiles, onUpdated }: { task: Task; profiles: L
 function TaskDetailInner() {
   const t = useTranslations("taskDetail");
   const router = useRouter();
+  const pathname = usePathname();
   const searchParams = useSearchParams();
   const id = searchParams.get("id") ?? "";
+  const urlTab = parseTabParam(searchParams.get("tab"));
   const [task, setTask] = React.useState<Task | null>(null);
   const [paused, setPaused] = React.useState(false);
   const [loaded, setLoaded] = React.useState(false);
-  const [tab, setTab] = React.useState("sessions");
+  const [notFound, setNotFound] = React.useState(false);
+  const [loadError, setLoadError] = React.useState("");
+  const [tab, setTab] = React.useState<DetailTab>(urlTab);
   const [interceptPendingCount, setInterceptPendingCount] = React.useState(0);
   const [profiles, setProfiles] = React.useState<LLMProfile[]>([]);
   const [archiving, setArchiving] = React.useState(false);
+
+  // Sync external URL navigation (Back/Forward or ?approval= deep link) into tab state.
+  React.useEffect(() => {
+    setTab(urlTab);
+  }, [urlTab]);
+
+  // Preserve ?id=, ?approval=, and tab-specific params when switching tabs.
+  const handleTabChange = React.useCallback(
+    (next: string) => {
+      const valid = parseTabParam(next);
+      setTab(valid);
+      const params = new URLSearchParams(searchParams.toString());
+      if (valid === "sessions") params.delete("tab");
+      else params.set("tab", valid);
+      const nextQs = params.toString();
+      router.replace(nextQs ? `${pathname}?${nextQs}` : pathname, { scroll: false });
+    },
+    [pathname, router, searchParams],
+  );
 
   React.useEffect(() => {
     api
@@ -227,7 +261,7 @@ function TaskDetailInner() {
 
   React.useEffect(() => {
     let alive = true;
-    const load = () =>
+    const loadIntercepts = () =>
       api
         .interceptTask(id)
         .then((rows) => {
@@ -236,11 +270,11 @@ function TaskDetailInner() {
         .catch(() => {
           // Polling is best-effort; the next interval retries automatically.
         });
-    void load();
-    const t = setInterval(load, 5000);
+    void loadIntercepts();
+    const timer = setInterval(loadIntercepts, 5000);
     return () => {
       alive = false;
-      clearInterval(t);
+      clearInterval(timer);
     };
   }, [id]);
 
@@ -249,9 +283,9 @@ function TaskDetailInner() {
     if (taskLoadInFlight.current === id) return;
     taskLoadInFlight.current = id;
     Promise.all([api.task(id), api.stats(id).catch(() => null)])
-      .then(([task, s]) => {
+      .then(([taskResp, s]) => {
         if (taskLoadInFlight.current !== id) return;
-        const base = { ...task };
+        const base = { ...taskResp };
         const at = s?.active_task;
         if (at) {
           base.in_flight = at.in_flight;
@@ -262,9 +296,17 @@ function TaskDetailInner() {
         }
         setTask(base);
         setPaused(at?.paused ?? base.paused ?? false);
+        setNotFound(false);
+        setLoadError("");
       })
-      .catch(() => {
-        // Keep the last rendered task state during a transient poll failure.
+      .catch((error: unknown) => {
+        if (taskLoadInFlight.current !== id) return;
+        if (error instanceof HttpError && error.status === 404) {
+          setNotFound(true);
+          setLoadError("");
+        } else {
+          setLoadError(error instanceof Error ? error.message : String(error));
+        }
       })
       .finally(() => {
         if (taskLoadInFlight.current === id) {
@@ -273,6 +315,7 @@ function TaskDetailInner() {
         }
       });
   }, [id]);
+
   React.useEffect(() => {
     load();
     const timer = setInterval(load, 5000);
@@ -315,16 +358,46 @@ function TaskDetailInner() {
   }
 
   if (!task) {
+    const retryLabel = t.has("header.retry") ? t("header.retry") : "再試行";
+    const errorMsg = t.has("header.loadError")
+      ? t("header.loadError", { message: loadError })
+      : `タスクを読み込めませんでした：${loadError}`;
+    if (!loaded) {
+      return (
+        <div className="flex flex-1 flex-col gap-4 p-4 lg:p-6">
+          <Skeleton className="h-12 w-full" />
+          <Skeleton className="h-64 w-full" />
+        </div>
+      );
+    }
+    if (loadError && !notFound) {
+      return (
+        <div className="flex flex-1 flex-col items-center justify-center gap-4 p-10">
+          <Alert variant="destructive" className="max-w-lg">
+            <CircleAlertIcon />
+            <AlertDescription className="[overflow-wrap:anywhere]">{errorMsg}</AlertDescription>
+          </Alert>
+          <div className="flex items-center gap-2">
+            <Button variant="outline" onClick={load}>
+              {retryLabel}
+            </Button>
+            <Button asChild variant="ghost">
+              <Link href="/function/tasks">
+                <ArrowLeftIcon /> {t("header.backToList")}
+              </Link>
+            </Button>
+          </div>
+        </div>
+      );
+    }
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 p-10 text-center">
-        <p className="text-muted-foreground">{loaded ? t("header.notFound", { id }) : t("header.loading")}</p>
-        {loaded && (
-          <Button asChild variant="outline">
-            <Link href="/function/tasks">
-              <ArrowLeftIcon /> {t("header.backToList")}
-            </Link>
-          </Button>
-        )}
+        <p className="text-muted-foreground">{t("header.notFound", { id })}</p>
+        <Button asChild variant="outline">
+          <Link href="/function/tasks">
+            <ArrowLeftIcon /> {t("header.backToList")}
+          </Link>
+        </Button>
       </div>
     );
   }
@@ -362,14 +435,13 @@ function TaskDetailInner() {
   );
 
   return (
-    <Tabs value={tab} onValueChange={setTab} className="flex flex-1 flex-col gap-0">
-      {/* Top fixed area */}
-      <header className="sticky top-0 z-10 flex flex-col gap-2 border-b bg-background/95 px-4 py-2.5 backdrop-blur lg:px-6">
-        {/* On a narrow screen the controls wrap to a second line as one group, so the title keeps its width. */}
+    <Tabs value={tab} onValueChange={handleTabChange} className="flex flex-1 flex-col gap-0">
+      {/* Top fixed area — opaque surface */}
+      <header className="border-border bg-background sticky top-0 z-10 flex flex-col gap-2 border-b px-4 py-2.5 lg:px-6">
         <div className="flex flex-wrap items-center gap-2">
           <SidebarTrigger className="-ml-1" />
           <Button asChild variant="ghost" size="icon" className="size-7">
-            <Link href="/function/tasks">
+            <Link href="/function/tasks" aria-label={t("header.backToList")} title={t("header.backToList")}>
               <ArrowLeftIcon />
             </Link>
           </Button>
@@ -380,7 +452,7 @@ function TaskDetailInner() {
             {(task.name ?? "") || task.description}
           </h1>
           <div className="ml-auto flex shrink-0 items-center gap-2">
-            <code className="hidden rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground sm:inline">
+            <code className="bg-muted text-muted-foreground hidden rounded px-1.5 py-0.5 font-mono text-xs tabular-nums sm:inline">
               {task.id}
             </code>
             <Separator orientation="vertical" className="mx-1 hidden h-4 sm:block" />
@@ -419,7 +491,7 @@ function TaskDetailInner() {
                 <AlertDialogContent>
                   <AlertDialogHeader>
                     <AlertDialogTitle>{t("control.releaseTitle", { id: task.id })}</AlertDialogTitle>
-                    <AlertDialogDescription>
+                    <AlertDialogDescription className="[overflow-wrap:anywhere]">
                       {t("control.releaseDesc", { reason: task.quarantine_reason ?? "" })}
                     </AlertDialogDescription>
                   </AlertDialogHeader>
@@ -432,21 +504,21 @@ function TaskDetailInner() {
                 </AlertDialogContent>
               </AlertDialog>
             ) : (
-              <Button size="sm" variant={controlVariant} onClick={togglePause} disabled={terminal}>
+              <Button size="sm" variant={controlVariant} onClick={() => void togglePause()} disabled={terminal}>
                 {controlIcon}
                 {controlLabel}
               </Button>
             )}
           </div>
         </div>
-        <p className="truncate text-xs text-muted-foreground">{task.goal}</p>
+        <p className="text-muted-foreground truncate text-xs">{task.goal}</p>
         {task.quarantined && (
-          <p className="text-xs text-destructive">
+          <p className="text-xs [overflow-wrap:anywhere] text-[var(--tone-red)]">
             {t("control.quarantined", { reason: task.quarantine_reason ?? "" })}
           </p>
         )}
         {task.quarantined && task.quarantine_unsaved && (
-          <p role="alert" className="text-xs font-medium text-destructive">
+          <p role="alert" className="text-xs font-medium [overflow-wrap:anywhere] text-[var(--tone-red)]">
             {t("control.quarantineUnsaved")}
           </p>
         )}
@@ -458,7 +530,12 @@ function TaskDetailInner() {
               <TabsTrigger key={value} value={value}>
                 {t(`tabs.${value}`)}
                 {value === "intercept" && interceptPendingCount > 0 && (
-                  <span className="ml-1.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-semibold leading-none text-white">
+                  <span
+                    className={cn(
+                      "ml-1.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-[4px] border px-1 font-mono text-[10px] leading-none font-semibold tabular-nums",
+                      toneClasses.amber,
+                    )}
+                  >
                     {interceptPendingCount > 99 ? "99+" : interceptPendingCount}
                   </span>
                 )}
@@ -492,7 +569,7 @@ function TaskDetailInner() {
           <AssetsTab taskId={id} />
         </TabsContent>
         <TabsContent value="coverage" className="mt-0">
-          <CoverageGraphTab taskId={id} coverageEnabled={task?.coverage_enabled !== false} />
+          <CoverageGraphTab taskId={id} coverageEnabled={task.coverage_enabled !== false} />
         </TabsContent>
         <TabsContent value="intercept" className="mt-0">
           <InterceptTab taskId={id} />

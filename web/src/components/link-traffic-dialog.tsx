@@ -5,6 +5,7 @@ import * as React from "react";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
 
+import { TablePagination } from "@/components/table-pagination";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -19,6 +20,8 @@ import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { api } from "@/lib/api";
 import type { Finding, FindingsPage } from "@/lib/types";
+
+const PAGE_SIZE = 20;
 
 export function LinkTrafficDialog({
   trafficIds,
@@ -37,13 +40,14 @@ export function LinkTrafficDialog({
   const [error, setError] = React.useState("");
   const [busy, setBusy] = React.useState(false);
   const [loading, setLoading] = React.useState(true);
+
   React.useEffect(() => {
     let active = true;
     setLoading(true);
     setError("");
     const timer = setTimeout(() => {
       api
-        .findingsPage({ page, pageSize: 20, query })
+        .findingsPage({ page, pageSize: PAGE_SIZE, query })
         .then((d) => {
           if (active) setData(d);
         })
@@ -59,6 +63,7 @@ export function LinkTrafficDialog({
       clearTimeout(timer);
     };
   }, [query, page]);
+
   async function save() {
     if (!selected?.finding_id) return;
     setBusy(true);
@@ -77,6 +82,7 @@ export function LinkTrafficDialog({
       setBusy(false);
     }
   }
+
   return (
     <Dialog
       open
@@ -87,7 +93,9 @@ export function LinkTrafficDialog({
       <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>{t("title")}</DialogTitle>
-          <DialogDescription>{t("description", { count: trafficIds.length })}</DialogDescription>
+          <DialogDescription className="tabular-nums">
+            {t("description", { count: trafficIds.length })}
+          </DialogDescription>
         </DialogHeader>
         <FieldGroup>
           <Field>
@@ -108,52 +116,48 @@ export function LinkTrafficDialog({
             <AlertDescription>{error}</AlertDescription>
           </Alert>
         ) : null}
-        <div className="flex max-h-[40vh] flex-col gap-2 overflow-auto" aria-busy={loading}>
+        <div className="flex max-h-[40vh] [scrollbar-gutter:stable] flex-col gap-2 overflow-auto" aria-busy={loading}>
           {(data?.items ?? []).map((f) => (
             <Button
               key={f.finding_id ?? f.id}
+              type="button"
               variant={selected?.finding_id === f.finding_id ? "secondary" : "outline"}
-              className="h-auto justify-start p-3 text-left whitespace-normal"
+              className="h-auto w-full justify-start p-3 text-left whitespace-normal"
               aria-pressed={selected?.finding_id === f.finding_id}
               disabled={busy || !f.finding_id || f.inherited}
               onClick={() => setSelected(f)}
             >
               <span className="flex min-w-0 flex-col gap-1">
-                <span>
+                <span className="[overflow-wrap:anywhere] tabular-nums">
                   #{f.finding_id ?? f.id} · {f.name || f.vulnclass}
                 </span>
-                <span className="line-clamp-2 text-xs text-muted-foreground">{f.summary}</span>
+                <span className="text-muted-foreground line-clamp-2 text-xs [overflow-wrap:anywhere]">{f.summary}</span>
               </span>
             </Button>
           ))}
-          {!data?.items.length ? (
-            <p className="py-6 text-center text-sm text-muted-foreground">{loading ? t("loading") : t("empty")}</p>
+          {!error && !data?.items.length ? (
+            <p className="text-muted-foreground py-6 text-center text-sm">{loading ? t("loading") : t("empty")}</p>
           ) : null}
         </div>
-        <div className="flex items-center justify-between gap-2">
-          <Button variant="outline" size="sm" disabled={loading || page <= 1} onClick={() => setPage((p) => p - 1)}>
-            {t("prevPage")}
-          </Button>
-          <span className="text-xs">{t("pageInfo", { page, total: data?.total ?? 0 })}</span>
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={loading || page * 20 >= (data?.total ?? 0)}
-            onClick={() => setPage((p) => p + 1)}
-          >
-            {t("nextPage")}
-          </Button>
-        </div>
-        <p className="text-sm">
+        <TablePagination
+          page={page}
+          pageSize={PAGE_SIZE}
+          total={data?.total ?? 0}
+          onPageChange={setPage}
+          compact
+          hidePageSize
+          disabled={loading}
+        />
+        <p className="min-w-0 text-sm [overflow-wrap:anywhere] tabular-nums">
           {selected
             ? t("selected", { id: selected.finding_id ?? "", name: (selected.name ?? "") || selected.vulnclass })
             : t("selectPrompt")}
         </p>
         <DialogFooter>
-          <Button variant="outline" disabled={busy} onClick={onClose}>
+          <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
             {t("cancel")}
           </Button>
-          <Button disabled={busy || !selected} onClick={() => void save()}>
+          <Button type="button" disabled={busy || !selected} onClick={() => void save()}>
             {busy ? t("saving") : t("confirm")}
           </Button>
         </DialogFooter>

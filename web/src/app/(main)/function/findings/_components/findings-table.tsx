@@ -29,7 +29,6 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -37,7 +36,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { DATE_LOCALE } from "@/i18n/config";
+import { fmtDateTime } from "@/lib/format";
 import type { ActiveFindingRetest, Finding, FindingStatus, Severity } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -79,7 +78,7 @@ export function isSameFinding(left: Finding, right: Finding): boolean {
 }
 
 export function fmtTime(ts: string) {
-  return new Date(ts).toLocaleString(DATE_LOCALE, {
+  return fmtDateTime(ts, {
     month: "2-digit",
     day: "2-digit",
     hour: "2-digit",
@@ -134,7 +133,10 @@ export function FindingsTable({
 }: FindingsTableProps) {
   const t = useTranslations("findings");
   const tStatus = useTranslations("status");
+  const editFieldId = React.useId();
   const resolvedSelectAllLabel = selectAllLabel ?? t("selectAllPage");
+  const expandLabel = t.has("table.expandRow") ? t("table.expandRow") : "行を展開";
+  const collapseLabel = t.has("table.collapseRow") ? t("table.collapseRow") : "行を折りたたむ";
   const selectableIds = items.map((finding) => finding.finding_id).filter((id): id is string => Boolean(id));
   const selectedCount = selectableIds.filter((id) => selectedIds.has(id)).length;
   let headerChecked: boolean | "indeterminate" = false;
@@ -156,7 +158,7 @@ export function FindingsTable({
               aria-label={resolvedSelectAllLabel}
             />
           </TableHead>
-          <TableHead className="w-8" />
+          <TableHead className="w-9" />
           <TableHead className="w-20">{t("table.colSeverity")}</TableHead>
           <TableHead>{t("table.colName")}</TableHead>
           <TableHead className="w-44">{t("table.colAsset")}</TableHead>
@@ -171,21 +173,11 @@ export function FindingsTable({
           const rowKey = findingRowKey(f);
           const open = expandedKey === rowKey;
           const retest = f.finding_id ? activeRetests[f.finding_id] : undefined;
+          const trafficCount = f.traffic_count ?? 0;
           return (
             <React.Fragment key={rowKey}>
-              <TableRow
-                className="cursor-pointer"
-                role="button"
-                tabIndex={0}
-                aria-expanded={open}
-                onClick={() => onToggleRow(f)}
-                onKeyDown={(event) => {
-                  if (event.target !== event.currentTarget || (event.key !== "Enter" && event.key !== " ")) return;
-                  event.preventDefault();
-                  onToggleRow(f);
-                }}
-              >
-                <TableCell onClick={(e) => e.stopPropagation()}>
+              <TableRow>
+                <TableCell>
                   {f.finding_id && (
                     <Checkbox
                       checked={selectedIds.has(f.finding_id)}
@@ -195,9 +187,22 @@ export function FindingsTable({
                   )}
                 </TableCell>
                 <TableCell>
-                  <ChevronRightIcon
-                    className={cn("size-4 text-muted-foreground transition-transform", open && "rotate-90")}
-                  />
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-expanded={open}
+                    aria-label={open ? collapseLabel : expandLabel}
+                    onClick={() => onToggleRow(f)}
+                  >
+                    <ChevronRightIcon
+                      className={cn(
+                        "text-muted-foreground size-4 transition-transform duration-[120ms]",
+                        open && "rotate-90",
+                      )}
+                      aria-hidden="true"
+                    />
+                  </Button>
                 </TableCell>
                 <TableCell>
                   <StatusBadge domain="severity" value={f.severity} dot />
@@ -207,8 +212,7 @@ export function FindingsTable({
                     {f.finding_id ? (
                       <Link
                         href={`/function/findings/detail?id=${f.finding_id}`}
-                        onClick={(e) => e.stopPropagation()}
-                        className="truncate font-medium hover:text-primary hover:underline"
+                        className="hover:text-primary truncate font-medium hover:underline"
                         title={t("table.viewDetail")}
                       >
                         {f.name || f.vulnclass || t("table.unclassified")}
@@ -216,8 +220,12 @@ export function FindingsTable({
                     ) : (
                       <span className="truncate font-medium">{f.name || f.vulnclass || t("table.unclassified")}</span>
                     )}
-                    <span className="truncate text-xs text-muted-foreground">{f.summary}</span>
-                    <Badge variant="outline">{t("table.trafficEvidence", { count: f.traffic_count ?? 0 })}</Badge>
+                    <span className="text-muted-foreground truncate text-xs">{f.summary}</span>
+                    {trafficCount > 0 ? (
+                      <span className="text-muted-foreground font-mono text-[11px] tabular-nums">
+                        {t("table.trafficEvidence", { count: trafficCount })}
+                      </span>
+                    ) : null}
                   </div>
                 </TableCell>
                 <TableCell>
@@ -226,24 +234,30 @@ export function FindingsTable({
                       {f.assets.slice(0, 3).map((a) => (
                         <code
                           key={a.id}
-                          className="max-w-full truncate rounded bg-muted px-1.5 py-0.5 font-mono text-xs"
+                          className="bg-secondary border-border max-w-full truncate rounded-[4px] border px-1.5 py-0.5 font-mono text-xs"
                           title={`${a.type} · ${a.label}`}
                         >
                           {a.label}
                         </code>
                       ))}
                       {f.assets.length > 3 && (
-                        <span className="text-xs text-muted-foreground">+{f.assets.length - 3}</span>
+                        <span className="text-muted-foreground font-mono text-xs tabular-nums">
+                          +{f.assets.length - 3}
+                        </span>
                       )}
                     </div>
                   ) : (
                     <span className="text-muted-foreground">—</span>
                   )}
                 </TableCell>
-                <TableCell onClick={(e) => e.stopPropagation()}>
+                <TableCell>
                   {f.finding_id ? (
                     <Select value={f.status} onValueChange={(v) => onStatusChange(f, v as FindingStatus)}>
-                      <SelectTrigger size="sm" className="h-7 w-full border-none px-1 shadow-none focus-visible:ring-0">
+                      <SelectTrigger
+                        size="sm"
+                        aria-label={t("table.colStatus")}
+                        className="h-7 w-full border-transparent px-1 shadow-none"
+                      >
                         <StatusBadge domain="finding" value={f.status} dot />
                       </SelectTrigger>
                       <SelectContent position="popper" align="end">
@@ -262,37 +276,36 @@ export function FindingsTable({
                   {f.task_id ? (
                     <Link
                       href={`/function/tasks/detail?id=${f.task_id}`}
-                      onClick={(e) => e.stopPropagation()}
-                      className="inline-flex max-w-full items-center gap-1 text-primary hover:underline"
+                      className="text-primary inline-flex max-w-full items-center gap-1 hover:underline"
                       title={f.task_description}
                     >
                       <span className="truncate">{f.task_description}</span>
-                      <ArrowUpRightIcon className="size-3 shrink-0" />
+                      <ArrowUpRightIcon className="size-3 shrink-0" aria-hidden="true" />
                     </Link>
                   ) : (
                     <span className="text-muted-foreground">—</span>
                   )}
                 </TableCell>
-                <TableCell className="text-xs text-muted-foreground tabular-nums">{fmtTime(f.ts)}</TableCell>
-                <TableCell onClick={(e) => e.stopPropagation()}>
+                <TableCell className="text-muted-foreground font-mono text-xs tabular-nums">{fmtTime(f.ts)}</TableCell>
+                <TableCell>
                   <div className="flex items-center gap-1">
                     {retest ? (
                       <Button asChild size="sm" variant="ghost">
                         <Link href={`/chat?c=${retest.conversation_id}`} title={t("table.retestingTitle")}>
-                          <Spinner data-icon="inline-start" />
+                          <Spinner data-icon="inline-start" aria-hidden="true" />
                           {t("table.retesting")}
                         </Link>
                       </Button>
                     ) : null}
                     {!retest && f.finding_id && !f.inherited ? (
                       <Button size="sm" variant="ghost" onClick={() => onRetest(f)} title={t("table.retestTitle")}>
-                        <RotateCcwIcon data-icon="inline-start" />
+                        <RotateCcwIcon data-icon="inline-start" aria-hidden="true" />
                         {t("table.retest")}
                       </Button>
                     ) : null}
                     {f.finding_id && f.task_id && (
                       <Button size="sm" variant="ghost" onClick={() => onDeepen(f)}>
-                        <FlaskConicalIcon data-icon="inline-start" />
+                        <FlaskConicalIcon data-icon="inline-start" aria-hidden="true" />
                         {t("table.deepen")}
                       </Button>
                     )}
@@ -302,18 +315,18 @@ export function FindingsTable({
                           <Button
                             size="icon"
                             variant="ghost"
-                            className="size-7 text-muted-foreground hover:text-destructive"
+                            className="text-muted-foreground hover:text-destructive size-7"
                             aria-label={t("table.deleteAria")}
                           >
-                            <Trash2Icon className="size-4" />
+                            <Trash2Icon className="size-4" aria-hidden="true" />
                           </Button>
                         </AlertDialogTrigger>
                         <AlertDialogContent>
                           <AlertDialogHeader>
                             <AlertDialogTitle>{t("table.deleteConfirmTitle")}</AlertDialogTitle>
-                            <AlertDialogDescription className="break-words">
+                            <AlertDialogDescription className="[overflow-wrap:anywhere]">
                               「
-                              <span className="break-all">
+                              <span className="font-mono [overflow-wrap:anywhere]">
                                 {f.name || f.vulnclass || f.summary || `#${f.finding_id}`}
                               </span>
                               」 {t("table.deleteConfirmBody")}
@@ -333,34 +346,42 @@ export function FindingsTable({
                 <TableRow className="hover:bg-transparent">
                   {/* whitespace-normal 覆盖 TableCell 默认的 nowrap,否则展开区文字
                       被强制单行、直接溢出单元格。 */}
-                  <TableCell colSpan={COLUMN_COUNT} className="bg-muted/30 whitespace-normal">
-                    <div className="flex flex-col gap-2 px-2 py-1">
+                  <TableCell colSpan={COLUMN_COUNT} className="bg-secondary whitespace-normal">
+                    <div className="flex flex-col gap-3 px-2 py-1.5">
                       {/* 行内编辑:名称/类别/严重等级,可改并保存(仅独立 finding 行)。 */}
                       {f.finding_id && edit && (
-                        <div className="flex flex-wrap items-end gap-3 rounded-md border bg-background px-3 py-2.5">
+                        <div className="bg-card border-border flex flex-wrap items-end gap-3 rounded-[8px] border px-3 py-2.5">
                           <div className="flex min-w-[12rem] flex-1 flex-col gap-1">
-                            <Label className="text-xs text-muted-foreground">{t("table.editName")}</Label>
+                            <Label htmlFor={`${editFieldId}-name`} className="text-muted-foreground text-xs">
+                              {t("table.editName")}
+                            </Label>
                             <Input
+                              id={`${editFieldId}-name`}
                               value={edit.name}
                               onChange={(e) => onEditChange((s) => (s ? { ...s, name: e.target.value } : s))}
                               placeholder={t("table.editNamePlaceholder")}
                             />
                           </div>
                           <div className="flex min-w-[10rem] flex-col gap-1">
-                            <Label className="text-xs text-muted-foreground">{t("table.editCategory")}</Label>
+                            <Label htmlFor={`${editFieldId}-category`} className="text-muted-foreground text-xs">
+                              {t("table.editCategory")}
+                            </Label>
                             <Input
+                              id={`${editFieldId}-category`}
                               value={edit.vulnclass}
                               onChange={(e) => onEditChange((s) => (s ? { ...s, vulnclass: e.target.value } : s))}
                               placeholder={t("table.editCategoryPlaceholder")}
                             />
                           </div>
                           <div className="flex flex-col gap-1">
-                            <Label className="text-xs text-muted-foreground">{t("table.editSeverity")}</Label>
+                            <Label htmlFor={`${editFieldId}-severity`} className="text-muted-foreground text-xs">
+                              {t("table.editSeverity")}
+                            </Label>
                             <Select
                               value={edit.severity}
                               onValueChange={(v) => onEditChange((s) => (s ? { ...s, severity: v as Severity } : s))}
                             >
-                              <SelectTrigger size="sm" className="w-28">
+                              <SelectTrigger id={`${editFieldId}-severity`} size="sm" className="w-28">
                                 <SelectValue />
                               </SelectTrigger>
                               <SelectContent>
@@ -377,38 +398,48 @@ export function FindingsTable({
                           </Button>
                         </div>
                       )}
-                      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                        <ShieldAlertIcon className="size-3.5" />
-                        {t("table.evidence")}
+                      <div className="text-muted-foreground flex flex-wrap items-center gap-2 text-xs">
+                        <ShieldAlertIcon className="size-3.5 text-[var(--tone-green)]" aria-hidden="true" />
+                        <span className="text-foreground font-medium">{t("table.evidence")}</span>
                         {f.vulnclass && (
                           <span>
                             {t("table.typeInline")}
-                            <code className="rounded bg-muted px-1.5 py-0.5 font-mono">{f.vulnclass}</code>
+                            <code className="bg-card border-border rounded-[4px] border px-1.5 py-0.5 font-mono">
+                              {f.vulnclass}
+                            </code>
                           </span>
                         )}
-                        {f.param_id && <code className="rounded bg-muted px-1.5 py-0.5 font-mono">{f.param_id}</code>}
+                        {f.param_id && (
+                          <code className="bg-card border-border rounded-[4px] border px-1.5 py-0.5 font-mono">
+                            {f.param_id}
+                          </code>
+                        )}
                         {f.assets && f.assets.length > 0 && (
                           <span className="flex flex-wrap items-center gap-1">
                             {t("table.assetInline")}
                             {f.assets.map((a) => (
-                              <code key={a.id} className="rounded bg-muted px-1.5 py-0.5 font-mono" title={a.type}>
+                              <code
+                                key={a.id}
+                                className="bg-card border-border rounded-[4px] border px-1.5 py-0.5 font-mono"
+                                title={a.type}
+                              >
                                 {a.label}
                               </code>
                             ))}
                           </span>
                         )}
                       </div>
-                      <pre className="overflow-x-auto rounded-md bg-muted px-3 py-2 font-mono text-xs whitespace-pre-wrap">
+                      <pre className="bg-card border-border overflow-x-auto rounded-[6px] border border-l-2 border-l-[var(--tone-green)] px-3 py-2 font-mono text-xs [overflow-wrap:anywhere] whitespace-pre-wrap">
                         {f.evidence}
                       </pre>
 
                       {/* 详细报告(Markdown):展开时按 finding_id 懒加载,免进详情页即可查看。 */}
                       {f.finding_id && (
                         <div className="flex flex-col gap-1.5">
-                          <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                          <div className="text-muted-foreground flex items-center justify-between gap-2 text-xs">
                             <span className="flex items-center gap-2">
-                              <FileTextIcon className="size-3.5" />
-                              {t("table.detailReport")}
+                              <FileTextIcon className="size-3.5 text-[var(--tone-blue)]" aria-hidden="true" />
+                              <span className="text-foreground font-medium">{t("table.detailReport")}</span>
                             </span>
                             {reports[rowKey]?.status === "done" && reports[rowKey]?.text.trim() && (
                               <CopyButton
@@ -422,16 +453,13 @@ export function FindingsTable({
                           {(() => {
                             const rep = reports[rowKey];
                             if (!rep || rep.status === "loading")
-                              return <p className="text-xs text-muted-foreground">{t("common.loading")}</p>;
+                              return <p className="text-muted-foreground text-xs">{t("common.loading")}</p>;
                             if (rep.status === "error")
-                              return <p className="text-xs text-muted-foreground">{t("table.reportLoadFailed")}</p>;
+                              return <p className="text-xs text-[var(--tone-red)]">{t("table.reportLoadFailed")}</p>;
                             if (!rep.text.trim())
-                              return <p className="text-xs text-muted-foreground">{t("table.reportEmpty")}</p>;
+                              return <p className="text-muted-foreground text-xs">{t("table.reportEmpty")}</p>;
                             return (
-                              // break-words 会继承到段落/列表,pre 另加
-                              // whitespace-pre-wrap 让代码块也换行——否则长代码行/长 URL
-                              // 会撑宽 colSpan 单元格,把整张表挤出横向滚动条。
-                              <div className="min-w-0 break-words rounded-md border bg-background px-3 py-2 [&_pre]:whitespace-pre-wrap">
+                              <div className="bg-card border-border min-w-0 rounded-[6px] border border-l-2 border-l-[var(--tone-blue)] px-3 py-2 [overflow-wrap:anywhere] [&_pre]:font-mono [&_pre]:[overflow-wrap:anywhere] [&_pre]:whitespace-pre-wrap">
                                 <Markdown text={rep.text} />
                               </div>
                             );
@@ -447,7 +475,7 @@ export function FindingsTable({
         })}
         {items.length === 0 && (
           <TableRow>
-            <TableCell colSpan={COLUMN_COUNT} className="py-12 text-center text-sm text-muted-foreground">
+            <TableCell colSpan={COLUMN_COUNT} className="text-muted-foreground py-12 text-center text-sm">
               {t("empty")}
             </TableCell>
           </TableRow>

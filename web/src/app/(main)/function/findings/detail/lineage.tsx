@@ -5,6 +5,8 @@ import * as React from "react";
 import { useTranslations } from "next-intl";
 
 import { ExplorationGraph } from "@/components/exploration-graph";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
 import { api } from "@/lib/api";
 import type { Edge, TaskNode } from "@/lib/types";
 
@@ -16,9 +18,14 @@ export function FindingLineageView({ findingId }: { findingId: string }) {
   const [nodes, setNodes] = React.useState<TaskNode[]>([]);
   const [edges, setEdges] = React.useState<Edge[]>([]);
   const [loaded, setLoaded] = React.useState(false);
+  const [loadError, setLoadError] = React.useState("");
+  const [reloadToken, setReloadToken] = React.useState(0);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reloadToken triggers explicit user retry.
   React.useEffect(() => {
     let alive = true;
+    setLoaded(false);
+    setLoadError("");
     api
       .findingLineage(findingId)
       .then((g) => {
@@ -26,8 +33,8 @@ export function FindingLineageView({ findingId }: { findingId: string }) {
         setNodes(g.nodes ?? []);
         setEdges(g.edges ?? []);
       })
-      .catch(() => {
-        /* 取得失敗は無視する（finally で読み込み状態を解除） */
+      .catch((error: Error) => {
+        if (alive) setLoadError(error.message);
       })
       .finally(() => {
         if (alive) setLoaded(true);
@@ -35,7 +42,24 @@ export function FindingLineageView({ findingId }: { findingId: string }) {
     return () => {
       alive = false;
     };
-  }, [findingId]);
+  }, [findingId, reloadToken]);
+
+  if (loadError) {
+    const errorMessage = t.has("lineage.loadError")
+      ? t("lineage.loadError", { error: loadError })
+      : `経路図を読み込めませんでした：${loadError}`;
+    const retryLabel = t.has("lineage.retry") ? t("lineage.retry") : "再試行";
+    return (
+      <Alert variant="destructive">
+        <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+          <span>{errorMessage}</span>
+          <Button variant="outline" size="sm" onClick={() => setReloadToken((n) => n + 1)}>
+            {retryLabel}
+          </Button>
+        </AlertDescription>
+      </Alert>
+    );
+  }
 
   if (loaded && nodes.length === 0) {
     return <p className="text-muted-foreground p-6 text-sm">{t("lineage.empty")}</p>;

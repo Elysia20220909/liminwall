@@ -57,9 +57,9 @@ export function FindingRetestDialog({ findingId, findingName, onClose, onStarted
     <Dialog open onOpenChange={(open) => !open && !submitLock.current && onClose()}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>{t("title", { id: findingId })}</DialogTitle>
-          <DialogDescription className="break-words">
-            {findingName ? <span className="mb-2 block">{findingName}</span> : null}
+          <DialogTitle className="tabular-nums">{t("title", { id: findingId })}</DialogTitle>
+          <DialogDescription className="[overflow-wrap:anywhere]">
+            {findingName ? <span className="text-foreground mb-2 block font-medium">{findingName}</span> : null}
             {t("desc")}
           </DialogDescription>
         </DialogHeader>
@@ -75,7 +75,10 @@ export function FindingRetestDialog({ findingId, findingName, onClose, onStarted
               onChange={(e) => setNotes(e.target.value)}
               placeholder={t("notesPlaceholder")}
             />
-            <FieldDescription>{t("notesDesc")}</FieldDescription>
+            <FieldDescription className="flex justify-between gap-3">
+              <span>{t("notesDesc")}</span>
+              <span className="shrink-0 font-mono text-xs tabular-nums">{notes.length} / 4000</span>
+            </FieldDescription>
           </Field>
         </FieldGroup>
         <DialogFooter>
@@ -83,7 +86,11 @@ export function FindingRetestDialog({ findingId, findingName, onClose, onStarted
             {t("cancel")}
           </Button>
           <Button disabled={submitting} onClick={() => void start()}>
-            {submitting ? <Spinner data-icon="inline-start" /> : <RotateCcwIcon data-icon="inline-start" />}
+            {submitting ? (
+              <Spinner data-icon="inline-start" aria-hidden="true" />
+            ) : (
+              <RotateCcwIcon data-icon="inline-start" aria-hidden="true" />
+            )}
             {submitting ? t("submitting") : t("submit")}
           </Button>
         </DialogFooter>

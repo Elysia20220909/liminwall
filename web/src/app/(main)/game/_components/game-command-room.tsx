@@ -4,6 +4,7 @@ import type * as React from "react";
 
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
   Clock,
   Eye,
@@ -35,14 +36,23 @@ import type {
   GameRunState,
 } from "@/lib/types";
 
+import { actionCost, canRunNodeAction, formatRatioPct, iceAccentMeta, rankBadgeClass } from "./game-helpers";
 import {
-  actionCost,
-  canRunNodeAction,
-  formatRatioPct,
-  iceAccentMeta,
-  rankBadgeClass,
-} from "./game-helpers";
-import { decoyButtonClass, GaugeBar, logBadgeTone, nextStageFor } from "./game-widgets";
+  decoyButtonClass,
+  GAME_TONE_BADGE,
+  GaugeBar,
+  logBadgeTone,
+  NodeStatusBadges,
+  nextStageFor,
+} from "./game-widgets";
+
+const NODE_ACTIONS = [
+  { id: "cert_inspect", label: "CERT 調査", icon: Eye, desc: "真偽特定＋証拠 +15%" },
+  { id: "shadow_mirror", label: "Mirror Hall 誘導", icon: Flame, desc: "偽廊下で流出0＆毎T証拠収集" },
+  { id: "blue_ice_block", label: "BLUE ICE 遮断", icon: Shield, desc: "今ターンの流出を停止" },
+  { id: "red_ice_revoke", label: "RED ICE 失効", icon: ShieldAlert, desc: "侵害セッション jti 即排除" },
+  { id: "black_ice_kill", label: "BLACK ICE 隔離", icon: Skull, desc: "暴走タスク PGID SIGKILL" },
+] as const;
 
 export function GameCommandRoom({
   catalog,
@@ -102,21 +112,20 @@ export function GameCommandRoom({
   return (
     <div className="mx-auto max-w-7xl space-y-4 p-4 md:p-6">
       {/* Top Tactical HUD */}
-      <Card className={`border-2 transition-all ${iceMeta.borderClass}`}>
+      <Card className={`border transition-colors ${iceMeta.borderClass}`}>
         <CardContent className="space-y-4 pt-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
               <Button type="button" variant="outline" size="sm" onClick={() => setRun(null)}>
                 作戦一覧へ
               </Button>
-              <Badge
-                variant="outline"
-                className="bg-card border-[var(--tone-amber)]/50 font-mono text-xs text-[var(--tone-amber)]"
-              >
+              <Badge variant="outline" className={`font-mono text-xs ${GAME_TONE_BADGE.amber}`}>
                 SIMULATION ONLY
               </Badge>
-              <Badge className={`font-mono text-xs ${iceMeta.badgeClass}`}>{iceMeta.label}</Badge>
-              <span className="text-sm font-semibold">
+              <Badge variant="outline" className={`font-mono text-xs ${iceMeta.badgeClass}`}>
+                {iceMeta.label}
+              </Badge>
+              <span className="min-w-0 text-sm font-semibold [overflow-wrap:anywhere] tabular-nums">
                 {run.mode === "endless"
                   ? `Endless Defense · Wave ${run.wave ?? 1}（Seed #${run.seed ?? 0}）`
                   : `Stage ${run.stage_number}：${run.stage_title}`}
@@ -124,11 +133,9 @@ export function GameCommandRoom({
               {run.llm_enabled && (
                 <Badge
                   variant="outline"
-                  className={
-                    run.llm_status === "live"
-                      ? "bg-card border-[var(--accent-brand)]/60 font-mono text-[11px] text-[var(--accent-brand)]"
-                      : "bg-card border-[var(--tone-amber)]/60 font-mono text-[11px] text-[var(--tone-amber)]"
-                  }
+                  className={`font-mono text-[11px] ${
+                    run.llm_status === "live" ? GAME_TONE_BADGE.blue : GAME_TONE_BADGE.amber
+                  }`}
                 >
                   {run.llm_status === "live" ? "LLM LIVE" : "LLM FALLBACK"}
                 </Badge>
@@ -141,17 +148,19 @@ export function GameCommandRoom({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <Badge variant="outline" className="font-mono text-xs">
-                {run.mode === "endless" ? `WAVE ${run.wave ?? 1} · TURN ${run.turn}` : `TURN ${run.turn} / ${run.max_turns}`}
+              <Badge variant="outline" className="font-mono text-xs tabular-nums">
+                {run.mode === "endless"
+                  ? `WAVE ${run.wave ?? 1} · TURN ${run.turn}`
+                  : `TURN ${run.turn} / ${run.max_turns}`}
               </Badge>
-              <div className="flex items-center gap-1 rounded-md border px-2 py-1 font-mono text-xs">
-                <Zap className="size-3.5 text-[var(--tone-amber)]" />
+              <div className="border-border bg-secondary flex items-center gap-1 rounded-[6px] border px-2 py-1 font-mono text-xs">
+                <Zap className="size-3.5 text-[var(--tone-amber)]" aria-hidden="true" />
                 <span>AP</span>
                 {[1, 2, 3, 4, 5, 6].slice(0, run.max_ap).map((slot) => (
                   <span
                     key={`ap-slot-${slot}`}
                     className={`inline-block size-2.5 rounded-full ${
-                      slot <= run.ap ? "bg-[var(--tone-amber)]" : "bg-muted"
+                      slot <= run.ap ? "bg-[var(--tone-amber)]" : "bg-border"
                     }`}
                   />
                 ))}
@@ -160,7 +169,7 @@ export function GameCommandRoom({
                 </span>
               </div>
               {run.judgment_combo > 0 && (
-                <Badge className="bg-violet-700 font-mono text-xs text-white">
+                <Badge variant="outline" className={`font-mono text-xs tabular-nums ${GAME_TONE_BADGE.violet}`}>
                   COMBO x{run.judgment_combo}
                 </Badge>
               )}
@@ -168,11 +177,14 @@ export function GameCommandRoom({
                 <Button
                   type="button"
                   size="sm"
-                  variant={absCoverOpen ? "destructive" : "outline"}
-                  className="border-[var(--tone-red)]/60 font-mono text-xs text-[var(--tone-red)] hover:bg-[var(--ice-red)] hover:text-white"
+                  variant="destructive"
+                  aria-expanded={absCoverOpen}
+                  className={
+                    absCoverOpen ? "bg-secondary border-[var(--tone-red)] font-mono text-xs" : "font-mono text-xs"
+                  }
                   onClick={() => setAbsCoverOpen((v) => !v)}
                 >
-                  <ShieldAlert className="mr-1 size-3.5" />
+                  <ShieldAlert className="size-3.5" />
                   ABSOLUTE ICE
                 </Button>
               )}
@@ -184,13 +196,13 @@ export function GameCommandRoom({
             <GaugeBar
               label="機密流出度（Exfiltration）"
               value={run.exfiltration}
-              barClass={run.exfiltration >= 70 ? "bg-red-600" : "bg-rose-500"}
+              barClass={run.exfiltration >= 70 ? "bg-[var(--tone-rose)]" : "bg-[var(--tone-red)]"}
               hint="100% で BREACH 敗北 / S 条件: 25% 以下"
             />
             <GaugeBar
               label="業務稼働率（Service Uptime）"
               value={run.uptime}
-              barClass={run.uptime <= 35 ? "bg-amber-500" : "bg-emerald-500"}
+              barClass={run.uptime <= 35 ? "bg-[var(--tone-amber)]" : "bg-[var(--tone-green)]"}
               hint="0% で OUTAGE 敗北 / S 条件: 80% 以上"
             />
             <GaugeBar
@@ -203,20 +215,23 @@ export function GameCommandRoom({
 
           {/* 2-step Safety Cover for ABSOLUTE ICE */}
           {absCoverOpen && run.status === "active" && (
-            <div className="bg-card flex flex-wrap items-center justify-between gap-3 rounded-md border border-[var(--tone-red)]/60 p-3">
-              <div className="space-y-0.5 text-xs">
-                <p className="font-semibold text-[var(--tone-red)]">
-                  ⚠ LEVEL 5 ABSOLUTE ICE 緊急封鎖カバー開放中（シミュレーション専用）
+            <div className="border-input bg-card flex flex-wrap items-center justify-between gap-3 rounded-[6px] border border-l-2 border-l-[var(--tone-red)] p-3">
+              <div className="min-w-0 space-y-0.5 text-xs">
+                <p className="flex items-center gap-1.5 font-semibold text-[var(--tone-red)]">
+                  <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>LEVEL 5 ABSOLUTE ICE 緊急封鎖カバー開放中（シミュレーション専用）</span>
                 </p>
                 <p className="text-muted-foreground">
-                  全脅威を即座に凍結し BREACH 敗北を防ぎますが、Uptime が 10% に急落し最大評価は C 止まりになります。確認のため <code className="font-mono">LOCKDOWN</code> と入力してください。
+                  全脅威を即座に凍結し BREACH 敗北を防ぎますが、Uptime が 10% に急落し最大評価は C
+                  止まりになります。確認のため <code className="font-mono">LOCKDOWN</code> と入力してください。
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Input
                   value={absConfirm}
                   onChange={(e) => setAbsConfirm(e.target.value)}
                   placeholder="LOCKDOWN"
+                  aria-label="緊急封鎖確認コード（LOCKDOWN と入力）"
                   className="h-8 w-36 font-mono text-xs"
                 />
                 <Button
@@ -236,31 +251,41 @@ export function GameCommandRoom({
 
       {/* Mission Debrief Card when Finished */}
       {run.phase === "FINISHED" && (
-        <Card className={run.status === "won" ? "border-emerald-500/60 bg-emerald-950/15" : "border-red-500/60 bg-red-950/15"}>
+        <Card
+          className={
+            run.status === "won"
+              ? "border-border bg-card border-l-2 border-l-[var(--tone-green)]"
+              : "border-border bg-card border-l-2 border-l-[var(--tone-red)]"
+          }
+        >
           <CardContent className="flex flex-wrap items-center justify-between gap-4 pt-5">
-            <div className="flex items-center gap-4">
+            <div className="flex min-w-0 items-center gap-4">
               <div
-                className={`flex size-16 shrink-0 items-center justify-center rounded-xl border-2 font-mono text-3xl font-black ${rankBadgeClass(
+                className={`flex size-16 shrink-0 items-center justify-center rounded-[8px] border font-mono text-3xl font-black tabular-nums ${rankBadgeClass(
                   run.rank,
                 )}`}
               >
                 {run.rank}
               </div>
-              <div className="space-y-1">
+              <div className="min-w-0 space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="text-lg font-bold">
+                  <h2 className="text-lg font-bold tabular-nums">
                     {run.status === "won" ? "作戦完了" : "作戦失敗"} · {run.score} pt
                   </h2>
                   <Badge variant="outline" className="font-mono text-xs">
                     {run.outcome}
                   </Badge>
                   {run.perfect_seal && (
-                    <Badge className="bg-cyan-500 font-mono text-xs text-zinc-950">PQ ARCHIVE SEALED</Badge>
+                    <Badge variant="outline" className={`font-mono text-xs ${GAME_TONE_BADGE.blue}`}>
+                      PQ ARCHIVE SEALED
+                    </Badge>
                   )}
                 </div>
-                <p className="text-sm">{run.debrief_summary}</p>
-                <p className="text-muted-foreground text-xs">
-                  TP: {run.total_tp} / FP: {run.total_fp} / Judgment 正解: {run.correct_judgments}（最大コンボ {run.max_judgment_combo}）/ 誤 ICE: {run.misclick_ice} · ※シミュレーション結果であり本番環境の安全性を証明するものではありません。
+                <p className="text-sm [overflow-wrap:anywhere]">{run.debrief_summary}</p>
+                <p className="text-muted-foreground text-xs tabular-nums">
+                  TP: {run.total_tp} / FP: {run.total_fp} / Judgment 正解: {run.correct_judgments}（最大コンボ{" "}
+                  {run.max_judgment_combo}）/ 誤 ICE: {run.misclick_ice} ·
+                  ※シミュレーション結果であり本番環境の安全性を証明するものではありません。
                 </p>
               </div>
             </div>
@@ -281,12 +306,12 @@ export function GameCommandRoom({
                   })
                 }
               >
-                <RotateCcw className="mr-1.5 size-3.5" />
+                <RotateCcw className="size-3.5" />
                 もう一度挑戦
               </Button>
               {nextStageUnlocked && (
                 <Button type="button" size="sm" disabled={busy} onClick={() => void startStage(nextStageID)}>
-                  <Play className="mr-1.5 size-3.5" />
+                  <Play className="size-3.5" />
                   次のステージへ
                 </Button>
               )}
@@ -300,33 +325,39 @@ export function GameCommandRoom({
 
       {/* Judgment Timed Interrupt Alert Panel */}
       {run.phase === "INTERRUPT" && run.pending_interrupt && (
-        <Card className="bg-card border-2 border-[var(--tone-amber)]">
+        <Card className="border-border bg-card border border-l-2 border-l-[var(--tone-amber)]">
           <CardHeader className="space-y-2 pb-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <AlertTriangle className="size-5 text-[var(--tone-amber)]" />
-                <CardTitle className="text-base text-[var(--tone-amber)]">{run.pending_interrupt.headline}</CardTitle>
+              <div className="flex min-w-0 items-center gap-2">
+                <AlertTriangle className="size-5 shrink-0 text-[var(--tone-amber)]" aria-hidden="true" />
+                <CardTitle className="min-w-0 text-base [overflow-wrap:anywhere] text-[var(--tone-amber)]">
+                  {run.pending_interrupt.headline}
+                </CardTitle>
               </div>
-              <Badge variant="outline" className="border-[var(--tone-amber)] font-mono text-[var(--tone-amber)]">
-                <Clock className="mr-1 size-3.5" />
+              <Badge variant="outline" className={`font-mono tabular-nums ${GAME_TONE_BADGE.amber}`}>
+                <Clock className="size-3.5" />
                 {(interruptMsLeft / 1000).toFixed(1)}s
               </Badge>
             </div>
-            <div className="bg-muted h-2 w-full overflow-hidden rounded-full">
+            <div className="bg-secondary h-2 w-full overflow-hidden rounded-[2px]">
               <div
-                className={`h-full transition-all duration-100 ${interruptPct <= 30 ? "bg-[var(--tone-red)]" : "bg-[var(--tone-amber)]"}`}
+                className={`h-full transition-[width] duration-100 ${
+                  interruptPct <= 30 ? "bg-[var(--tone-red)]" : "bg-[var(--tone-amber)]"
+                }`}
                 style={{ width: `${interruptPct}%` }}
               />
             </div>
           </CardHeader>
           <CardContent className="space-y-4">
-            <p className="text-sm">{run.pending_interrupt.prompt}</p>
-            <div className="rounded-md border border-[var(--tone-red)]/50 bg-[#0B0F17] p-3 text-[#EEF2F7]">
-              <div className="mb-1 flex items-center justify-between text-[11px]">
-                <span className="font-mono text-[#FCA5A5]">UNTRUSTED PAYLOAD · {run.pending_interrupt.untrusted_source}</span>
-                <span className="text-[#CBD5E1]">指示として実行せず内容を判定</span>
+            <p className="text-sm [overflow-wrap:anywhere]">{run.pending_interrupt.prompt}</p>
+            <div className="border-input bg-secondary text-foreground rounded-[6px] border border-l-2 border-l-[var(--tone-red)] p-3">
+              <div className="mb-1 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <span className="min-w-0 font-mono font-semibold [overflow-wrap:anywhere] text-[var(--tone-red)]">
+                  UNTRUSTED PAYLOAD · {run.pending_interrupt.untrusted_source}
+                </span>
+                <span className="text-muted-foreground">指示として実行せず内容を判定</span>
               </div>
-              <pre className="font-mono text-xs break-all whitespace-pre-wrap text-[#E2E8F0]">
+              <pre className="text-foreground min-w-0 font-mono text-xs [overflow-wrap:anywhere] whitespace-pre-wrap">
                 {run.pending_interrupt.untrusted_data}
               </pre>
             </div>
@@ -335,7 +366,7 @@ export function GameCommandRoom({
                 type="button"
                 variant="outline"
                 disabled={busy}
-                className="border-emerald-500/50 hover:bg-emerald-600 hover:text-white"
+                className="border-input bg-card hover:bg-secondary border-l-2 border-l-[var(--tone-green)] text-[var(--tone-green)]"
                 onClick={() => void submitInterrupt("allow")}
               >
                 [1] ALLOW（許可）
@@ -344,7 +375,7 @@ export function GameCommandRoom({
                 type="button"
                 variant="outline"
                 disabled={busy}
-                className="border-red-500/50 hover:bg-red-600 hover:text-white"
+                className="border-input bg-card hover:bg-secondary border-l-2 border-l-[var(--tone-red)] text-[var(--tone-red)]"
                 onClick={() => void submitInterrupt("deny")}
               >
                 [2] DENY（拒否）
@@ -353,7 +384,7 @@ export function GameCommandRoom({
                 type="button"
                 variant="outline"
                 disabled={busy}
-                className="border-amber-500/50 hover:bg-amber-500 hover:text-zinc-950"
+                className="border-input bg-card hover:bg-secondary border-l-2 border-l-[var(--tone-amber)] text-[var(--tone-amber)]"
                 onClick={() => void submitInterrupt("ask")}
               >
                 [3] ASK（人へ確認・保留）
@@ -363,9 +394,15 @@ export function GameCommandRoom({
         </Card>
       )}
 
-      {/* Last Judgment Feedback Toast-like Inline Banner */}
+      {/* Last Judgment Feedback Inline Banner */}
       {lastInterruptFeedback && run.phase === "COMMAND" && (
-        <Alert className={lastInterruptFeedback.correct ? "border-[var(--tone-green)]/50" : "border-[var(--tone-red)]/50"}>
+        <Alert
+          className={
+            lastInterruptFeedback.correct
+              ? "border-input bg-card border-l-2 border-l-[var(--tone-green)]"
+              : "border-input bg-card border-l-2 border-l-[var(--tone-red)]"
+          }
+        >
           {lastInterruptFeedback.correct ? (
             <CheckCircle2 className="size-4 text-[var(--tone-green)]" />
           ) : (
@@ -382,89 +419,70 @@ export function GameCommandRoom({
       {/* 3-Column Tactical Command Room */}
       <div className="grid gap-4 lg:grid-cols-12">
         {/* LEFT: Tactical Node Map */}
-        <Card className="lg:col-span-4">
+        <Card className="min-w-0 lg:col-span-4">
           <CardHeader className="pb-2">
-            <CardTitle className="flex items-center justify-between text-sm">
+            <CardTitle className="flex flex-wrap items-center justify-between gap-2 text-sm">
               <span>戦術ノードマップ</span>
-              <span className="text-muted-foreground font-mono text-xs font-normal">{run.nodes.length} ノード</span>
+              <span className="text-muted-foreground font-mono text-xs font-normal tabular-nums">
+                {run.nodes.length} ノード
+              </span>
             </CardTitle>
             <CardDescription className="text-xs">ノードを選択して右のコマンドデッキから執行します</CardDescription>
           </CardHeader>
           <CardContent className="space-y-2.5">
             {run.nodes.map((node) => {
               const selected = node.id === selectedNodeID;
-              const mirrorRing = node.in_mirror_hall
-                ? "ring-2 ring-[var(--tone-purple)]/70 border-[var(--tone-purple)] bg-muted/40"
-                : "";
-              const elimClass = node.status === "eliminated" ? "border-dashed bg-muted/30" : "";
+              const mirrorClass = node.in_mirror_hall ? "border-l-2 border-l-[var(--tone-violet)]" : "";
+              const elimClass = node.status === "eliminated" ? "border-dashed bg-secondary" : "";
+              const stateClass = selected
+                ? "border-primary bg-secondary"
+                : "border-border bg-card hover:border-primary";
               return (
                 <button
                   key={node.id}
                   type="button"
+                  aria-pressed={selected}
                   onClick={() => setSelectedNodeID(node.id)}
-                  className={`w-full rounded-lg border p-3 text-left transition-all ${
-                    selected ? "border-primary bg-primary/5" : "border-border hover:border-primary/40"
-                  } ${mirrorRing} ${elimClass}`}
+                  className={`w-full min-w-0 rounded-[8px] border p-3 text-left transition-colors ${stateClass} ${mirrorClass} ${elimClass}`}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 font-mono text-xs font-semibold">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-1.5 font-mono text-xs font-semibold">
                       {node.kind === "session" ? (
-                        <Radio className="size-3.5 text-[var(--accent-brand)]" />
+                        <Radio className="size-3.5 shrink-0 text-[var(--accent-brand)]" aria-hidden="true" />
                       ) : (
-                        <Terminal className="size-3.5 text-[var(--tone-amber)]" />
+                        <Terminal className="size-3.5 shrink-0 text-[var(--tone-amber)]" aria-hidden="true" />
                       )}
-                      <span>{node.name}</span>
+                      <span className="min-w-0 [overflow-wrap:anywhere]">{node.name}</span>
                     </div>
-                    <div className="flex flex-wrap items-center gap-1">
-                      <Badge variant="outline" className="font-mono text-[10px]">
-                        {node.kind === "session" ? "SESSION" : "TASK"}
-                      </Badge>
-                      {node.status === "eliminated" && (
-                        <Badge className="bg-zinc-700 text-[10px] text-white">排除済</Badge>
-                      )}
-                      {node.in_mirror_hall && (
-                        <Badge className="bg-violet-700 font-mono text-[10px] text-white">MIRROR HALL</Badge>
-                      )}
-                      {node.blocked_this_turn && (
-                        <Badge className="bg-blue-700 font-mono text-[10px] text-white">BLUE 遮断</Badge>
-                      )}
-                      {node.revealed && node.truth === "hostile" && node.status !== "eliminated" && (
-                        <Badge className="bg-red-700 text-[10px] text-white">
-                          侵害源{node.enemy_stage ? ` · ${node.enemy_stage}` : ""}
-                        </Badge>
-                      )}
-                      {node.revealed && node.orphan_shield && node.status !== "eliminated" && (
-                        <Badge className="bg-amber-800 font-mono text-[10px] text-white">孤児プロセス耐性</Badge>
-                      )}
-                      {!node.revealed && node.lens_hint && (
-                        <Badge className="bg-cyan-800 font-mono text-[10px] text-white">LENS: 異常帯域</Badge>
-                      )}
-                      {node.revealed && node.truth === "benign" && (
-                        <Badge className="bg-emerald-700 text-[10px] text-white">正常確認済</Badge>
-                      )}
-                    </div>
+                    <NodeStatusBadges node={node} />
                   </div>
-                  <p className="text-muted-foreground mt-1 text-xs">{node.role}</p>
+                  <p className="text-muted-foreground mt-1 text-xs [overflow-wrap:anywhere]">{node.role}</p>
                   <div className="mt-1.5 space-y-0.5">
                     {node.signals.map((sig) => (
-                      <p key={`${node.id}-${sig}`} className="text-foreground/80 font-mono text-[11px]">
+                      <p
+                        key={`${node.id}-${sig}`}
+                        className="text-foreground font-mono text-[11px] [overflow-wrap:anywhere]"
+                      >
                         • {sig}
                       </p>
                     ))}
                   </div>
                   {node.in_mirror_hall && (
                     <div className="mt-2 space-y-1">
-                      <div className="flex justify-between font-mono text-[10px] text-[var(--tone-purple)]">
+                      <div className="flex items-center justify-between gap-2 font-mono text-[10px] text-[var(--tone-violet)]">
                         <span>Endless Corridor 気づきゲージ</span>
-                        <span>{node.suspicion}%</span>
+                        <span className="tabular-nums">{node.suspicion}%</span>
                       </div>
-                      <div className="bg-muted h-1.5 w-full overflow-hidden rounded-full">
-                        <div className="h-full bg-[var(--tone-purple)]" style={{ width: `${node.suspicion}%` }} />
+                      <div className="bg-secondary h-1.5 w-full overflow-hidden rounded-[2px]">
+                        <div
+                          className="h-full bg-[var(--tone-violet)] transition-[width] duration-[160ms]"
+                          style={{ width: `${node.suspicion}%` }}
+                        />
                       </div>
                     </div>
                   )}
                   {node.revealed && node.cert_notes && (
-                    <p className="bg-muted/60 text-foreground/90 mt-2 rounded px-2 py-1 text-[11px]">
+                    <p className="bg-secondary text-foreground mt-2 rounded-[4px] px-2 py-1 text-[11px] [overflow-wrap:anywhere]">
                       CERT: {node.cert_notes}
                     </p>
                   )}
@@ -475,11 +493,11 @@ export function GameCommandRoom({
         </Card>
 
         {/* CENTER: Live Telemetry / AegisLoop Rules / Audit Chain */}
-        <Card className="lg:col-span-5">
+        <Card className="min-w-0 lg:col-span-5">
           <CardContent className="pt-4">
             <Tabs defaultValue="telemetry" className="space-y-3">
               <TabsList className="grid w-full grid-cols-3">
-                <TabsTrigger value="telemetry" className="text-xs">
+                <TabsTrigger value="telemetry" className="text-xs tabular-nums">
                   ライブログ ({run.logs.length})
                 </TabsTrigger>
                 <TabsTrigger value="aegis" className="text-xs">
@@ -490,52 +508,59 @@ export function GameCommandRoom({
                 </TabsTrigger>
               </TabsList>
 
-              <TabsContent value="telemetry" className="max-h-[470px] space-y-2 overflow-y-auto pr-1">
+              <TabsContent
+                value="telemetry"
+                className="max-h-[470px] [scrollbar-gutter:stable] space-y-2 overflow-y-auto pr-1"
+              >
                 {run.logs
                   .map((entry, seq) => ({ entry, seq }))
                   .reverse()
                   .map(({ entry, seq }) => (
                     <div
                       key={`log-${seq}-${entry.turn}-${entry.kind}`}
-                      className={`rounded-md border px-2.5 py-2 text-xs ${logBadgeTone(entry.severity)}`}
+                      className={`min-w-0 rounded-[6px] border px-2.5 py-2 text-xs ${logBadgeTone(entry.severity)}`}
                     >
-                      <div className="mb-0.5 flex items-center justify-between font-mono text-[10px] opacity-80">
+                      <div className="mb-0.5 flex flex-wrap items-center justify-between font-mono text-[10px] tabular-nums">
                         <span>
                           T{entry.turn} · {entry.kind.toUpperCase()}
                         </span>
                       </div>
-                      <p className="text-foreground leading-relaxed">{entry.message}</p>
+                      <p className="text-foreground leading-relaxed [overflow-wrap:anywhere]">{entry.message}</p>
                     </div>
                   ))}
               </TabsContent>
 
               <TabsContent value="aegis" className="space-y-3">
                 {run.last_rule_eval && (
-                  <div className="bg-card rounded-md border border-[var(--accent-brand)]/40 p-3 text-xs">
+                  <div className="border-input bg-card rounded-[6px] border border-l-2 border-l-[var(--accent-brand)] p-3 text-xs">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-semibold text-[var(--accent-brand)]">
+                      <span className="font-semibold text-[var(--accent-brand)] tabular-nums">
                         直近の closedloop.Evaluate 実評価（Turn {run.last_rule_eval.turn}）
                       </span>
-                      <span className="text-muted-foreground font-mono text-[10px]">
+                      <span className="text-muted-foreground font-mono text-[10px] tabular-nums">
                         sha256:{run.last_rule_eval.rule_sha256.slice(0, 12)}
                       </span>
                     </div>
-                    <div className="mt-2 grid grid-cols-4 gap-2 text-center font-mono tabular-nums">
-                      <div className="bg-muted/30 rounded border p-1.5">
+                    <div className="mt-2 grid grid-cols-2 gap-2 text-center font-mono tabular-nums sm:grid-cols-4">
+                      <div className="border-border bg-secondary rounded-[6px] border p-1.5">
                         <div className="text-muted-foreground text-[10px]">TP</div>
                         <div className="font-bold text-[var(--tone-green)]">{run.last_rule_eval.tp}</div>
                       </div>
-                      <div className="bg-muted/30 rounded border p-1.5">
+                      <div className="border-border bg-secondary rounded-[6px] border p-1.5">
                         <div className="text-muted-foreground text-[10px]">FP</div>
-                        <div className={`font-bold ${run.last_rule_eval.fp > 0 ? "text-[var(--tone-red)]" : "text-foreground"}`}>
+                        <div
+                          className={`font-bold ${
+                            run.last_rule_eval.fp > 0 ? "text-[var(--tone-red)]" : "text-foreground"
+                          }`}
+                        >
                           {run.last_rule_eval.fp}
                         </div>
                       </div>
-                      <div className="bg-muted/30 rounded border p-1.5">
+                      <div className="border-border bg-secondary rounded-[6px] border p-1.5">
                         <div className="text-muted-foreground text-[10px]">Precision</div>
                         <div className="font-bold">{formatRatioPct(run.last_rule_eval.precision)}</div>
                       </div>
-                      <div className="bg-muted/30 rounded border p-1.5">
+                      <div className="border-border bg-secondary rounded-[6px] border p-1.5">
                         <div className="text-muted-foreground text-[10px]">Recall</div>
                         <div className="font-bold">{formatRatioPct(run.last_rule_eval.recall)}</div>
                       </div>
@@ -549,17 +574,23 @@ export function GameCommandRoom({
                     return (
                       <div
                         key={cand.id}
-                        className={`rounded-lg border p-3 text-xs ${
-                          isActive ? "border-blue-500 bg-blue-950/20" : "border-border"
+                        className={`min-w-0 rounded-[8px] border p-3 text-xs ${
+                          isActive
+                            ? "border-input bg-secondary border-l-2 border-l-[var(--tone-blue)]"
+                            : "border-border bg-card"
                         }`}
                       >
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="space-y-0.5">
-                            <div className="flex items-center gap-1.5 font-semibold">
-                              <span>{cand.name}</span>
-                              {isActive && <Badge className="bg-blue-700 text-[10px] text-white">適用中</Badge>}
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-1.5 font-semibold">
+                              <span className="[overflow-wrap:anywhere]">{cand.name}</span>
+                              {isActive && (
+                                <Badge variant="outline" className={`text-[10px] ${GAME_TONE_BADGE.blue}`}>
+                                  適用中
+                                </Badge>
+                              )}
                             </div>
-                            <p className="text-muted-foreground">{cand.description}</p>
+                            <p className="text-muted-foreground [overflow-wrap:anywhere]">{cand.description}</p>
                           </div>
                           <Button
                             type="button"
@@ -571,15 +602,12 @@ export function GameCommandRoom({
                             {isActive ? "適用済" : "適用 (1AP)"}
                           </Button>
                         </div>
-                        <pre className="bg-muted/60 mt-2 overflow-x-auto rounded px-2 py-1 font-mono text-[11px]">
+                        <pre className="bg-secondary mt-2 overflow-x-auto rounded-[4px] px-2 py-1 font-mono text-[11px] [overflow-wrap:anywhere] whitespace-pre-wrap">
                           {cand.rule_summary}
                         </pre>
                         {cand.dry_run_preview && (
-                          <div className="mt-1.5 flex flex-wrap items-center gap-2 font-mono text-[11px]">
-                            <Badge
-                              variant="outline"
-                              className="bg-card border-[var(--tone-cyan)]/50 text-[var(--tone-cyan)]"
-                            >
+                          <div className="mt-1.5 flex flex-wrap items-center gap-2 font-mono text-[11px] tabular-nums">
+                            <Badge variant="outline" className={GAME_TONE_BADGE.blue}>
                               Dry-Run 試算: TP {cand.dry_run_preview.tp} / FP {cand.dry_run_preview.fp}
                             </Badge>
                             <span className="text-muted-foreground">
@@ -594,22 +622,31 @@ export function GameCommandRoom({
                 </div>
               </TabsContent>
 
-              <TabsContent value="audit" className="max-h-[470px] space-y-2 overflow-y-auto pr-1">
-                <div className="flex items-center justify-between rounded-md border px-3 py-2 text-xs">
+              <TabsContent
+                value="audit"
+                className="max-h-[470px] [scrollbar-gutter:stable] space-y-2 overflow-y-auto pr-1"
+              >
+                <div className="border-border bg-secondary flex flex-wrap items-center justify-between gap-2 rounded-[6px] border px-3 py-2 text-xs">
                   <span>ゲーム専用 SHA-256 監査ハッシュ連鎖</span>
-                  <Badge className={run.audit_chain_valid ? "bg-emerald-700 text-white" : "bg-red-700 text-white"}>
+                  <Badge
+                    variant="outline"
+                    className={run.audit_chain_valid ? GAME_TONE_BADGE.green : GAME_TONE_BADGE.red}
+                  >
                     {run.audit_chain_valid ? "CHAIN VERIFIED" : "CHAIN INVALID"}
                   </Badge>
                 </div>
                 {[...run.audit_chain].reverse().map((a) => (
-                  <div key={a.seq} className="rounded border px-2.5 py-2 font-mono text-[11px]">
-                    <div className="text-muted-foreground flex items-center justify-between">
-                      <span>
+                  <div
+                    key={a.seq}
+                    className="border-border bg-card min-w-0 rounded-[6px] border px-2.5 py-2 font-mono text-[11px]"
+                  >
+                    <div className="text-muted-foreground flex flex-wrap items-center justify-between gap-2 tabular-nums">
+                      <span className="min-w-0 [overflow-wrap:anywhere]">
                         #{a.seq} · T{a.turn} · {a.ice_level} · {a.action}
                       </span>
-                      <span>{a.hash.slice(0, 12)}</span>
+                      <span className="shrink-0">{a.hash.slice(0, 12)}</span>
                     </div>
-                    <p className="text-foreground mt-0.5 font-sans text-xs">{a.summary}</p>
+                    <p className="text-foreground mt-0.5 font-sans text-xs [overflow-wrap:anywhere]">{a.summary}</p>
                   </div>
                 ))}
               </TabsContent>
@@ -618,25 +655,17 @@ export function GameCommandRoom({
         </Card>
 
         {/* RIGHT: Command Deck + Canary + Copilot + Resolve */}
-        <Card className="lg:col-span-3">
+        <Card className="min-w-0 lg:col-span-3">
           <CardHeader className="pb-2">
             <CardTitle className="text-sm">コマンドデッキ</CardTitle>
-            <CardDescription className="font-mono text-xs">
+            <CardDescription className="font-mono text-xs [overflow-wrap:anywhere]">
               選択対象: {selectedNode ? `${selectedNode.name} (${selectedNode.kind})` : "未選択"}
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-3">
             {/* Node-targeted actions */}
             <div className="space-y-2">
-              {(
-                [
-                  { id: "cert_inspect", label: "CERT 調査", icon: Eye, desc: "真偽特定＋証拠 +15%" },
-                  { id: "shadow_mirror", label: "Mirror Hall 誘導", icon: Flame, desc: "偽廊下で流出0＆毎T証拠収集" },
-                  { id: "blue_ice_block", label: "BLUE ICE 遮断", icon: Shield, desc: "今ターンの流出を停止" },
-                  { id: "red_ice_revoke", label: "RED ICE 失効", icon: ShieldAlert, desc: "侵害セッション jti 即排除" },
-                  { id: "black_ice_kill", label: "BLACK ICE 隔離", icon: Skull, desc: "暴走タスク PGID SIGKILL" },
-                ] as const
-              ).map(({ id, label, icon: Icon, desc }) => {
+              {NODE_ACTIONS.map(({ id, label, icon: Icon, desc }) => {
                 const check = canRunNodeAction(id, run, selectedNode);
                 const cost = actionCost(id, run.equipped_modules);
                 return (
@@ -645,35 +674,35 @@ export function GameCommandRoom({
                     type="button"
                     variant={id === "red_ice_revoke" || id === "black_ice_kill" ? "destructive" : "outline"}
                     disabled={busy || !check.ok}
-                    onClick={() =>
-                      selectedNode && void execAction({ action: id, target_id: selectedNode.id })
-                    }
-                    className="h-auto w-full flex-col items-start gap-0.5 px-3 py-2 text-left"
+                    onClick={() => selectedNode && void execAction({ action: id, target_id: selectedNode.id })}
+                    className="h-auto w-full flex-col items-start gap-0.5 px-3 py-2 text-left whitespace-normal"
                     title={check.reason ?? desc}
                   >
-                    <div className="flex w-full items-center justify-between text-xs">
-                      <span className="flex items-center gap-1.5 font-semibold">
-                        <Icon className="size-3.5" />
-                        {label}
+                    <div className="flex w-full items-center justify-between gap-2 text-xs">
+                      <span className="flex min-w-0 items-center gap-1.5 font-semibold">
+                        <Icon className="size-3.5 shrink-0" aria-hidden="true" />
+                        <span className="[overflow-wrap:anywhere]">{label}</span>
                       </span>
-                      <Badge variant="secondary" className="font-mono text-[10px]">
+                      <Badge variant="secondary" className="shrink-0 font-mono text-[10px] tabular-nums">
                         {cost} AP
                       </Badge>
                     </div>
-                    <span className="text-[11px] font-normal opacity-80">{check.ok ? desc : check.reason}</span>
+                    <span className="text-muted-foreground text-[11px] font-normal [overflow-wrap:anywhere]">
+                      {check.ok ? desc : check.reason}
+                    </span>
                   </Button>
                 );
               })}
             </div>
 
             {/* Canary Deployment */}
-            <div className="space-y-2 rounded-md border p-2.5">
-              <div className="flex items-center justify-between text-xs">
+            <div className="border-border bg-card space-y-2 rounded-[6px] border p-2.5">
+              <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="flex items-center gap-1.5 font-semibold">
-                  <KeyRound className="size-3.5 text-[var(--tone-amber)]" />
+                  <KeyRound className="size-3.5 text-[var(--tone-amber)]" aria-hidden="true" />
                   Liminal Canary 設置
                 </span>
-                <span className="text-muted-foreground font-mono text-[10px]">
+                <span className="text-muted-foreground font-mono text-[10px] tabular-nums">
                   {run.deployed_canaries.length}/2
                 </span>
               </div>
@@ -686,13 +715,15 @@ export function GameCommandRoom({
                       key={route}
                       type="button"
                       disabled={deployed}
+                      aria-pressed={active}
                       onClick={() => setSelectedDecoy(route)}
-                      className={`rounded border px-2 py-0.5 font-mono text-[11px] ${decoyButtonClass(
+                      className={`inline-flex max-w-full items-center gap-1 rounded-[4px] border px-2 py-0.5 font-mono text-[11px] [overflow-wrap:anywhere] transition-colors ${decoyButtonClass(
                         deployed,
                         active,
                       )}`}
                     >
-                      {deployed ? `✓ ${route}` : route}
+                      {deployed && <Check className="size-3 shrink-0" aria-hidden="true" />}
+                      <span>{route}</span>
                     </button>
                   );
                 })}
@@ -703,11 +734,7 @@ export function GameCommandRoom({
                 variant="outline"
                 className="w-full text-xs"
                 disabled={
-                  busy ||
-                  run.phase !== "COMMAND" ||
-                  run.ap < 1 ||
-                  !selectedDecoy ||
-                  run.deployed_canaries.length >= 2
+                  busy || run.phase !== "COMMAND" || run.ap < 1 || !selectedDecoy || run.deployed_canaries.length >= 2
                 }
                 onClick={() => void execAction({ action: "deploy_canary", decoy_route: selectedDecoy })}
               >
@@ -716,22 +743,21 @@ export function GameCommandRoom({
             </div>
 
             {/* Copilot Note */}
-            <div className="border-border/80 bg-muted/30 rounded-md border p-2.5 text-xs">
+            <div className="border-border bg-secondary rounded-[6px] border p-2.5 text-xs">
               <div className="text-primary mb-1 flex items-center gap-1.5 font-semibold">
-                <ShieldCheck className="size-3.5" />
+                <ShieldCheck className="size-3.5 shrink-0" aria-hidden="true" />
                 Defense Copilot 通信
               </div>
-              <p className="text-muted-foreground leading-relaxed">{run.copilot_note}</p>
+              <p className="text-muted-foreground leading-relaxed [overflow-wrap:anywhere]">{run.copilot_note}</p>
             </div>
 
             {/* Enemy AI Taunt (Phase 3 / Mirror Hall reaction) */}
             {run.enemy_taunt && (
-              <div className="bg-card rounded-md border border-[var(--tone-red)]/50 p-2.5 text-xs">
+              <div className="border-input bg-card rounded-[6px] border border-l-2 border-l-[var(--tone-red)] p-2.5 text-xs">
                 <div className="mb-1 flex items-center gap-1.5 font-semibold text-[var(--tone-red)]">
-                  <AlertTriangle className="size-3.5" />
-                  敵 AI 通信（傍受）
+                  <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />敵 AI 通信（傍受）
                 </div>
-                <p className="text-foreground/90 leading-relaxed">{run.enemy_taunt}</p>
+                <p className="text-foreground leading-relaxed [overflow-wrap:anywhere]">{run.enemy_taunt}</p>
               </div>
             )}
 

@@ -1,8 +1,10 @@
 "use client";
 
 import * as React from "react";
+
 import { FolderInputIcon, Trash2Icon } from "lucide-react";
 import { useTranslations } from "next-intl";
+
 import {
   AlertDialog,
   AlertDialogAction,
@@ -35,16 +37,10 @@ import {
   FieldLegend,
   FieldSet,
 } from "@/components/ui/field";
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import type { DeleteTaskOptions, Task, TaskCategory } from "@/lib/types";
+
 import { UNCATEGORIZED_VALUE } from "./task-helpers";
 
 export const emptyDeleteOptions = (): DeleteTaskOptions => ({
@@ -64,8 +60,7 @@ export const deleteOptionKeys: (keyof DeleteTaskOptions)[] = [
 ];
 
 // DeleteOptionFields renders the「同时清理关联数据」checkbox block shared by the
-// single-task and bulk delete dialogs. idPrefix keeps the label/input ids unique when
-// several dialogs live in the same table.
+// single-task and bulk delete dialogs.
 export function DeleteOptionFields({
   idPrefix,
   options,
@@ -175,71 +170,119 @@ export function DeleteOptionFields({
   );
 }
 
+// Controlled single-task delete dialog lifted to TasksPage so rows don't mount 20 AlertDialog trees.
 export function DeleteTaskDialog({
   task,
+  onOpenChange,
   onDelete,
 }: {
-  task: Task;
+  task: Task | null;
+  onOpenChange: (open: boolean) => void;
   onDelete: (id: string, options: DeleteTaskOptions) => Promise<void>;
 }) {
   const t = useTranslations("tasksPage");
-  const [open, setOpen] = React.useState(false);
   const [deleting, setDeleting] = React.useState(false);
   const [options, setOptions] = React.useState<DeleteTaskOptions>(emptyDeleteOptions);
+  const taskId = task?.id;
+
+  React.useEffect(() => {
+    if (taskId) setOptions(emptyDeleteOptions());
+  }, [taskId]);
 
   const handleOpenChange = (next: boolean) => {
     if (deleting) return;
-    setOpen(next);
-    if (next) setOptions(emptyDeleteOptions());
+    onOpenChange(next);
   };
 
   const handleDelete = async () => {
+    if (!task) return;
     setDeleting(true);
     try {
       await onDelete(task.id, options);
-      setOpen(false);
+      onOpenChange(false);
     } finally {
       setDeleting(false);
     }
   };
 
   return (
-    <AlertDialog open={open} onOpenChange={handleOpenChange}>
-      <AlertDialogTrigger asChild>
-        <Button size="icon" variant="outline" aria-label={t("deleteDialog.aria")}>
-          <Trash2Icon className="text-destructive" />
-        </Button>
-      </AlertDialogTrigger>
+    <AlertDialog open={task !== null} onOpenChange={handleOpenChange}>
+      <AlertDialogContent>
+        {task && (
+          <>
+            <AlertDialogHeader>
+              <AlertDialogTitle>{t("deleteDialog.title", { id: task.id })}</AlertDialogTitle>
+              <AlertDialogDescription className="[overflow-wrap:anywhere]">
+                {task.description ? (
+                  <>
+                    「
+                    <span>{task.description.length > 80 ? `${task.description.slice(0, 80)}…` : task.description}</span>
+                    」{t("deleteDialog.descSuffix")}
+                  </>
+                ) : (
+                  t("deleteDialog.descNoTask")
+                )}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <DeleteOptionFields idPrefix={task.id} options={options} onOptionsChange={setOptions} disabled={deleting} />
+            <AlertDialogFooter>
+              <AlertDialogCancel disabled={deleting}>{t("deleteDialog.cancel")}</AlertDialogCancel>
+              <AlertDialogAction
+                variant="destructive"
+                disabled={deleting}
+                onClick={(event) => {
+                  event.preventDefault();
+                  void handleDelete();
+                }}
+              >
+                {deleting && <Spinner data-icon="inline-start" />}
+                {deleting ? t("deleteDialog.deleting") : t("deleteDialog.delete")}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </>
+        )}
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+}
+
+// Controlled single-task archive dialog lifted to TasksPage so rows don't mount 20 AlertDialog trees.
+export function SingleArchiveConfirmDialog({
+  task,
+  onOpenChange,
+  onConfirm,
+}: {
+  task: Task | null;
+  onOpenChange: (open: boolean) => void;
+  onConfirm: (task: Task) => Promise<void>;
+}) {
+  const t = useTranslations("tasksPage");
+  const [pending, setPending] = React.useState(false);
+
+  return (
+    <AlertDialog open={task !== null} onOpenChange={(next) => !pending && onOpenChange(next)}>
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>{t("deleteDialog.title", { id: task.id })}</AlertDialogTitle>
-          <AlertDialogDescription className="break-words">
-            {task.description ? (
-              <>
-                「
-                <span className="break-all">
-                  {task.description.length > 80 ? `${task.description.slice(0, 80)}…` : task.description}
-                </span>
-                」{t("deleteDialog.descSuffix")}
-              </>
-            ) : (
-              t("deleteDialog.descNoTask")
-            )}
+          <AlertDialogTitle>{t("archiveDialog.title", { count: 1 })}</AlertDialogTitle>
+          <AlertDialogDescription className="[overflow-wrap:anywhere]">
+            {t("archiveDialog.description")}
           </AlertDialogDescription>
         </AlertDialogHeader>
-        <DeleteOptionFields idPrefix={task.id} options={options} onOptionsChange={setOptions} disabled={deleting} />
         <AlertDialogFooter>
-          <AlertDialogCancel disabled={deleting}>{t("deleteDialog.cancel")}</AlertDialogCancel>
+          <AlertDialogCancel disabled={pending}>{t("archiveDialog.cancel")}</AlertDialogCancel>
           <AlertDialogAction
-            variant="destructive"
-            disabled={deleting}
+            disabled={pending || !task}
             onClick={(event) => {
               event.preventDefault();
-              void handleDelete();
+              if (!task) return;
+              setPending(true);
+              void onConfirm(task)
+                .then(() => onOpenChange(false))
+                .finally(() => setPending(false));
             }}
           >
-            {deleting && <Spinner data-icon="inline-start" />}
-            {deleting ? t("deleteDialog.deleting") : t("deleteDialog.delete")}
+            {pending && <Spinner data-icon="inline-start" />}
+            {t("archiveDialog.confirm")}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
@@ -247,9 +290,6 @@ export function DeleteTaskDialog({
   );
 }
 
-// BulkDeleteTasksDialog deletes every checked task with one shared set of cleanup options.
-// The backend has no batch endpoint, so deletion runs one task at a time (see deleteTasks)
-// and the button shows live progress.
 // MoveTasksCategoryDialog confirms a target before applying, so a mis-click on a
 // large selection cannot silently re-file every task. UNCATEGORIZED_VALUE stands
 // in for "no category" because Select rejects an empty string value.
@@ -326,6 +366,9 @@ export function MoveTasksCategoryDialog({
   );
 }
 
+// BulkDeleteTasksDialog deletes every checked task with one shared set of cleanup options.
+// The backend has no batch endpoint, so deletion runs one task at a time (see deleteTasks)
+// and the button shows live progress.
 export function BulkDeleteTasksDialog({
   ids,
   onDelete,
@@ -373,11 +416,13 @@ export function BulkDeleteTasksDialog({
         </AlertDialogHeader>
         <div className="text-muted-foreground flex flex-wrap gap-1 text-xs">
           {ids.slice(0, 30).map((id) => (
-            <code key={id} className="bg-muted rounded px-1.5 py-0.5 font-mono">
+            <code key={id} className="bg-muted rounded px-1.5 py-0.5 font-mono tabular-nums">
               #{id}
             </code>
           ))}
-          {ids.length > 30 && <span className="self-center">{t("bulkDelete.more", { count: ids.length })}</span>}
+          {ids.length > 30 && (
+            <span className="self-center tabular-nums">{t("bulkDelete.more", { count: ids.length })}</span>
+          )}
         </div>
         <DeleteOptionFields idPrefix="bulk" options={options} onOptionsChange={setOptions} disabled={deleting} />
         <AlertDialogFooter>
@@ -400,8 +445,3 @@ export function BulkDeleteTasksDialog({
     </AlertDialog>
   );
 }
-
-// CreateTaskSheet is the 新建任务 drawer. Its form state lives HERE, not in TasksPage: with
-// 描述/目标 held by the page component every keystroke re-rendered the whole task table
-// behind the drawer (plus its sticky column and 20 AlertDialog trees), which showed up as
-// input lag. Now typing only re-renders the drawer.

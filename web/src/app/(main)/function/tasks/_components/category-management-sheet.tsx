@@ -1,7 +1,9 @@
 "use client";
 
 import * as React from "react";
+
 import Link from "next/link";
+
 import {
   DndContext,
   type DragEndEvent,
@@ -14,49 +16,16 @@ import {
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
-import {
-  GripVerticalIcon,
-  PlusIcon,
-  SaveIcon,
-  TagsIcon,
-  Trash2Icon,
-} from "lucide-react";
+import { GripVerticalIcon, PlusIcon, SaveIcon, TagsIcon, Trash2Icon } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
+
 import { StatusBadge } from "@/components/status-badge";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
-import {
-  Empty,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyTitle,
-} from "@/components/ui/empty";
-import {
-  Field,
-  FieldDescription,
-  FieldGroup,
-  FieldLabel,
-} from "@/components/ui/field";
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import {
-  Item,
-  ItemActions,
-  ItemContent,
-  ItemDescription,
-  ItemGroup,
-  ItemMedia,
-  ItemTitle,
-} from "@/components/ui/item";
+import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemTitle } from "@/components/ui/item";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   Sheet,
@@ -99,12 +68,12 @@ export function CategoryDropTarget({
       className={cn(
         "min-w-0 rounded-md border border-transparent px-2.5 py-2 text-left transition-colors",
         selected ? "bg-accent text-accent-foreground" : "hover:bg-accent/50",
-        isOver && "border-primary bg-primary/10 text-foreground",
+        isOver && "bg-secondary text-foreground border-[var(--tone-blue)]",
       )}
       onClick={onSelect}
     >
-      <span className="block truncate font-medium text-sm">{name}</span>
-      <span className="block truncate text-muted-foreground text-xs">
+      <span className="block truncate text-sm font-medium">{name}</span>
+      <span className="text-muted-foreground block truncate text-xs tabular-nums">
         {isOver ? t("categoryManage.dropHint") : t("categoryManage.taskCount", { count })}
       </span>
     </button>
@@ -120,7 +89,7 @@ export function DraggableCategoryTask({ task, disabled, moving }: { task: Task; 
 
   return (
     <Item ref={setNodeRef} variant="outline" size="sm" className={cn(isDragging && "opacity-40")}>
-      <ItemMedia className="group-has-data-[slot=item-description]/item:self-center group-has-data-[slot=item-description]/item:translate-y-0">
+      <ItemMedia className="group-has-data-[slot=item-description]/item:translate-y-0 group-has-data-[slot=item-description]/item:self-center">
         {moving ? (
           <Spinner />
         ) : (
@@ -128,7 +97,7 @@ export function DraggableCategoryTask({ task, disabled, moving }: { task: Task; 
             type="button"
             size="icon-xs"
             variant="ghost"
-            className="touch-none cursor-grab active:cursor-grabbing"
+            className="cursor-grab touch-none active:cursor-grabbing"
             disabled={disabled}
             {...listeners}
             {...attributes}
@@ -145,7 +114,7 @@ export function DraggableCategoryTask({ task, disabled, moving }: { task: Task; 
             {task.name?.trim() || task.description || t("taskRef", { id: task.id })}
           </Link>
         </ItemTitle>
-        <ItemDescription className="line-clamp-1">
+        <ItemDescription className="line-clamp-1 tabular-nums">
           #{task.id} · {task.description}
         </ItemDescription>
       </ItemContent>
@@ -159,15 +128,15 @@ export function DraggableCategoryTask({ task, disabled, moving }: { task: Task; 
 export function CategoryTaskDragPreview({ task }: { task: Task }) {
   const t = useTranslations("tasksPage");
   return (
-    <Item variant="outline" size="sm" className="w-80 bg-background shadow-lg">
-      <ItemMedia className="group-has-data-[slot=item-description]/item:self-center group-has-data-[slot=item-description]/item:translate-y-0">
-        <GripVerticalIcon className="size-4 text-muted-foreground" />
+    <Item variant="outline" size="sm" className="bg-background w-80 shadow-lg">
+      <ItemMedia className="group-has-data-[slot=item-description]/item:translate-y-0 group-has-data-[slot=item-description]/item:self-center">
+        <GripVerticalIcon className="text-muted-foreground size-4" />
       </ItemMedia>
       <ItemContent className="min-w-0">
         <ItemTitle className="w-full min-w-0 truncate">
           {task.name?.trim() || task.description || t("taskRef", { id: task.id })}
         </ItemTitle>
-        <ItemDescription className="line-clamp-1">#{task.id}</ItemDescription>
+        <ItemDescription className="line-clamp-1 tabular-nums">#{task.id}</ItemDescription>
       </ItemContent>
     </Item>
   );
@@ -189,7 +158,7 @@ export function CategoryManagementSheet({
   const [selectedView, setSelectedView] = React.useState<CategoryManagementView>("new");
   const [draftName, setDraftName] = React.useState("");
   const [saving, setSaving] = React.useState(false);
-  const [deleteOpen, setDeleteOpen] = React.useState(false);
+  const [confirmingDelete, setConfirmingDelete] = React.useState(false);
   const [deleting, setDeleting] = React.useState(false);
   const [movingTaskID, setMovingTaskID] = React.useState<string | null>(null);
   const [activeTaskID, setActiveTaskID] = React.useState<string | null>(null);
@@ -201,6 +170,7 @@ export function CategoryManagementSheet({
 
   React.useEffect(() => {
     if (open && !wasOpen.current) {
+      setConfirmingDelete(false);
       const first = categories[0];
       if (first) {
         setSelectedView(first.id);
@@ -212,6 +182,9 @@ export function CategoryManagementSheet({
         setSelectedView("new");
         setDraftName("");
       }
+    }
+    if (!open) {
+      setConfirmingDelete(false);
     }
     wasOpen.current = open;
   }, [categories, open, tasks]);
@@ -235,16 +208,19 @@ export function CategoryManagementSheet({
   const selectCategory = (category: TaskCategory) => {
     setSelectedView(category.id);
     setDraftName(category.name);
+    setConfirmingDelete(false);
   };
 
   const selectUncategorized = () => {
     setSelectedView("uncategorized");
     setDraftName("");
+    setConfirmingDelete(false);
   };
 
   const startNew = () => {
     setSelectedView("new");
     setDraftName("");
+    setConfirmingDelete(false);
   };
 
   async function saveCategory() {
@@ -283,7 +259,7 @@ export function CategoryManagementSheet({
       if (next) selectCategory(next);
       else selectUncategorized();
       toast.success(t("categoryManage.deleted"));
-      setDeleteOpen(false);
+      setConfirmingDelete(false);
       onChanged();
     } catch (error) {
       toast.error(t("categoryManage.deleteFailed", { msg: (error as Error).message }));
@@ -333,138 +309,177 @@ export function CategoryManagementSheet({
     void moveTask(task, destination.slice("category:".length));
   }
 
-  const saveLabel = saving
-    ? t("categoryManage.saving")
-    : selectedView === "new"
-      ? t("categoryManage.create")
-      : t("categoryManage.save");
+  let saveLabel = t("categoryManage.save");
+  if (saving) saveLabel = t("categoryManage.saving");
+  else if (selectedView === "new") saveLabel = t("categoryManage.create");
 
   return (
-    <>
-      <Sheet open={open} onOpenChange={setOpen}>
-        <SheetTrigger asChild>
-          <Button size="sm" variant="outline">
-            <TagsIcon data-icon="inline-start" />
-            {t("categoryManage.trigger")}
-          </Button>
-        </SheetTrigger>
-        <SheetContent className="grid h-full w-full! max-w-none! grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 sm:w-[48rem]! sm:max-w-[48rem]!">
-          <SheetHeader className="border-b px-6 py-5">
-            <SheetTitle>{t("categoryManage.title")}</SheetTitle>
-            <SheetDescription>{t("categoryManage.description")}</SheetDescription>
-          </SheetHeader>
-          <DndContext
-            sensors={sensors}
-            onDragStart={handleDragStart}
-            onDragCancel={() => setActiveTaskID(null)}
-            onDragEnd={handleDragEnd}
-          >
-            <div className="grid min-h-0 overflow-y-auto lg:grid-cols-[15rem_minmax(0,1fr)] lg:overflow-hidden">
-              <div className="flex min-h-0 flex-col border-b p-3 lg:border-r lg:border-b-0">
-                <Button type="button" variant="outline" className="w-full" onClick={startNew}>
-                  <PlusIcon data-icon="inline-start" />
-                  {t("categoryManage.newCategory")}
-                </Button>
-                <ScrollArea className="mt-2 max-h-44 lg:max-h-none lg:flex-1">
-                  <div className="flex flex-col gap-1 pr-2">
+    <Sheet open={open} onOpenChange={setOpen}>
+      <SheetTrigger asChild>
+        <Button size="sm" variant="outline">
+          <TagsIcon data-icon="inline-start" />
+          {t("categoryManage.trigger")}
+        </Button>
+      </SheetTrigger>
+      <SheetContent className="grid h-full w-full grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 data-[side=right]:w-full data-[side=right]:sm:max-w-[48rem]">
+        <SheetHeader className="border-b px-6 py-5">
+          <SheetTitle>{t("categoryManage.title")}</SheetTitle>
+          <SheetDescription>{t("categoryManage.description")}</SheetDescription>
+        </SheetHeader>
+        <DndContext
+          sensors={sensors}
+          onDragStart={handleDragStart}
+          onDragCancel={() => setActiveTaskID(null)}
+          onDragEnd={handleDragEnd}
+        >
+          <div className="grid min-h-0 overflow-y-auto lg:grid-cols-[15rem_minmax(0,1fr)] lg:overflow-hidden">
+            <div className="flex min-h-0 flex-col border-b p-3 lg:border-r lg:border-b-0">
+              <Button type="button" variant="outline" className="w-full" onClick={startNew}>
+                <PlusIcon data-icon="inline-start" />
+                {t("categoryManage.newCategory")}
+              </Button>
+              <ScrollArea className="mt-2 max-h-44 lg:max-h-none lg:flex-1">
+                <div className="flex flex-col gap-1 pr-2">
+                  <CategoryDropTarget
+                    value="uncategorized"
+                    name={t("categoryManage.uncategorized")}
+                    count={uncategorizedCount}
+                    selected={selectedView === "uncategorized"}
+                    disabled={movingTaskID != null}
+                    onSelect={selectUncategorized}
+                  />
+                  {categories.map((category) => (
                     <CategoryDropTarget
-                      value="uncategorized"
-                      name={t("categoryManage.uncategorized")}
-                      count={uncategorizedCount}
-                      selected={selectedView === "uncategorized"}
+                      key={category.id}
+                      value={String(category.id)}
+                      name={category.name}
+                      count={category.task_count}
+                      selected={selectedView === category.id}
                       disabled={movingTaskID != null}
-                      onSelect={selectUncategorized}
+                      onSelect={() => selectCategory(category)}
                     />
-                    {categories.map((category) => (
-                      <CategoryDropTarget
-                        key={category.id}
-                        value={String(category.id)}
-                        name={category.name}
-                        count={category.task_count}
-                        selected={selectedView === category.id}
-                        disabled={movingTaskID != null}
-                        onSelect={() => selectCategory(category)}
-                      />
-                    ))}
-                  </div>
-                </ScrollArea>
-              </div>
-              <ScrollArea className="min-h-0">
-                <FieldGroup className="p-6">
-                  {selectedView !== "uncategorized" && (
-                    <Field>
-                      <FieldLabel htmlFor="task-category-name">{t("categoryManage.nameLabel")}</FieldLabel>
-                      <Input
-                        id="task-category-name"
-                        value={draftName}
-                        onChange={(event) => setDraftName(event.target.value)}
-                        placeholder={t("categoryManage.namePlaceholder")}
-                        maxLength={80}
-                        onKeyDown={(event) => {
-                          if (event.key === "Enter") void saveCategory();
-                        }}
-                      />
-                      <FieldDescription>
-                        {selectedCategory
-                          ? t("categoryManage.renameHint", { count: selectedCategory.task_count })
-                          : t("categoryManage.createHint")}
-                      </FieldDescription>
-                    </Field>
-                  )}
-                  {selectedView !== "new" && (
-                    <Field>
-                      <div className="flex flex-wrap items-end justify-between gap-2">
-                        <div className="flex min-w-0 flex-col gap-1">
-                          <FieldLabel>
-                            {selectedCategory
-                              ? t("categoryManage.categoryTasks")
-                              : t("categoryManage.uncategorizedTasks")}
-                          </FieldLabel>
-                          <FieldDescription>
-                            {selectedCategory
-                              ? t("categoryManage.categoryTaskCount", { count: visibleTasks.length })
-                              : t("categoryManage.uncategorizedTaskCount", { count: visibleTasks.length })}
-                          </FieldDescription>
-                        </div>
-                      </div>
-                      {visibleTasks.length === 0 ? (
-                        <Empty className="min-h-36 border">
-                          <EmptyHeader>
-                            <EmptyTitle>
-                              {selectedCategory
-                                ? t("categoryManage.emptyCategoryTitle")
-                                : t("categoryManage.emptyUncategorizedTitle")}
-                            </EmptyTitle>
-                            <EmptyDescription>{t("categoryManage.emptyDescription")}</EmptyDescription>
-                          </EmptyHeader>
-                        </Empty>
-                      ) : (
-                        <ItemGroup className="gap-2">
-                          {visibleTasks.map((task) => (
-                            <DraggableCategoryTask
-                              key={task.id}
-                              task={task}
-                              moving={movingTaskID === task.id}
-                              disabled={movingTaskID != null}
-                            />
-                          ))}
-                        </ItemGroup>
-                      )}
-                    </Field>
-                  )}
-                </FieldGroup>
+                  ))}
+                </div>
               </ScrollArea>
             </div>
-            <DragOverlay>{activeTask ? <CategoryTaskDragPreview task={activeTask} /> : null}</DragOverlay>
-          </DndContext>
-          <SheetFooter className="border-t px-6 py-4 sm:flex-row sm:items-center">
-            {selectedCategory && (
+            <ScrollArea className="min-h-0">
+              <FieldGroup className="p-6">
+                {selectedView !== "uncategorized" && (
+                  <Field>
+                    <FieldLabel htmlFor="task-category-name">{t("categoryManage.nameLabel")}</FieldLabel>
+                    <Input
+                      id="task-category-name"
+                      value={draftName}
+                      onChange={(event) => setDraftName(event.target.value)}
+                      placeholder={t("categoryManage.namePlaceholder")}
+                      maxLength={80}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") void saveCategory();
+                      }}
+                    />
+                    <FieldDescription>
+                      {selectedCategory
+                        ? t("categoryManage.renameHint", { count: selectedCategory.task_count })
+                        : t("categoryManage.createHint")}
+                    </FieldDescription>
+                  </Field>
+                )}
+                {selectedView !== "new" && (
+                  <Field>
+                    <div className="flex flex-wrap items-end justify-between gap-2">
+                      <div className="flex min-w-0 flex-col gap-1">
+                        <FieldLabel>
+                          {selectedCategory
+                            ? t("categoryManage.categoryTasks")
+                            : t("categoryManage.uncategorizedTasks")}
+                        </FieldLabel>
+                        <FieldDescription className="tabular-nums">
+                          {selectedCategory
+                            ? t("categoryManage.categoryTaskCount", { count: visibleTasks.length })
+                            : t("categoryManage.uncategorizedTaskCount", { count: visibleTasks.length })}
+                        </FieldDescription>
+                      </div>
+                    </div>
+                    {visibleTasks.length === 0 ? (
+                      <Empty className="min-h-36 border">
+                        <EmptyHeader>
+                          <EmptyTitle>
+                            {selectedCategory
+                              ? t("categoryManage.emptyCategoryTitle")
+                              : t("categoryManage.emptyUncategorizedTitle")}
+                          </EmptyTitle>
+                          <EmptyDescription>{t("categoryManage.emptyDescription")}</EmptyDescription>
+                        </EmptyHeader>
+                      </Empty>
+                    ) : (
+                      <ItemGroup className="gap-2">
+                        {visibleTasks.map((task) => (
+                          <DraggableCategoryTask
+                            key={task.id}
+                            task={task}
+                            moving={movingTaskID === task.id}
+                            disabled={movingTaskID != null}
+                          />
+                        ))}
+                      </ItemGroup>
+                    )}
+                  </Field>
+                )}
+              </FieldGroup>
+            </ScrollArea>
+          </div>
+          <DragOverlay>{activeTask ? <CategoryTaskDragPreview task={activeTask} /> : null}</DragOverlay>
+        </DndContext>
+        <div className="border-t">
+          {/* Inline two-step confirmation keeps deletion inside the sheet without nesting an AlertDialog. */}
+          {confirmingDelete && selectedCategory && (
+            <div
+              role="alert"
+              className="border-border bg-card flex flex-col gap-2 border-b border-l-2 border-l-[var(--tone-red)] px-6 py-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-semibold [overflow-wrap:anywhere] text-[var(--tone-red)]">
+                    {t("categoryManage.deleteTitle", {
+                      name: selectedCategory.name || t("categoryManage.unnamedCategory"),
+                    })}
+                  </p>
+                  <p className="text-muted-foreground mt-0.5 text-xs [overflow-wrap:anywhere]">
+                    {t("categoryManage.deleteDescription", { count: selectedCategory.task_count })}
+                  </p>
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={deleting}
+                    onClick={() => setConfirmingDelete(false)}
+                  >
+                    {t("categoryManage.deleteCancel")}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="destructive"
+                    disabled={deleting}
+                    onClick={() => void deleteCategory()}
+                  >
+                    {deleting && <Spinner data-icon="inline-start" />}
+                    {deleting ? t("categoryManage.deleting") : t("categoryManage.deleteConfirm")}
+                  </Button>
+                </div>
+              </div>
+            </div>
+          )}
+          <SheetFooter className="px-6 py-4 sm:flex-row sm:items-center">
+            {selectedCategory && !confirmingDelete && (
               <Button
                 type="button"
                 variant="destructive"
                 className="sm:mr-auto"
                 disabled={saving || deleting}
-                onClick={() => setDeleteOpen(true)}
+                onClick={() => setConfirmingDelete(true)}
               >
                 <Trash2Icon data-icon="inline-start" />
                 {t("categoryManage.deleteCategory")}
@@ -484,36 +499,8 @@ export function CategoryManagementSheet({
               </Button>
             )}
           </SheetFooter>
-        </SheetContent>
-      </Sheet>
-      <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {t("categoryManage.deleteTitle", {
-                name: selectedCategory?.name || t("categoryManage.unnamedCategory"),
-              })}
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              {t("categoryManage.deleteDescription", { count: selectedCategory?.task_count ?? 0 })}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={deleting}>{t("categoryManage.deleteCancel")}</AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              disabled={deleting}
-              onClick={(event) => {
-                event.preventDefault();
-                void deleteCategory();
-              }}
-            >
-              {deleting && <Spinner data-icon="inline-start" />}
-              {deleting ? t("categoryManage.deleting") : t("categoryManage.deleteConfirm")}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-    </>
+        </div>
+      </SheetContent>
+    </Sheet>
   );
 }

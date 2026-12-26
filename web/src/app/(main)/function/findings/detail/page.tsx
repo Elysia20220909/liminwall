@@ -3,9 +3,9 @@
 import * as React from "react";
 
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 
-import { ArrowLeftIcon, ArrowUpRightIcon, ShieldAlertIcon } from "lucide-react";
+import { ArrowLeftIcon, ArrowUpRightIcon, CpuIcon, ShieldAlertIcon, ShieldCheckIcon } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
 
@@ -24,9 +24,11 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger } from "@
 import { Separator } from "@/components/ui/separator";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { DATE_LOCALE } from "@/i18n/config";
-import { api } from "@/lib/api";
+import { api, HttpError } from "@/lib/api";
+import { fmtDateTime } from "@/lib/format";
+import { toneClasses, toneDot } from "@/lib/status";
 import type { Finding, FindingStatus, Severity } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
 import { FindingLineageView } from "./lineage";
 
@@ -42,9 +44,14 @@ const FINDING_STATUSES: FindingStatus[] = [
   "duplicate",
   "risk_accepted",
 ];
+const DETAIL_TABS = ["overview", "defense", "investigation", "lineage"] as const;
+type DetailTab = (typeof DETAIL_TABS)[number];
 
-function fmtTime(ts: string) {
-  return new Date(ts).toLocaleString(DATE_LOCALE);
+function parseDetailTab(raw: string | null): DetailTab {
+  if (raw && (DETAIL_TABS as readonly string[]).includes(raw)) {
+    return raw as DetailTab;
+  }
+  return "overview";
 }
 
 // FieldRow is one label/value line in the right-hand status panel.
@@ -58,32 +65,63 @@ function FieldRow({ label, children }: { label: string; children: React.ReactNod
 }
 
 function FindingDetailInner() {
+  const router = useRouter();
+  const pathname = usePathname();
   const searchParams = useSearchParams();
   const id = searchParams.get("id") ?? "";
   const contextTaskId = searchParams.get("context_task") ?? "";
+  const urlTab = parseDetailTab(searchParams.get("tab"));
   const [finding, setFinding] = React.useState<Finding | null>(null);
   const [loaded, setLoaded] = React.useState(false);
-  const [tab, setTab] = React.useState(
-    ["defense", "investigation"].includes(searchParams.get("tab") ?? "")
-      ? (searchParams.get("tab") ?? "overview")
-      : "overview",
-  );
+  const [loadError, setLoadError] = React.useState("");
+  const [tab, setTab] = React.useState<DetailTab>(urlTab);
   const t = useTranslations("findings");
   const tPurple = useTranslations("purple");
   const tInvestigation = useTranslations("investigation");
   const tStatus = useTranslations("status");
 
+  React.useEffect(() => {
+    setTab(urlTab);
+  }, [urlTab]);
+
+  const handleTabChange = React.useCallback(
+    (nextRaw: string) => {
+      const next = parseDetailTab(nextRaw);
+      setTab(next);
+      const params = new URLSearchParams(searchParams.toString());
+      if (next === "overview") params.delete("tab");
+      else params.set("tab", next);
+      const qs = params.toString();
+      router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+    },
+    [pathname, router, searchParams],
+  );
+
   const load = React.useCallback(() => {
     if (!id) {
+      setFinding(null);
+      setLoadError("");
       setLoaded(true);
       return;
     }
+    setLoadError("");
     api
       .getFinding(id, contextTaskId || undefined)
-      .then((f) => setFinding(f))
-      .catch(() => setFinding(null))
+      .then((f) => {
+        setFinding(f);
+        setLoadError("");
+      })
+      .catch((error: unknown) => {
+        if (error instanceof HttpError && error.status === 404) {
+          setFinding(null);
+          setLoadError("");
+          return;
+        }
+        setLoadError((error as Error).message || "Unknown error");
+      })
       .finally(() => setLoaded(true));
   }, [contextTaskId, id]);
+
   React.useEffect(() => {
     load();
   }, [load]);
@@ -123,13 +161,28 @@ function FindingDetailInner() {
   );
 
   if (!finding) {
+    const retryLabel = t.has("common.retry") ? t("common.retry") : "再試行";
+    const loadErrorText = t.has("detail.loadError")
+      ? t("detail.loadError", { error: loadError })
+      : `脆弱性の詳細を読み込めませんでした：${loadError}`;
     return (
-      <div className="flex flex-1 flex-col items-center justify-center gap-3 p-10 text-center">
-        <p className="text-muted-foreground">{loaded ? t("detail.notFound", { id }) : t("common.loading")}</p>
+      <div className="mx-auto flex w-full max-w-2xl flex-1 flex-col items-center justify-center gap-4 p-10 text-center">
+        {loadError ? (
+          <Alert variant="destructive" className="text-left">
+            <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+              <span>{loadErrorText}</span>
+              <Button variant="outline" size="sm" onClick={load}>
+                {retryLabel}
+              </Button>
+            </AlertDescription>
+          </Alert>
+        ) : (
+          <p className="text-muted-foreground">{loaded ? t("detail.notFound", { id }) : t("common.loading")}</p>
+        )}
         {loaded && (
           <Button asChild variant="outline">
             <Link href="/function/findings">
-              <ArrowLeftIcon /> {t("detail.back")}
+              <ArrowLeftIcon aria-hidden="true" /> {t("detail.back")}
             </Link>
           </Button>
         )}
@@ -138,23 +191,28 @@ function FindingDetailInner() {
   }
 
   const title = (finding.name ?? "") || finding.vulnclass || t("table.unclassified");
+  const primaryEvidenceBadge = t.has("detail.primaryEvidenceBadge") ? t("detail.primaryEvidenceBadge") : "一次証跡";
+  const aiAnalysisBadge = t.has("detail.aiAnalysisBadge") ? t("detail.aiAnalysisBadge") : "要約・分析";
+  const reportStaleBadge = t.has("detail.reportStaleBadge") ? t("detail.reportStaleBadge") : "要更新";
 
   return (
-    <Tabs value={tab} onValueChange={setTab} className="flex flex-1 flex-col gap-0">
+    <Tabs value={tab} onValueChange={handleTabChange} className="flex flex-1 flex-col gap-0">
       {/* Sticky header */}
-      <header className="bg-background sticky top-0 z-10 flex flex-col gap-2 border-b px-4 py-2.5 lg:px-6">
+      <header className="bg-background border-border sticky top-0 z-10 flex flex-col gap-2 border-b px-4 py-2.5 lg:px-6">
         <div className="flex flex-wrap items-center gap-2">
           <SidebarTrigger className="-ml-1" />
           <Button asChild variant="ghost" size="icon" className="size-7">
-            <Link href="/function/findings">
-              <ArrowLeftIcon />
+            <Link href="/function/findings" aria-label={t("detail.back")} title={t("detail.back")}>
+              <ArrowLeftIcon aria-hidden="true" />
             </Link>
           </Button>
-          <ShieldAlertIcon className="text-muted-foreground size-4" />
+          <ShieldAlertIcon className="text-muted-foreground size-4 shrink-0" aria-hidden="true" />
           <h1 className="max-w-md truncate text-sm font-semibold" title={title}>
             {title}
           </h1>
-          <code className="bg-muted text-muted-foreground rounded px-1.5 py-0.5 font-mono text-xs">#{finding.id}</code>
+          <code className="bg-secondary text-muted-foreground border-border rounded-[4px] border px-1.5 py-0.5 font-mono text-xs tabular-nums">
+            #{finding.id}
+          </code>
           <Separator orientation="vertical" className="mx-1 h-4" />
           <StatusBadge domain="severity" value={finding.severity} dot />
           <StatusBadge domain="finding" value={finding.status} dot />
@@ -170,47 +228,65 @@ function FindingDetailInner() {
         </TabsList>
       </header>
 
-      {/* Tab content */}
-      <div className="flex-1 p-4 lg:p-6">
+      {/* Unified container width across all tabs to prevent horizontal jump */}
+      <div className="mx-auto w-full max-w-6xl flex-1 p-4 lg:p-6">
+        {loadError ? (
+          <Alert variant="destructive" className="mb-4">
+            <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+              <span>
+                {t.has("detail.loadError")
+                  ? t("detail.loadError", { error: loadError })
+                  : `脆弱性の詳細を読み込めませんでした：${loadError}`}
+              </span>
+              <Button variant="outline" size="sm" onClick={load}>
+                {t.has("common.retry") ? t("common.retry") : "再試行"}
+              </Button>
+            </AlertDescription>
+          </Alert>
+        ) : null}
+
         <TabsContent value="defense" className="mt-0">
           <FindingDefensePanel
             key={id}
             findingId={id}
             readOnly={finding.inherited}
-            onOpenRetest={() => setTab("overview")}
+            onOpenRetest={() => handleTabChange("overview")}
           />
         </TabsContent>
+
         <TabsContent value="investigation" className="mt-0">
           <FindingInvestigationPanel
             key={id}
             findingId={id}
             readOnly={finding.inherited}
-            onOpenDefense={() => setTab("defense")}
+            onOpenDefense={() => handleTabChange("defense")}
           />
         </TabsContent>
-        {/* 概览：左（摘要 + 证据）/ 右（状态区） */}
+
+        {/* Overview: left (Primary Evidence + Retest + Analysis Summary/Report) / right (Status panel) */}
         <TabsContent value="overview" className="mt-0">
           <div className="grid gap-4 lg:grid-cols-3">
-            {/* 左栏 */}
-            <div className="flex flex-col gap-4 lg:col-span-2">
-              <Card>
-                <CardHeader>
-                  <CardTitle className="text-sm">{t("detail.summary")}</CardTitle>
-                </CardHeader>
-                <CardContent>
-                  <p className="text-sm leading-relaxed whitespace-pre-wrap">
-                    {finding.summary || t("detail.summaryEmpty")}
-                  </p>
-                </CardContent>
-              </Card>
-              <FindingRetestPanel key={id} findingId={id} readOnly={finding.inherited} onCompleted={load} />
-              <Card>
-                <CardHeader>
-                  <CardTitle className="text-sm">{t("detail.evidence")}</CardTitle>
+            <div className="flex min-w-0 flex-col gap-4 lg:col-span-2">
+              {/* Primary evidence: PoC / raw artifact */}
+              <Card className="border-l-2 border-l-[var(--tone-green)]">
+                <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+                  <CardTitle className="flex items-center gap-2 text-sm">
+                    <ShieldCheckIcon className="size-4 text-[var(--tone-green)]" aria-hidden="true" />
+                    {t("detail.evidence")}
+                  </CardTitle>
+                  <span
+                    className={cn(
+                      "inline-flex items-center gap-1.5 rounded-[4px] border px-2 py-0.5 font-mono text-[11px] font-semibold",
+                      toneClasses.green,
+                    )}
+                  >
+                    <span className={cn("size-1.5 shrink-0", toneDot.green)} aria-hidden="true" />
+                    {primaryEvidenceBadge}
+                  </span>
                 </CardHeader>
                 <CardContent>
                   {finding.evidence ? (
-                    <pre className="bg-muted max-h-[46vh] overflow-auto rounded-md px-3 py-2 font-mono text-xs whitespace-pre-wrap">
+                    <pre className="border-border bg-secondary max-h-[46vh] overflow-auto rounded-[6px] border px-3 py-2 font-mono text-xs [overflow-wrap:anywhere] whitespace-pre-wrap">
                       {finding.evidence}
                     </pre>
                   ) : (
@@ -218,6 +294,8 @@ function FindingDetailInner() {
                   )}
                 </CardContent>
               </Card>
+
+              {/* Primary evidence: immutable bound HTTP traffic snapshots */}
               <FindingTrafficPanel
                 key={id}
                 findingId={id}
@@ -225,20 +303,79 @@ function FindingDetailInner() {
                 readOnly={finding.inherited}
                 onChanged={load}
               />
-              {/* 证据下方：详细报告(Markdown 渲染) */}
-              <Card>
-                <CardHeader className="flex-row items-center justify-between">
-                  <CardTitle className="text-sm">{t("table.detailReport")}</CardTitle>
-                  {finding.report && <CopyButton text={finding.report} successMessage={t("table.reportCopied")} />}
+
+              {/* Retest workflow (sole Primary CTA on Overview tab) */}
+              <FindingRetestPanel
+                key={id}
+                findingId={id}
+                findingName={title}
+                readOnly={finding.inherited}
+                onCompleted={load}
+              />
+
+              {/* AI / Analytical summary */}
+              <Card className="border-l-2 border-l-[var(--tone-blue)]">
+                <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+                  <CardTitle className="flex items-center gap-2 text-sm">
+                    <CpuIcon className="size-4 text-[var(--tone-blue)]" aria-hidden="true" />
+                    {t("detail.summary")}
+                  </CardTitle>
+                  <span
+                    className={cn(
+                      "inline-flex items-center gap-1.5 rounded-[4px] border px-2 py-0.5 font-mono text-[11px] font-semibold",
+                      toneClasses.blue,
+                    )}
+                  >
+                    <span className={cn("size-1.5 shrink-0", toneDot.blue)} aria-hidden="true" />
+                    {aiAnalysisBadge}
+                  </span>
                 </CardHeader>
                 <CardContent>
+                  <p className="text-sm leading-relaxed [overflow-wrap:anywhere] whitespace-pre-wrap">
+                    {finding.summary || t("detail.summaryEmpty")}
+                  </p>
+                </CardContent>
+              </Card>
+
+              {/* Detailed Markdown report — amber rail when stale */}
+              <Card
+                className={
+                  finding.report_stale
+                    ? "border-l-2 border-l-[var(--tone-amber)]"
+                    : "border-l-2 border-l-[var(--tone-blue)]"
+                }
+              >
+                <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <CardTitle className="text-sm">{t("table.detailReport")}</CardTitle>
+                    {finding.report_stale ? (
+                      <StatusBadge domain="freshness" value="stale" label={reportStaleBadge} dot />
+                    ) : (
+                      <span
+                        className={cn(
+                          "inline-flex items-center gap-1.5 rounded-[4px] border px-2 py-0.5 font-mono text-[11px] font-semibold",
+                          toneClasses.blue,
+                        )}
+                      >
+                        <span className={cn("size-1.5 shrink-0", toneDot.blue)} aria-hidden="true" />
+                        {aiAnalysisBadge}
+                      </span>
+                    )}
+                  </div>
+                  {finding.report ? (
+                    <CopyButton text={finding.report} successMessage={t("table.reportCopied")} />
+                  ) : null}
+                </CardHeader>
+                <CardContent className="space-y-3">
                   {finding.report_stale ? (
-                    <Alert>
+                    <Alert className="border-l-2 border-l-[var(--tone-amber)]">
                       <AlertDescription>{t("detail.reportStale")}</AlertDescription>
                     </Alert>
                   ) : null}
                   {finding.report ? (
-                    <Markdown text={finding.report} />
+                    <div className="min-w-0 [&_pre]:font-mono [&_pre]:[overflow-wrap:anywhere] [&_pre]:whitespace-pre-wrap">
+                      <Markdown text={finding.report} />
+                    </div>
                   ) : (
                     <p className="text-muted-foreground text-sm">{t("table.reportEmpty")}</p>
                   )}
@@ -246,26 +383,28 @@ function FindingDetailInner() {
               </Card>
             </div>
 
-            {/* 右栏：状态区 */}
+            {/* Right column: status & metadata */}
             <Card className="h-fit lg:sticky lg:top-24">
               <CardHeader>
                 <CardTitle className="text-sm">{t("detail.statusTitle")}</CardTitle>
               </CardHeader>
-              <CardContent className="divide-y">
-                {/* 漏洞 ID */}
+              <CardContent className="divide-border divide-y">
                 <FieldRow label={t("detail.fieldId")}>
-                  <code className="bg-muted text-muted-foreground rounded px-1.5 py-0.5 font-mono text-xs">
+                  <code className="bg-secondary text-muted-foreground border-border rounded-[4px] border px-1.5 py-0.5 font-mono text-xs tabular-nums">
                     #{finding.id}
                   </code>
                 </FieldRow>
 
-                {/* 严重等级 */}
                 <FieldRow label={t("detail.fieldSeverity")}>
                   {finding.inherited ? (
                     <StatusBadge domain="severity" value={finding.severity} dot />
                   ) : (
-                    <Select value={finding.severity} onValueChange={(v) => changeSeverity(v as Severity)}>
-                      <SelectTrigger size="sm" className="h-7 w-auto border-none px-1 shadow-none focus-visible:ring-0">
+                    <Select value={finding.severity} onValueChange={(v) => void changeSeverity(v as Severity)}>
+                      <SelectTrigger
+                        size="sm"
+                        aria-label={t("detail.fieldSeverity")}
+                        className="h-7 w-auto border-transparent px-1 shadow-none"
+                      >
                         <StatusBadge domain="severity" value={finding.severity} dot />
                       </SelectTrigger>
                       <SelectContent position="popper" align="end">
@@ -281,13 +420,16 @@ function FindingDetailInner() {
                   )}
                 </FieldRow>
 
-                {/* 处理状态 */}
                 <FieldRow label={t("detail.fieldStatus")}>
                   {finding.inherited ? (
                     <StatusBadge domain="finding" value={finding.status} dot />
                   ) : (
-                    <Select value={finding.status} onValueChange={(v) => changeStatus(v as FindingStatus)}>
-                      <SelectTrigger size="sm" className="h-7 w-auto border-none px-1 shadow-none focus-visible:ring-0">
+                    <Select value={finding.status} onValueChange={(v) => void changeStatus(v as FindingStatus)}>
+                      <SelectTrigger
+                        size="sm"
+                        aria-label={t("detail.fieldStatus")}
+                        className="h-7 w-auto border-transparent px-1 shadow-none"
+                      >
                         <StatusBadge domain="finding" value={finding.status} dot />
                       </SelectTrigger>
                       <SelectContent position="popper" align="end">
@@ -303,23 +445,23 @@ function FindingDetailInner() {
                   )}
                 </FieldRow>
 
-                {/* 漏洞类型 */}
                 <FieldRow label={t("detail.fieldType")}>
                   {finding.vulnclass ? (
-                    <code className="bg-muted rounded px-1.5 py-0.5 font-mono text-xs">{finding.vulnclass}</code>
+                    <code className="bg-secondary border-border rounded-[4px] border px-1.5 py-0.5 font-mono text-xs [overflow-wrap:anywhere]">
+                      {finding.vulnclass}
+                    </code>
                   ) : (
                     <span className="text-muted-foreground">—</span>
                   )}
                 </FieldRow>
 
-                {/* 涉及资产 */}
                 <FieldRow label={t("detail.fieldAssets")}>
                   {finding.assets && finding.assets.length > 0 ? (
                     <div className="flex flex-wrap justify-end gap-1">
                       {finding.assets.map((a) => (
                         <code
                           key={a.id}
-                          className="bg-muted max-w-[16rem] truncate rounded px-1.5 py-0.5 font-mono text-xs"
+                          className="bg-secondary border-border max-w-[16rem] truncate rounded-[4px] border px-1.5 py-0.5 font-mono text-xs"
                           title={`${a.type} · ${a.label}`}
                         >
                           {a.label}
@@ -331,7 +473,6 @@ function FindingDetailInner() {
                   )}
                 </FieldRow>
 
-                {/* 所属任务 */}
                 <FieldRow label={t("detail.fieldTask")}>
                   {finding.task_id ? (
                     <Link
@@ -340,23 +481,21 @@ function FindingDetailInner() {
                       title={finding.task_description}
                     >
                       <span className="truncate">{(finding.task_description ?? "") || `#${finding.task_id}`}</span>
-                      <ArrowUpRightIcon className="size-3 shrink-0" />
+                      <ArrowUpRightIcon className="size-3 shrink-0" aria-hidden="true" />
                     </Link>
                   ) : (
                     <span className="text-muted-foreground">{t("detail.taskDeleted")}</span>
                   )}
                 </FieldRow>
 
-                {/* 发现时间 */}
                 <FieldRow label={t("detail.fieldTime")}>
-                  <span className="tabular-nums">{fmtTime(finding.ts)}</span>
+                  <span className="font-mono text-xs tabular-nums">{fmtDateTime(finding.ts)}</span>
                 </FieldRow>
               </CardContent>
             </Card>
           </div>
         </TabsContent>
 
-        {/* 链路图：从任务初始节点回溯到本漏洞节点的攻击链路 */}
         <TabsContent value="lineage" className="mt-0">
           <FindingLineageView findingId={finding.id} />
         </TabsContent>

@@ -1,18 +1,11 @@
-import { useTranslations } from "next-intl";
-import { Select } from "@/components/ui/select";
-import { type SortDirection } from "@/lib/sort-preference";
-import type {
-  ChatAttachment,
-  DeleteTaskResult,
-  Task,
-  TaskStatus,
-} from "@/lib/types";
+import type { useTranslations } from "next-intl";
 
-export function fmtBytes(n: number): string {
-  if (n >= 1 << 20) return `${(n / (1 << 20)).toFixed(1)} MB`;
-  if (n >= 1 << 10) return `${(n / (1 << 10)).toFixed(1)} KB`;
-  return `${n} B`;
-}
+import { fmtBytes as formatBytes, fmtDateTime as formatDateTime, fmtTokens as formatTokens } from "@/lib/format";
+import type { SortDirection } from "@/lib/sort-preference";
+import type { ChatAttachment, DeleteTaskResult, Task, TaskStatus } from "@/lib/types";
+
+export const fmtBytes = formatBytes;
+export const fmtTokens = formatTokens;
 
 // appendUploads folds newly-uploaded files' ABSOLUTE paths into the description as a
 // Read/Bash-friendly manifest — the worker opens them by path. Keeps one marked block
@@ -34,13 +27,6 @@ export function appendUploads(desc: string, atts: ChatAttachment[], t: Translato
 export const POLL_MS = 10_000;
 export const MAX_SOURCE_TASKS = 8;
 
-// fmtTokens renders a compact token count (1234 → 1.2k, 2_000_000 → 2M).
-export function fmtTokens(n: number): string {
-  if (n >= 1_000_000) return (n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 1) + "M";
-  if (n >= 1000) return (n / 1000).toFixed(n >= 10000 ? 0 : 1) + "k";
-  return String(n);
-}
-
 // fmtDuration renders a run duration in seconds as a compact human string.
 export function fmtDuration(sec: number): string {
   if (sec <= 0) return "—";
@@ -60,12 +46,12 @@ export function fmtDuration(sec: number): string {
 export function taskDuration(task: Task, nowSec: number): number {
   const start = task.created_unix ?? 0;
   if (!start) return 0;
-  const end =
-    task.status === "running"
-      ? nowSec
-      : task.completed_unix && task.completed_unix > 0
-        ? task.completed_unix
-        : (task.last_activity_unix ?? 0);
+  let end = task.last_activity_unix ?? 0;
+  if (task.status === "running") {
+    end = nowSec;
+  } else if (task.completed_unix && task.completed_unix > 0) {
+    end = task.completed_unix;
+  }
   return end > start ? end - start : 0;
 }
 
@@ -94,17 +80,27 @@ export function deleteSummary(t: Translator, result: DeleteTaskResult): string {
 }
 
 // fmtDateTime renders a unix-seconds timestamp as a compact local date-time
-// (MM-DD HH:mm), or "—" when unset.
+// (MM/DD HH:mm), or "—" when unset.
 export function fmtDateTime(unix?: number): string {
-  if (!unix || unix <= 0) return "—";
-  const d = new Date(unix * 1000);
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  return formatDateTime(unix, {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
 }
 
 // 状態フィルタの選択肢。ラベルは描画時に status.task 名前空間で翻訳するので、ここでは
 // 値（順序を含む）だけを置く。
-export const STATUS_OPTIONS: readonly TaskStatus[] = ["created", "queued", "running", "paused", "done", "failed", "timeout"];
+export const STATUS_OPTIONS: readonly TaskStatus[] = [
+  "created",
+  "queued",
+  "running",
+  "paused",
+  "done",
+  "failed",
+  "timeout",
+];
 
 // Select 不接受空字符串 value,所以「无分类」在筛选器、新建表单和批量移动里
 // 统一用这个哨兵值,提交时再翻译成后端的 null。
@@ -144,7 +140,13 @@ export function taskCreatedUnix(task: Task): number {
   return Number.isNaN(parsed) ? 0 : Math.floor(parsed / 1000);
 }
 
-export function compareTasks(left: Task, right: Task, field: TaskSortField, direction: SortDirection, nowSec: number): number {
+export function compareTasks(
+  left: Task,
+  right: Task,
+  field: TaskSortField,
+  direction: SortDirection,
+  nowSec: number,
+): number {
   const leftPinned = taskIsPinned(left);
   const rightPinned = taskIsPinned(right);
   if (leftPinned !== rightPinned) return leftPinned ? -1 : 1;
@@ -168,4 +170,44 @@ export function compareTasks(left: Task, right: Task, field: TaskSortField, dire
   }
   if (compared !== 0) return direction === "asc" ? compared : -compared;
   return -compareTaskIDs(left.id, right.id);
+}
+
+export type TaskView = "current" | "archived";
+
+export function parseViewParam(raw: string | null): TaskView {
+  return raw === "archived" ? "archived" : "current";
+}
+
+export function parseStatusParam(raw: string | null): TaskStatus | "all" | null {
+  if (raw === "all") return "all";
+  if (raw && STATUS_OPTIONS.some((s) => s === raw)) return raw as TaskStatus;
+  return null;
+}
+
+export function parseCategoryParam(raw: string | null): string | null {
+  if (!raw) return null;
+  if (raw === "all" || raw === UNCATEGORIZED_VALUE || /^\d+$/.test(raw)) return raw;
+  return null;
+}
+
+export function parsePageParam(raw: string | null): number {
+  const n = Number(raw);
+  return Number.isInteger(n) && n >= 1 ? n : 1;
+}
+
+export function buildTasksSearch(
+  view: TaskView,
+  query: string,
+  status: TaskStatus | "all",
+  category: string,
+  page: number,
+): string {
+  const params = new URLSearchParams();
+  if (view === "archived") params.set("view", "archived");
+  const trimmed = query.trim();
+  if (trimmed) params.set("q", trimmed);
+  if (status !== "all") params.set("status", status);
+  if (category !== "all") params.set("category", category);
+  if (page > 1) params.set("page", String(page));
+  return params.toString();
 }

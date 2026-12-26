@@ -1,10 +1,13 @@
 "use client";
 
-import Link from "next/link";
 import { useEffect, useState } from "react";
+
+import Link from "next/link";
+
 import { DATE_LOCALE } from "@/i18n/config";
 import { api } from "@/lib/api";
 import { candidateOutcome, canProposeAllowRule, containmentKindLabel } from "@/lib/containment";
+import { cn } from "@/lib/utils";
 
 type Report = Awaited<ReturnType<typeof api.taskContainment>>;
 type Candidate = Awaited<ReturnType<typeof api.taskAllowCandidate>>;
@@ -24,7 +27,7 @@ function eventTime(iso: string) {
 }
 
 const ownershipLink = (
-  <Link href="/system/intercept/ownership" className="underline">
+  <Link href="/system/intercept/ownership" className="underline underline-offset-2">
     所有の確認
   </Link>
 );
@@ -49,7 +52,9 @@ function CandidateMessage({ target, result, error }: { target: string; result?: 
   return (
     <>
       {target}{" "}
-      {candidateOutcome(result) === "created" ? "を無効のまま許可ルールの候補に加えました" : "の許可ルールは、すでにあります"}
+      {candidateOutcome(result) === "created"
+        ? "を無効のまま許可ルールの候補に加えました"
+        : "の許可ルールは、すでにあります"}
       。タスクの許可ルールの一覧で内容を確かめてから、有効にしてください。
       {unowned && <> 公開された対象なので、{ownershipLink}が済むまで有効にできません。</>}
     </>
@@ -61,6 +66,7 @@ export function TaskContainment({ id }: { id: string }) {
   const [failed, setFailed] = useState(false);
   const [candidate, setCandidate] = useState<{ target: string; result?: Candidate; error?: string }>();
   const [busyEvent, setBusyEvent] = useState<number>();
+
   async function proposeAllowRule(eventId: number, target: string) {
     setBusyEvent(eventId);
     try {
@@ -73,6 +79,7 @@ export function TaskContainment({ id }: { id: string }) {
       setBusyEvent(undefined);
     }
   }
+
   useEffect(() => {
     let active = true;
     let pending = false;
@@ -84,37 +91,85 @@ export function TaskContainment({ id }: { id: string }) {
       pending = true;
       try {
         const data = await api.taskContainment(id);
-        if (active) { setReport(data); setFailed(false); }
-      } catch { if (active) setFailed(true); }
-      finally { pending = false; }
+        if (active) {
+          setReport(data);
+          setFailed(false);
+        }
+      } catch {
+        if (active) setFailed(true);
+      } finally {
+        pending = false;
+      }
     };
     void refresh();
-    const timer = setInterval(refresh, 5000);
-    return () => { active = false; clearInterval(timer); };
+    const timer = setInterval(() => void refresh(), 5000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
   }, [id]);
+
   if (!report?.events.length && report?.stage !== "cooling" && !failed) return null;
+
+  const hasQuarantine = report?.events.some((item) => item.stage === "quarantined") ?? false;
+  const urgent = failed || hasQuarantine;
+
   return (
-    <section className="space-y-1 text-sm" aria-label="通信と操作の拒否">
-      {failed && <p role="status">遮断の履歴を更新できませんでした。</p>}
-      {report?.stage === "cooling" && <p role="status">冷却中のため、このタスクの通信は遮断されています。</p>}
+    <section
+      className={cn(
+        "border-border bg-card space-y-1.5 rounded-[6px] border border-l-2 px-3 py-2 text-xs",
+        urgent ? "border-l-[var(--tone-red)]" : "border-l-[var(--tone-amber)]",
+      )}
+      aria-label="通信と操作の拒否"
+    >
+      {failed && (
+        <p role="status" className="font-medium text-[var(--tone-red)]">
+          遮断の履歴を更新できませんでした。
+        </p>
+      )}
+      {report?.stage === "cooling" && (
+        <p role="status" className="font-medium text-[var(--tone-amber)]">
+          冷却中のため、このタスクの通信は遮断されています。
+        </p>
+      )}
       {candidate && (
-        <p role="status">
+        <p
+          role="status"
+          className={cn(
+            "border-border bg-secondary rounded-[4px] border px-2 py-1 [overflow-wrap:anywhere]",
+            candidate.error ? "text-[var(--tone-red)]" : "text-foreground",
+          )}
+        >
           <CandidateMessage {...candidate} />
         </p>
       )}
       {report && report.events.length > 0 && (
-        <details><summary>通信と操作の拒否履歴（直近 {report.events.length} 件）</summary>
-          <ul className="max-h-60 overflow-y-auto">
+        <details className="group">
+          <summary className="text-foreground cursor-pointer font-medium tabular-nums select-none">
+            通信と操作の拒否履歴（直近 {report.events.length} 件）
+          </summary>
+          <ul className="divide-border border-border mt-1.5 max-h-60 divide-y overflow-y-auto border-t">
             {report.events.map((item) => (
-              <li key={item.id} className="border-b py-1">
-                <time dateTime={item.time}>{eventTime(item.time)}</time>{" "}
-                {containmentKindLabel(item.kind)} {item.target} · {item.reason}
-                {item.stage === "cooling" && "（冷却開始）"}
-                {item.stage === "quarantined" && "（隔離）"}
+              <li
+                key={item.id}
+                className="flex flex-wrap items-baseline gap-x-2 gap-y-1 py-1.5 [overflow-wrap:anywhere]"
+              >
+                <span className="text-muted-foreground font-mono text-[11px] tabular-nums">
+                  <time dateTime={item.time}>{eventTime(item.time)}</time>
+                </span>
+                <span className="text-foreground min-w-0 flex-1">
+                  {containmentKindLabel(item.kind)} {item.target} · {item.reason}
+                  {item.stage === "cooling" && (
+                    <span className="ml-1 font-medium text-[var(--tone-amber)]">（冷却開始）</span>
+                  )}
+                  {item.stage === "quarantined" && (
+                    <span className="ml-1 font-medium text-[var(--tone-red)]">（隔離）</span>
+                  )}
+                </span>
                 {canProposeAllowRule(item) && (
                   <button
                     type="button"
-                    className="ml-2 underline disabled:opacity-50"
+                    className="border-border bg-secondary text-foreground hover:bg-accent focus-visible:ring-ring inline-flex shrink-0 items-center rounded-[4px] border px-2 py-0.5 text-[11px] font-medium transition-colors focus-visible:ring-2 focus-visible:outline-none disabled:opacity-50"
                     disabled={busyEvent !== undefined}
                     onClick={() => void proposeAllowRule(item.id, item.target)}
                   >

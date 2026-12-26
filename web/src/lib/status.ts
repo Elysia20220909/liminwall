@@ -1,7 +1,7 @@
-// Centralised status → color semantics, reused across the whole app.
-// Spec §8.3: 意图 / 覆盖 / 任务 / 严重度 each have a consistent color set.
-// User-facing labels live in the "status" message namespace (ko/zh); the maps
-// here only carry the color tone, keyed by the same status value.
+// Centralised status -> color semantics, reused across the whole app.
+// Spec §8.3: intent / coverage / task / severity and operational domains share
+// a deterministic WCAG AA tone palette. User-facing labels live in message
+// namespaces; maps here carry only the semantic tone.
 
 export type Tone = "neutral" | "blue" | "green" | "amber" | "red" | "rose" | "violet" | "slate";
 
@@ -28,7 +28,7 @@ export const toneDot: Record<Tone, string> = {
   slate: "bg-[var(--tone-slate)]",
 };
 
-interface StatusMeta {
+export interface StatusMeta {
   tone: Tone;
 }
 
@@ -37,13 +37,9 @@ const intent: Record<string, StatusMeta> = {
   running: { tone: "blue" },
   paused: { tone: "amber" },
   done: { tone: "green" },
-  // blocked = 模型/API/网络故障重试用尽，这条意图基本没真正探成（非目标拦截）。
   blocked: { tone: "red" },
-  // exhausted = 达到步数/时间预算被中途掐断、只写回部分结果（非方向已探尽）。
   exhausted: { tone: "violet" },
-  // stopped = 历史软删除状态（保留,历史数据）。
   stopped: { tone: "slate" },
-  // deleted = 用户假删除了该意图（保留节点与血缘，删除原因见 delete_reason 字段）。
   deleted: { tone: "slate" },
 };
 
@@ -100,8 +96,6 @@ const node: Record<string, StatusMeta> = {
   tombstoned: { tone: "neutral" },
 };
 
-// 推送投递状态。sending 用 blue 而不是 amber：它不是「有问题」，
-// 而是「已被领取、正在发」，与 pending 的等待语义要能区分开。
 const delivery: Record<string, StatusMeta> = {
   pending: { tone: "amber" },
   sending: { tone: "blue" },
@@ -116,6 +110,124 @@ const notifyEvent: Record<string, StatusMeta> = {
   task_cooldown: { tone: "amber" },
 };
 
+const retestVerdict: Record<string, StatusMeta> = {
+  reproduced: { tone: "red" },
+  fixed: { tone: "green" },
+  inconclusive: { tone: "amber" },
+  pending: { tone: "amber" },
+  running: { tone: "blue" },
+  completed: { tone: "green" },
+  failed: { tone: "red" },
+  stopped: { tone: "slate" },
+};
+
+const agentStatus: Record<string, StatusMeta> = {
+  queued: { tone: "amber" },
+  running: { tone: "blue" },
+  completed: { tone: "green" },
+  insufficient_data: { tone: "amber" },
+  budget_exhausted: { tone: "violet" },
+  cancelled: { tone: "slate" },
+  model_error: { tone: "red" },
+  interrupted: { tone: "amber" },
+  failed: { tone: "red" },
+  idle: { tone: "neutral" },
+};
+
+const hypothesisStatus: Record<string, StatusMeta> = {
+  suspicious: { tone: "red" },
+  observed: { tone: "blue" },
+  inferred: { tone: "violet" },
+  not_observed: { tone: "green" },
+  insufficient_data: { tone: "amber" },
+  manual_review: { tone: "amber" },
+};
+
+const freshness: Record<string, StatusMeta> = {
+  current: { tone: "green" },
+  fresh: { tone: "green" },
+  stale: { tone: "amber" },
+  none: { tone: "neutral" },
+};
+
+const defenseState: Record<string, StatusMeta> = {
+  unplanned: { tone: "neutral" },
+  untested: { tone: "amber" },
+  current: { tone: "green" },
+  stale: { tone: "red" },
+};
+
+const replayVerdict: Record<string, StatusMeta> = {
+  pass: { tone: "green" },
+  fail: { tone: "red" },
+  inconclusive: { tone: "amber" },
+  stale: { tone: "red" },
+  none: { tone: "neutral" },
+};
+
+const archiveState: Record<string, StatusMeta> = {
+  archive_queued: { tone: "amber" },
+  archiving: { tone: "blue" },
+  archive_failed: { tone: "red" },
+  ready: { tone: "green" },
+  restore_queued: { tone: "amber" },
+  restoring: { tone: "blue" },
+  restore_failed: { tone: "red" },
+  delete_queued: { tone: "amber" },
+  deleting: { tone: "blue" },
+  delete_failed: { tone: "red" },
+};
+
+const approvalStatus: Record<string, StatusMeta> = {
+  pending: { tone: "amber" },
+  allowed: { tone: "green" },
+  allow: { tone: "green" },
+  denied: { tone: "red" },
+  deny: { tone: "red" },
+  ask: { tone: "amber" },
+  timeout: { tone: "amber" },
+  awaiting_result: { tone: "blue" },
+  succeeded: { tone: "green" },
+  failed: { tone: "red" },
+  not_started: { tone: "slate" },
+  not_executed: { tone: "neutral" },
+  unknown: { tone: "neutral" },
+};
+
+const toolCallStatus: Record<string, StatusMeta> = {
+  ok: { tone: "green" },
+  success: { tone: "green" },
+  succeeded: { tone: "green" },
+  running: { tone: "blue" },
+  pending: { tone: "amber" },
+  awaiting_result: { tone: "blue" },
+  error: { tone: "red" },
+  failed: { tone: "red" },
+  denied: { tone: "red" },
+  blocked: { tone: "red" },
+  timeout: { tone: "amber" },
+  not_started: { tone: "slate" },
+  not_executed: { tone: "neutral" },
+  skipped: { tone: "neutral" },
+};
+
+const httpMethod: Record<string, StatusMeta> = {
+  GET: { tone: "blue" },
+  get: { tone: "blue" },
+  POST: { tone: "green" },
+  post: { tone: "green" },
+  PUT: { tone: "amber" },
+  put: { tone: "amber" },
+  PATCH: { tone: "violet" },
+  patch: { tone: "violet" },
+  DELETE: { tone: "red" },
+  delete: { tone: "red" },
+  HEAD: { tone: "slate" },
+  head: { tone: "slate" },
+  OPTIONS: { tone: "slate" },
+  options: { tone: "slate" },
+};
+
 const maps = {
   intent,
   task,
@@ -127,6 +239,16 @@ const maps = {
   node,
   delivery,
   notifyEvent,
+  retestVerdict,
+  agentStatus,
+  hypothesisStatus,
+  freshness,
+  defenseState,
+  replayVerdict,
+  archiveState,
+  approvalStatus,
+  toolCallStatus,
+  httpMethod,
 } as const;
 
 export type StatusDomain = keyof typeof maps;
