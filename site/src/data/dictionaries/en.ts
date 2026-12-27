@@ -694,7 +694,7 @@ export const en: SiteDictionary = {
           "scripts/release/sign-release.sh",
         ],
         verificationNote:
-          "End-to-end FetchLatest + Stage round-trip verified against public v0.1.0 release",
+          "End-to-end FetchLatest + Stage round-trip verified against the public v0.1.0 release on 2026-12-10 (those assets have since been withdrawn)",
       },
       {
         id: "pqarchive",
@@ -733,7 +733,7 @@ export const en: SiteDictionary = {
           "scripts/tests/test_supply_chain.py",
         ],
         verificationNote:
-          "All 8 v0.1.0 assets (5 ZIPs, 2 SBOMs, SHA256SUMS) verified via gh attestation verify",
+          "All 8 v0.1.0 assets (5 ZIPs, 2 SBOMs, SHA256SUMS) verified via gh attestation verify on 2026-12-10 (those assets have since been withdrawn)",
       },
     ],
   },
