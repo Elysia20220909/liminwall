@@ -362,17 +362,10 @@ const browserMCPName = "browser"
 // capture off → strip both. Idempotent, and a no-op if the user deleted/renamed the
 // MCP. Must be called WITHOUT m.mu held (ProxyAddr/ProxyCACert take the lock).
 func (m *Manager) syncBrowserMCPProxy() {
-	servers, err := m.pg.ListMCP()
+	srv, err := m.pg.GetMCPByName(browserMCPName)
 	if err != nil {
-		log.Printf("[mcp] browser 代理同步: 读取 MCP 列表失败: %v", err)
+		log.Printf("[mcp] browser 代理同步: 读取 MCP 配置失败: %v", err)
 		return
-	}
-	var srv *pgdb.MCPServer
-	for _, s := range servers {
-		if s.Name == browserMCPName {
-			srv = s
-			break
-		}
 	}
 	if srv == nil {
 		return // user removed/renamed it — leave it alone

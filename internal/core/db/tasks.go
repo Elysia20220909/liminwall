@@ -257,9 +257,10 @@ func insertTaskCompanies(tx *sql.Tx, taskID int64, companyIDs []int64) error {
 	if len(companyIDs) == 0 {
 		return nil
 	}
-	// Company scope edits rebuild assets.company_id. Serialize the creation-time
-	// snapshot with those edits so the task sees one committed attribution state.
-	if err := lockCompanyScopeMutation(tx); err != nil {
+	// Company scope edits rebuild assets.company_id. Take the shared advisory
+	// lock so parallel task creations do not block each other while still
+	// serializing against exclusive CompanyStore scope mutations.
+	if err := lockCompanyScopeShared(tx); err != nil {
 		return err
 	}
 	var inserted int
@@ -289,7 +290,7 @@ SELECT count(*) FROM inserted`, taskID, companyIDs, locale.T("タスク作成時
 	if _, err := tx.Exec(`
 UPDATE assets
 SET task_ids=CASE
-    WHEN $1=ANY(task_ids) THEN task_ids
+    WHEN task_ids @> ARRAY[$1::bigint] THEN task_ids
     ELSE array_append(task_ids, $1)
 END
 WHERE company_id=ANY($2::bigint[])`, taskID, companyIDs); err != nil {
@@ -301,7 +302,7 @@ SELECT $1, asset.id, $3, $4::text || company.name
 FROM assets asset
 JOIN companies company ON company.id=asset.company_id
 WHERE asset.company_id=ANY($2::bigint[])
-  AND $1=ANY(asset.task_ids)
+  AND asset.task_ids @> ARRAY[$1::bigint]
 ON CONFLICT (task_id, asset_id) DO UPDATE
 SET source=EXCLUDED.source,
     source_summary=EXCLUDED.source_summary,
@@ -568,6 +569,16 @@ func (d *DB) DeleteTaskCascadePrepared(
 		return result, err
 	}
 
+	// Delete rows independent of assets/exploration_anchors before acquiring
+	// the SHARE ROW EXCLUSIVE table lock to keep its hold time minimal.
+	if deleteLLMRecords {
+		res, err := tx.Exec(`DELETE FROM llm_records WHERE task_id = $1`, strconv.FormatInt(id, 10))
+		if err != nil {
+			return result, err
+		}
+		result.LLMRecordsDeleted, _ = res.RowsAffected()
+	}
+
 	// SHARE ROW EXCLUSIVE conflicts with every INSERT/UPDATE/DELETE on these
 	// tables and with another coordinated deletion. Taking both in one fixed order
 	// prevents phantoms (a distinct asset row for the same host) as well as new
@@ -596,7 +607,7 @@ func (d *DB) DeleteTaskCascadePrepared(
 		// evidence anchored by another task.
 		res, err := tx.Exec(`
 WITH candidate_assets AS (
-  SELECT id FROM assets WHERE $1 = ANY(task_ids)
+  SELECT id FROM assets WHERE task_ids @> ARRAY[$1::bigint]
   UNION
   SELECT ea.asset_id
   FROM exploration_anchors ea
@@ -609,7 +620,7 @@ deletable AS (
   JOIN candidate_assets c ON c.id=a.id
   WHERE NOT EXISTS (
     SELECT 1 FROM tasks t
-    WHERE t.id<>$1 AND t.deleted_at IS NULL AND t.id=ANY(a.task_ids)
+    WHERE t.id<>$1 AND t.deleted_at IS NULL AND a.task_ids @> ARRAY[t.id]
   ) AND NOT EXISTS (
     SELECT 1
     FROM exploration_anchors ea
@@ -624,7 +635,7 @@ DELETE FROM assets a USING deletable d WHERE a.id=d.id`, id, expID)
 		}
 		result.AssetsDeleted, _ = res.RowsAffected()
 
-		res, err = tx.Exec(`UPDATE assets SET task_ids = array_remove(task_ids, $1) WHERE $1 = ANY(task_ids)`, id)
+		res, err = tx.Exec(`UPDATE assets SET task_ids = array_remove(task_ids, $1) WHERE task_ids @> ARRAY[$1::bigint]`, id)
 		if err != nil {
 			return result, err
 		}
@@ -636,13 +647,6 @@ DELETE FROM assets a USING deletable d WHERE a.id=d.id`, id, expID)
 			return result, err
 		}
 		result.FindingsDeleted, _ = res.RowsAffected()
-	}
-	if deleteLLMRecords {
-		res, err := tx.Exec(`DELETE FROM llm_records WHERE COALESCE(task_id,'')=$1`, strconv.FormatInt(id, 10))
-		if err != nil {
-			return result, err
-		}
-		result.LLMRecordsDeleted, _ = res.RowsAffected()
 	}
 	// llm_usage (the token metering ledger) is intentionally NOT deleted with the
 	// task — it is kept as historical accounting even after the task is gone.

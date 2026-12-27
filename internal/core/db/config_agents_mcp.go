@@ -413,12 +413,78 @@ func (d *DB) ListMCP() ([]*MCPServer, error) {
 		rows.Close()
 		return nil, err
 	}
-	rows.Close() // free the connection before the per-server tool-cache queries below
-	// Attach each server's cached tool names (best-effort; empty until discovered).
-	for _, m := range out {
-		m.Tools, _ = d.MCPToolNames(m.ID)
+	rows.Close() // free the connection before the batched tool-cache query below
+	if len(out) == 0 {
+		return out, nil
+	}
+	ids := make([]int64, len(out))
+	byID := make(map[int64]*MCPServer, len(out))
+	for i, m := range out {
+		ids[i] = m.ID
+		byID[m.ID] = m
+	}
+	// Attach cached tool names in one batched query (best-effort; empty until discovered).
+	if trows, err := d.Query(`SELECT server_id, tool_name FROM mcp_tools_cache WHERE server_id = ANY($1::bigint[]) ORDER BY server_id, tool_name`, ids); err == nil {
+		for trows.Next() {
+			var sid int64
+			var name string
+			if scanErr := trows.Scan(&sid, &name); scanErr == nil {
+				if m := byID[sid]; m != nil {
+					m.Tools = append(m.Tools, name)
+				}
+			}
+		}
+		trows.Close()
 	}
 	return out, nil
+}
+
+// GetMCP returns one MCP server by id (nil when absent) without fetching or
+// decrypting other servers' sealed env blobs (RFC 0006 minimal decryption).
+func (d *DB) GetMCP(id int64) (*MCPServer, error) {
+	rows, err := d.Query(`SELECT id,name,transport,COALESCE(command,''),args,env,COALESCE(url,''),enabled,insecure FROM mcp_servers WHERE id=$1`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var m MCPServer
+		var args, env []byte
+		if err := rows.Scan(&m.ID, &m.Name, &m.Transport, &m.Command, &args, &env, &m.URL, &m.Enabled, &m.Insecure); err != nil {
+			return nil, err
+		}
+		if m.ID != id {
+			continue
+		}
+		m.Args, m.Env = json.RawMessage(args), json.RawMessage(env)
+		d.openMCPEnv(&m)
+		return &m, nil
+	}
+	return nil, rows.Err()
+}
+
+// GetMCPByName returns one MCP server by exact name (nil when absent) without
+// decrypting unrelated servers' sealed env blobs (RFC 0006 minimal decryption).
+func (d *DB) GetMCPByName(name string) (*MCPServer, error) {
+	rows, err := d.Query(`SELECT id,name,transport,COALESCE(command,''),args,env,COALESCE(url,''),enabled,insecure FROM mcp_servers WHERE name=$1`, name)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var m MCPServer
+		var args, env []byte
+		if err := rows.Scan(&m.ID, &m.Name, &m.Transport, &m.Command, &args, &env, &m.URL, &m.Enabled, &m.Insecure); err != nil {
+			return nil, err
+		}
+		if m.Name != name {
+			continue
+		}
+		m.Args, m.Env = json.RawMessage(args), json.RawMessage(env)
+		d.openMCPEnv(&m)
+		return &m, nil
+	}
+	return nil, rows.Err()
 }
 
 // MCPToolNames returns the cached tool names for a server (empty until discovered).

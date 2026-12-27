@@ -17,6 +17,28 @@ func (d *DB) GetSetting(key string) (value string, ok bool, err error) {
 	return value, true, nil
 }
 
+// GetSettings returns stored values for keys in one query. Missing keys are
+// absent from the returned map.
+func (d *DB) GetSettings(keys []string) (map[string]string, error) {
+	out := make(map[string]string, len(keys))
+	if len(keys) == 0 {
+		return out, nil
+	}
+	rows, err := d.Query(`SELECT key, value FROM settings WHERE key = ANY($1::text[])`, keys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			return nil, err
+		}
+		out[k] = v
+	}
+	return out, rows.Err()
+}
+
 // SetSetting upserts a setting value.
 func (d *DB) SetSetting(key, value string) error {
 	_, err := d.Exec(`

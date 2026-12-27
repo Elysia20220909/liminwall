@@ -98,6 +98,13 @@ type Server struct {
 	// jwtKeyCreated: jwt.key was generated at this start (nothing sealed earlier can open).
 	jwtKeyCreated bool
 
+	// Cached HKDF-SHA3-512 session signing key derived from immutable jwtKey.
+	// Guarded by sessionKeyMu and verified against sessionKeyMaster so tests
+	// constructing &Server{jwtKey: ...} or mutating jwtKey stay safe.
+	sessionKeyMu      sync.RWMutex
+	sessionKeyMaster  []byte
+	sessionKeyDerived []byte
+
 	loginLimiter loginLimiter // throttles password checks per client
 
 	pollEpoch string // per-instance part of every polling ETag (poll_etag.go)
@@ -545,16 +552,19 @@ func (s *Server) Handler() http.Handler {
 	// no-embed build the webui handler just 404s (run `next dev` separately).
 	// The liminwall_token cookie also reaches us from pages on other localhost ports, so writes from
 	// another origin are refused before auth (Sec-Fetch-Site / Origin vs Host; reads pass).
-	// Any non-read API request can mutate task status, findings, goals, or activity
-	// (including on a completed task). Invalidating before and after prevents both
-	// stale reads and TOCTOU cache fills from an in-flight listTasks query.
+	// Only task/exploration/finding/archive/category/active write routes can
+	// mutate task-list metrics; unrelated POSTs (chat, game, settings, skills,
+	// MCP, tools, agents, etc.) leave the terminal-task metrics cache warm.
+	// Invalidating before and after prevents both stale reads and TOCTOU fills.
 	mutatingInvalidator := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet, http.MethodHead, http.MethodOptions:
 			mux.ServeHTTP(w, r)
 		default:
-			s.taskMetrics.InvalidateAll()
-			defer s.taskMetrics.InvalidateAll()
+			if shouldInvalidateTaskMetrics(r.URL.Path) {
+				s.taskMetrics.InvalidateAll()
+				defer s.taskMetrics.InvalidateAll()
+			}
 			mux.ServeHTTP(w, r)
 		}
 	})
@@ -563,6 +573,17 @@ func (s *Server) Handler() http.Handler {
 	root.Handle("/api/", defenseOnlyGate(api))
 	root.Handle("/", s.iceLiminalGate(s.webuiHandler()))
 	return root
+}
+
+// shouldInvalidateTaskMetrics reports whether a non-read API request on path
+// can change task status, goals, intents, findings, activity, or archives.
+func shouldInvalidateTaskMetrics(path string) bool {
+	return path == "/api/tasks" || strings.HasPrefix(path, "/api/tasks/") ||
+		path == "/api/task-archives" || strings.HasPrefix(path, "/api/task-archives/") ||
+		path == "/api/task-categories" || strings.HasPrefix(path, "/api/task-categories/") ||
+		path == "/api/exploration" || strings.HasPrefix(path, "/api/exploration/") ||
+		path == "/api/findings" || strings.HasPrefix(path, "/api/findings/") ||
+		path == "/api/active"
 }
 
 // --- handlers ---

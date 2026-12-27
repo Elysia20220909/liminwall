@@ -315,12 +315,8 @@ ORDER BY c.name`)
 		return nil, err
 	}
 
-	// fetch scope rules for each company
-	for _, cws := range out {
-		cws.Scope, err = s.GetScope(cws.ID)
-		if err != nil {
-			return nil, err
-		}
+	if err := s.hydrateCompanyScopes(out); err != nil {
+		return nil, err
 	}
 	return out, nil
 }

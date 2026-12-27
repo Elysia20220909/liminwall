@@ -49,6 +49,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		provByProfile:  map[int64]*provEntry{}, llmHealth: newLLMHealthRegistry(m.pg),
 		taskAgents: map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1),
 		pollEpoch: newPollEpoch(), ice: ice.New(keyDir, nil)}
+	_ = s.sessionSigningKey() // pre-derive immutable HKDF-SHA3-512 session signing key once
 	s.ice.SetLiminal(ice.NewLiminal(key))
 	s.ice.SetOnLockdown(s.haltAllTasksForLockdown)
 	if s.ice.IsLockedDown() {

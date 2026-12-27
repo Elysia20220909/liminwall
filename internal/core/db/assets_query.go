@@ -111,7 +111,7 @@ func (s *AssetStore) QueryByTask(taskID int64, typ string, limit, offset int) ([
        COALESCE(favicon_mmh3,''), status_code, content_length,
        COALESCE(page_title,''), array_to_json(technologies)::text, array_to_json(auth)::text,
        COALESCE(method,''), array_to_json(params)::text, extra, last_seen::text
-FROM assets WHERE $1 = ANY(task_ids)`
+FROM assets WHERE task_ids @> ARRAY[$1::bigint]`
 	args := []any{taskID}
 	if typ != "" {
 		args = append(args, typ)
@@ -134,7 +134,7 @@ FROM assets WHERE $1 = ANY(task_ids)`
 }
 
 func (s *AssetStore) CountByTask(taskID int64, typ string) (int, error) {
-	q := `SELECT count(*) FROM assets WHERE $1 = ANY(task_ids)`
+	q := `SELECT count(*) FROM assets WHERE task_ids @> ARRAY[$1::bigint]`
 	args := []any{taskID}
 	if typ != "" {
 		args = append(args, typ)
@@ -146,7 +146,7 @@ func (s *AssetStore) CountByTask(taskID int64, typ string) (int, error) {
 }
 
 func (s *AssetStore) CountsByTypeForTask(taskID int64) (map[string]int, error) {
-	rows, err := s.db.Query(`SELECT type, COUNT(*) FROM assets WHERE $1 = ANY(task_ids) GROUP BY type`, taskID)
+	rows, err := s.db.Query(`SELECT type, COUNT(*) FROM assets WHERE task_ids @> ARRAY[$1::bigint] GROUP BY type`, taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -160,7 +160,7 @@ func (s *AssetStore) CountsByTypeForTask(taskID int64) (map[string]int, error) {
 func (s *AssetStore) HostsByTask(taskID int64) ([]string, error) {
 	rows, err := s.db.Query(`
 SELECT COALESCE(domain,''), COALESCE(ip,''), COALESCE(url,'')
-FROM assets WHERE $1 = ANY(task_ids)`, taskID)
+FROM assets WHERE task_ids @> ARRAY[$1::bigint]`, taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -215,7 +215,7 @@ type rowsQuerier interface {
 func hostsForTaskDeletion(q rowsQuerier, taskID, explorationID int64) ([]string, error) {
 	rows, err := q.Query(`
 WITH current_assets AS (
-  SELECT id FROM assets WHERE $1 = ANY(task_ids)
+  SELECT id FROM assets WHERE task_ids @> ARRAY[$1::bigint]
   UNION
   SELECT ea.asset_id
   FROM exploration_anchors ea
@@ -227,7 +227,7 @@ other_assets AS (
   FROM assets a
   WHERE EXISTS (
     SELECT 1 FROM tasks t
-    WHERE t.id<>$1 AND t.deleted_at IS NULL AND t.id=ANY(a.task_ids)
+    WHERE t.id<>$1 AND t.deleted_at IS NULL AND a.task_ids @> ARRAY[t.id]
   ) OR EXISTS (
     SELECT 1
     FROM exploration_anchors ea

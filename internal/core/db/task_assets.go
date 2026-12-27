@@ -109,7 +109,7 @@ func (s *AssetStore) SetTaskAssetSource(taskID, assetID int64, source, summary s
 INSERT INTO task_asset_links(task_id, asset_id, source, source_summary, source_node_id)
 SELECT task.id, asset.id, $3, $4, $5
 FROM tasks task
-JOIN assets asset ON asset.id=$2 AND task.id=ANY(asset.task_ids)
+JOIN assets asset ON asset.id=$2 AND asset.task_ids @> ARRAY[task.id]
 WHERE task.id=$1 AND task.deleted_at IS NULL
 ON CONFLICT (task_id, asset_id) DO UPDATE
 SET source=EXCLUDED.source,
@@ -165,7 +165,7 @@ func (s *AssetStore) RegisterTaskAssetScopes(taskID int64, inputs []ScopeInput) 
 		return mutation, err
 	}
 	defer tx.Rollback() //nolint:errcheck
-	if err := lockCompanyScopeMutation(tx); err != nil {
+	if err := lockCompanyScopeShared(tx); err != nil {
 		return mutation, err
 	}
 	var taskExists bool
@@ -189,7 +189,7 @@ func (s *AssetStore) RegisterTaskAssetScopes(taskID int64, inputs []ScopeInput) 
 			taskScope.Kind = "root_domain"
 			taskScope.Domain = rule.Domain
 			var alreadyLinked bool
-			err := tx.QueryRow(`SELECT id, $2=ANY(task_ids) FROM assets WHERE type='root_domain' AND domain=$1`, rule.Domain, taskID).
+			err := tx.QueryRow(`SELECT id, task_ids @> ARRAY[$2::bigint] FROM assets WHERE type='root_domain' AND domain=$1`, rule.Domain, taskID).
 				Scan(&assetID, &alreadyLinked)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return mutation, err
@@ -212,7 +212,7 @@ func (s *AssetStore) RegisterTaskAssetScopes(taskID int64, inputs []ScopeInput) 
 			}
 			ipValue := ip.String()
 			var alreadyLinked bool
-			err := tx.QueryRow(`SELECT id, $2=ANY(task_ids) FROM assets WHERE type='ip' AND ip=$1`, ipValue, taskID).
+			err := tx.QueryRow(`SELECT id, task_ids @> ARRAY[$2::bigint] FROM assets WHERE type='ip' AND ip=$1`, ipValue, taskID).
 				Scan(&assetID, &alreadyLinked)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return mutation, err
@@ -288,7 +288,7 @@ func (s *AssetStore) AttachAssetsToTask(taskID int64, assetIDs []int64, sourceSu
 	}
 	var found, existing int
 	if err := tx.QueryRow(`
-SELECT count(*), count(*) FILTER (WHERE $1=ANY(task_ids))
+SELECT count(*), count(*) FILTER (WHERE task_ids @> ARRAY[$1::bigint])
 FROM assets WHERE id=ANY($2::bigint[])`, taskID, assetIDs).Scan(&found, &existing); err != nil {
 		return mutation, err
 	}
@@ -301,7 +301,7 @@ FROM assets WHERE id=ANY($2::bigint[])`, taskID, assetIDs).Scan(&found, &existin
 	// two statements silently degrades every manual attach back to 'system'.
 	if _, err := tx.Exec(`
 UPDATE assets
-SET task_ids=CASE WHEN $1=ANY(task_ids) THEN task_ids ELSE array_append(task_ids,$1) END
+SET task_ids=CASE WHEN task_ids @> ARRAY[$1::bigint] THEN task_ids ELSE array_append(task_ids,$1) END
 WHERE id=ANY($2::bigint[])`, taskID, assetIDs); err != nil {
 		return mutation, err
 	}
@@ -327,7 +327,7 @@ func (s *AssetStore) DetachAssetFromTask(taskID, assetID int64) (bool, error) {
 	var detachedID int64
 	err := s.db.QueryRow(`
 UPDATE assets SET task_ids=array_remove(task_ids,$1)
-WHERE id=$2 AND $1=ANY(task_ids)
+WHERE id=$2 AND task_ids @> ARRAY[$1::bigint]
 RETURNING id`, taskID, assetID).Scan(&detachedID)
 	if err == sql.ErrNoRows {
 		return false, nil
