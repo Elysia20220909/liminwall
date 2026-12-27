@@ -22,21 +22,29 @@
 # structural + compilation validation the Sigma README documents, made executable.
 #
 # Usage:   detections/tests/sigma/run.sh
-# Env:     PYTHON_IMAGE      (default python:3.12-slim)
-#          SIGMA_CLI_VERSION (default 3.1.0 — the pinned reference version)
+# Env:     PYTHON_IMAGE          (default python:3.12-slim)
+#          LIMINWALL_SIGMA_IMAGE (optional prebuilt image with sigma-cli + plugins)
+#          LIMINWALL_PIP_CACHE_DIR (optional host dir mounted as /root/.cache/pip)
+#          SIGMA_CLI_VERSION     (default 3.1.0 — the pinned reference version)
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/../../.." && pwd)"
 SIGMA_DIR="$REPO/detections/sigma"
 PYTHON_IMAGE="${PYTHON_IMAGE:-python:3.12-slim}"
+IMAGE="${LIMINWALL_SIGMA_IMAGE:-$PYTHON_IMAGE}"
 SIGMA_CLI_VERSION="${SIGMA_CLI_VERSION:-3.1.0}"
 
-# Everything runs inside the container: check.sh installs the pinned sigma-cli and
-# the splunk backend, then asserts the five properties and exits non-zero on any
-# failure. The rule tree and this directory are mounted read-only.
-docker run --rm \
-  -v "$SIGMA_DIR:/sigma:ro" \
-  -v "$HERE:/src:ro" \
-  -e SIGMA_CLI_VERSION="$SIGMA_CLI_VERSION" \
-  "$PYTHON_IMAGE" sh /src/check.sh
+# Everything runs inside the container: check.sh uses preinstalled tools when
+# LIMINWALL_SIGMA_IMAGE provides them, otherwise installs the pinned sigma-cli
+# and splunk backend, then asserts the five properties. Mounts are read-only.
+docker_args=(
+  --rm
+  -v "$SIGMA_DIR:/sigma:ro"
+  -v "$HERE:/src:ro"
+  -e SIGMA_CLI_VERSION="$SIGMA_CLI_VERSION"
+)
+if [ -n "${LIMINWALL_PIP_CACHE_DIR:-}" ]; then
+  docker_args+=(-v "$LIMINWALL_PIP_CACHE_DIR:/root/.cache/pip")
+fi
+docker run "${docker_args[@]}" "$IMAGE" sh /src/check.sh

@@ -64,6 +64,7 @@
 #
 # Exits non-zero on any failure. Standard library only beyond pySigma.
 
+import functools
 import glob
 import json
 import os
@@ -111,22 +112,32 @@ def bad(msg):
 # --- matcher -------------------------------------------------------------------
 
 
+@functools.lru_cache(maxsize=None)
+def _compile_sigmastring_parts(parts):
+    compiled = []
+    for part in parts:
+        if part == SpecialChars.WILDCARD_MULTI:
+            compiled.append(".*")
+        elif part == SpecialChars.WILDCARD_SINGLE:
+            compiled.append(".")
+        elif isinstance(part, str):
+            compiled.append(re.escape(part))
+        else:
+            raise ValueError(f"unsupported SigmaString part: {part!r}")
+    return re.compile("^" + "".join(compiled) + "$", re.DOTALL | re.IGNORECASE)
+
+
+@functools.lru_cache(maxsize=None)
+def _compile_regex(pattern):
+    return re.compile(pattern)
+
+
 def sigmastring_to_regex(value):
     """Compile a pySigma SigmaString (literal text plus wildcards) to an anchored,
     case-insensitive regex. `|contains` already wrapped the value in multi
     wildcards upstream, so a plain string compiles to an exact match and a
     contains-value compiles to a substring match — exactly the Sigma semantics."""
-    parts = []
-    for part in value.s:
-        if part == SpecialChars.WILDCARD_MULTI:
-            parts.append(".*")
-        elif part == SpecialChars.WILDCARD_SINGLE:
-            parts.append(".")
-        elif isinstance(part, str):
-            parts.append(re.escape(part))
-        else:
-            raise ValueError(f"unsupported SigmaString part: {part!r}")
-    return re.compile("^" + "".join(parts) + "$", re.DOTALL | re.IGNORECASE)
+    return _compile_sigmastring_parts(tuple(value.s))
 
 
 def field_match(field, value, event):
@@ -140,7 +151,7 @@ def field_match(field, value, event):
     if isinstance(value, SigmaNull):
         return event.get(field) is None
     if isinstance(value, SigmaRegularExpression):
-        return re.search(value.regexp, observed) is not None
+        return _compile_regex(value.regexp).search(observed) is not None
     raise ValueError(f"unsupported field value type: {type(value).__name__}")
 
 
@@ -202,45 +213,85 @@ def correlation_fires(corr, timeline):
         # matching the other referenced rules, a fail-open this suite's header
         # forbids. With a single reference this reduces to the one-rule case, so
         # the existing rules (each referencing one base rule) are unchanged.
-        matched = [e for e in timeline if any(rule_matches(r, e) for r in refs)]
-        groups = {}
-        for e in matched:
-            key = group_key(e, group_by)
-            if key is None:
-                continue
-            groups.setdefault(key, []).append(e)
-        threshold = corr.condition.count
-        fieldref = corr.condition.fieldref
-        for members in groups.values():
-            members = sorted(members, key=lambda e: e["ts"])
-            for anchor in members:
-                window = [
-                    e for e in members if anchor["ts"] <= e["ts"] <= anchor["ts"] + span
-                ]
-                if ctype == "event_count":
-                    if len(window) >= threshold:
-                        return True
-                else:
-                    distinct = {e[fieldref] for e in window if fieldref in e}
-                    if len(distinct) >= threshold:
-                        return True
-        return False
-
-    if ctype == "temporal":
         groups = {}
         for e in timeline:
             key = group_key(e, group_by)
             if key is None:
                 continue
-            groups.setdefault(key, []).append(e)
+            if any(rule_matches(r, e) for r in refs):
+                groups.setdefault(key, []).append(e)
+        threshold = corr.condition.count
+        fieldref = corr.condition.fieldref
         for members in groups.values():
-            members = sorted(members, key=lambda e: e["ts"])
-            for anchor in members:
-                window = [
-                    e for e in members if anchor["ts"] <= e["ts"] <= anchor["ts"] + span
-                ]
-                if all(any(rule_matches(r, e) for e in window) for r in refs):
+            members.sort(key=lambda e: e["ts"])
+            n = len(members)
+            right = 0
+            if ctype == "event_count":
+                for left in range(n):
+                    limit = members[left]["ts"] + span
+                    if right < left:
+                        right = left
+                    while right < n and members[right]["ts"] <= limit:
+                        right += 1
+                    if right - left >= threshold:
+                        return True
+            else:
+                counts = {}
+                for left in range(n):
+                    limit = members[left]["ts"] + span
+                    if right < left:
+                        right = left
+                    while right < n and members[right]["ts"] <= limit:
+                        if fieldref in members[right]:
+                            val = members[right][fieldref]
+                            counts[val] = counts.get(val, 0) + 1
+                        right += 1
+                    if len(counts) >= threshold:
+                        return True
+                    if right > left and fieldref in members[left]:
+                        val = members[left][fieldref]
+                        rem = counts[val] - 1
+                        if rem == 0:
+                            del counts[val]
+                        else:
+                            counts[val] = rem
+        return False
+
+    if ctype == "temporal":
+        num_refs = len(refs)
+        groups = {}
+        for e in timeline:
+            key = group_key(e, group_by)
+            if key is None:
+                continue
+            if num_refs == 0:
+                return True
+            matched_refs = tuple(i for i, r in enumerate(refs) if rule_matches(r, e))
+            if matched_refs:
+                groups.setdefault(key, []).append((e["ts"], matched_refs))
+        for members in groups.values():
+            members.sort(key=lambda item: item[0])
+            n = len(members)
+            ref_counts = [0] * num_refs
+            covered = 0
+            right = 0
+            for left in range(n):
+                limit = members[left][0] + span
+                if right < left:
+                    right = left
+                while right < n and members[right][0] <= limit:
+                    for idx in members[right][1]:
+                        if ref_counts[idx] == 0:
+                            covered += 1
+                        ref_counts[idx] += 1
+                    right += 1
+                if covered == num_refs:
                     return True
+                if right > left:
+                    for idx in members[left][1]:
+                        ref_counts[idx] -= 1
+                        if ref_counts[idx] == 0:
+                            covered -= 1
         return False
 
     raise ValueError(f"unsupported correlation type: {ctype}")
@@ -258,53 +309,53 @@ def require_ts(events, stem, label):
 # --- loaders -------------------------------------------------------------------
 
 
-def load_atomic_rules():
+def load_all_rules():
+    """Load all atomic and correlation YAML files in a single pySigma pass so
+    correlation references resolve without re-parsing the atomic rules per file."""
+    atomic_paths = sorted(glob.glob(os.path.join(SIGMA_DIR, "*.yml")))
+    corr_paths = sorted(glob.glob(os.path.join(CORR_DIR, "*.yml")))
+    all_paths = atomic_paths + corr_paths
+    if not all_paths:
+        return {}, {}
+    collection = SigmaCollection.load_ruleset(all_paths)
+    atomic_set = {os.path.abspath(p) for p in atomic_paths}
+    corr_set = {os.path.abspath(p) for p in corr_paths}
     rules = {}
-    for path in sorted(glob.glob(os.path.join(SIGMA_DIR, "*.yml"))):
-        stem = os.path.splitext(os.path.basename(path))[0]
-        collection = SigmaCollection.from_yaml(open(path, encoding="utf-8").read())
-        for rule in collection.rules:
-            # Only plain atomic rules; correlation rules carry a `.type` and are
-            # handled separately below.
-            if type(rule).__name__ != "SigmaRule":
-                continue
-            rules[stem] = rule
-    return rules
-
-
-def load_correlation_rules():
-    """A correlation rule references its atomic base rules by id, so it must be
-    parsed in a collection that also contains those atomics. For each correlation
-    file, merge every atomic YAML with that one correlation YAML, parse the
-    collection (pySigma resolves the reference), and key the resulting
-    SigmaCorrelationRule by filename stem so it pairs with
-    events/correlation/<stem>.json."""
-    atomic_docs = [
-        open(p, encoding="utf-8").read()
-        for p in sorted(glob.glob(os.path.join(SIGMA_DIR, "*.yml")))
-    ]
+    corrs_by_stem = {}
+    for rule in collection.rules:
+        src = getattr(getattr(rule, "source", None), "path", None)
+        if src is None:
+            raise ValueError(f"loaded rule has no source path: {rule!r}")
+        abs_src = os.path.abspath(str(src))
+        stem = os.path.splitext(os.path.basename(abs_src))[0]
+        rname = type(rule).__name__
+        if abs_src in atomic_set:
+            if rname == "SigmaRule":
+                rules[stem] = rule
+        elif abs_src in corr_set:
+            if rname == "SigmaCorrelationRule":
+                corrs_by_stem.setdefault(stem, []).append(rule)
     corrs = {}
-    for path in sorted(glob.glob(os.path.join(CORR_DIR, "*.yml"))):
+    for path in corr_paths:
         stem = os.path.splitext(os.path.basename(path))[0]
-        merged = "\n---\n".join(atomic_docs + [open(path, encoding="utf-8").read()])
-        collection = SigmaCollection.from_yaml(merged)
-        found = [r for r in collection.rules if type(r).__name__ == "SigmaCorrelationRule"]
+        found = corrs_by_stem.get(stem, [])
         if len(found) != 1:
             raise ValueError(f"{stem}: expected exactly 1 correlation rule, got {len(found)}")
         corrs[stem] = found[0]
-    return corrs
+    return rules, corrs
 
 
 def load_events(directory):
     events = {}
     for path in sorted(glob.glob(os.path.join(directory, "*.json"))):
         stem = os.path.splitext(os.path.basename(path))[0]
-        events[stem] = json.load(open(path, encoding="utf-8"))
+        with open(path, encoding="utf-8") as fh:
+            events[stem] = json.load(fh)
     return events
 
 
 def main():
-    rules = load_atomic_rules()
+    rules, corr_rules = load_all_rules()
     events = load_events(EVENTS_DIR)
 
     print("== atomic 1/3  every atomic rule is paired with a sample-event file ==")
@@ -355,7 +406,6 @@ def main():
                 "not matched"
             )
 
-    corr_rules = load_correlation_rules()
     corr_events = load_events(CORR_EVENTS_DIR)
 
     print("== correlation 1/3  every correlation rule is paired with a timeline file ==")

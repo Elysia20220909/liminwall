@@ -20,6 +20,7 @@ import {
 } from "@/components/closed-loop/shared";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { useVisibilityPoll } from "@/hooks/use-visibility-poll";
 import { api, HttpError } from "@/lib/api";
 import type { LoopRule } from "@/lib/closedloop-api";
 import { type LiveCycle, type LiveCycleSummary, liveLoopApi } from "@/lib/closedloop-live-api";
@@ -214,30 +215,28 @@ export function ClosedLoopLivePanel({
   }, [findingId]);
 
   const selectedCycleId = selected?.id;
-  React.useEffect(() => {
-    if (!selectedCycleId || !active || busy || uploadBusy) return;
-    let disposed = false;
-    let timer: ReturnType<typeof setTimeout>;
-    const poll = async () => {
-      try {
-        const cycle = await liveLoopApi.get(selectedCycleId);
-        if (disposed || selectedRef.current !== cycle.id) return;
-        adopt(cycle, false, false);
-        setErrors([]);
-        if (isRunning(cycle.current ?? cycle.baseline)) timer = setTimeout(() => void poll(), 3000);
-      } catch (caught) {
-        if (!disposed) {
-          setErrors([(caught as Error).message]);
-          timer = setTimeout(() => void poll(), 5000);
-        }
-      }
-    };
-    timer = setTimeout(() => void poll(), 2000);
-    return () => {
-      disposed = true;
-      clearTimeout(timer);
-    };
-  }, [selectedCycleId, active, busy, uploadBusy, adopt]);
+  const pollLiveCycle = React.useCallback(
+    async ({ isActive }: { isActive: () => boolean }) => {
+      if (!selectedCycleId) return false;
+      const cycle = await liveLoopApi.get(selectedCycleId);
+      if (!isActive() || selectedRef.current !== cycle.id) return false;
+      adopt(cycle, false, false);
+      setErrors([]);
+      return isRunning(cycle.current ?? cycle.baseline);
+    },
+    [selectedCycleId, adopt],
+  );
+
+  useVisibilityPoll(pollLiveCycle, {
+    intervalMs: 3000,
+    initialDelayMs: 2000,
+    errorIntervalMs: 5000,
+    immediate: false,
+    enabled: Boolean(selectedCycleId && active && !busy && !uploadBusy),
+    onError: (caught) => {
+      setErrors([(caught as Error).message]);
+    },
+  });
 
   const action = async (kind: string, work: () => Promise<void>) => {
     if (busy || uploadBusy) return;

@@ -65,6 +65,30 @@ export function WorkerLaneBadge({ worker, className }: { worker: string; classNa
 
 // ---- Timestamp display ----
 
+const FULL_DATE_TIME_FORMATTER = new Intl.DateTimeFormat(DATE_LOCALE, {
+  year: "numeric",
+  month: "numeric",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+  second: "2-digit",
+});
+
+const ACTIVITY_TIME_FORMATTER = new Intl.DateTimeFormat(DATE_LOCALE, {
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+});
+
+const SHORT_CLOCK_FORMATTER = new Intl.DateTimeFormat(DATE_LOCALE, {
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hour12: false,
+});
+
 export function ActivityTime({ ts }: { ts: string }) {
   if (!ts) return null;
   const date = new Date(ts);
@@ -72,17 +96,11 @@ export function ActivityTime({ ts }: { ts: string }) {
   return (
     <time
       dateTime={date.toISOString()}
-      title={date.toLocaleString(DATE_LOCALE)}
+      title={FULL_DATE_TIME_FORMATTER.format(date)}
       className="text-muted-foreground font-mono text-[10px] tabular-nums"
       suppressHydrationWarning
     >
-      {date.toLocaleString(DATE_LOCALE, {
-        month: "2-digit",
-        day: "2-digit",
-        hour: "2-digit",
-        minute: "2-digit",
-        hour12: false,
-      })}
+      {ACTIVITY_TIME_FORMATTER.format(date)}
     </time>
   );
 }
@@ -91,12 +109,7 @@ export function fmtShortClock(ts?: string): string | undefined {
   if (!ts) return undefined;
   const date = new Date(ts);
   if (Number.isNaN(date.getTime())) return undefined;
-  return date.toLocaleTimeString(DATE_LOCALE, {
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
-  });
+  return SHORT_CLOCK_FORMATTER.format(date);
 }
 
 export function computeDurationMs(startTs?: string, endTs?: string): number | null {

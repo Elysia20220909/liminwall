@@ -5,6 +5,7 @@ import * as React from "react";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
 
+import { useVisibilityPoll } from "@/hooks/use-visibility-poll";
 import { mergeBySeq } from "@/lib/activity-merge";
 import { api, openSse } from "@/lib/api";
 import { MOCK } from "@/lib/mock/enabled";
@@ -35,6 +36,7 @@ import {
 export function useSessionStream(
   taskId: string,
   setActiveId: React.Dispatch<React.SetStateAction<string>>,
+  externalPendingIntercepts?: InterceptApprovalRow[],
 ) {
   const t = useTranslations("sessions");
   const [mainSegs, setMainSegs] = React.useState<{ seq: number; created_at: string }[]>([{ seq: 0, created_at: "" }]);
@@ -66,7 +68,8 @@ export function useSessionStream(
   const [sessionTokens, setSessionTokens] = React.useState<Record<string, SessionTokenUsage>>({});
   const [llmResolutions, setLLMResolutions] = React.useState<TaskLLMResolutions | null>(null);
   // Pending intercept requests for this task — used to show warning icons on sessions.
-  const [pendingIntercepts, setPendingIntercepts] = React.useState<InterceptApprovalRow[]>([]);
+  const [polledPendingIntercepts, setPolledPendingIntercepts] = React.useState<InterceptApprovalRow[]>([]);
+  const pendingIntercepts = externalPendingIntercepts ?? polledPendingIntercepts;
 
   // Refs backing SSE/loading without re-render churn.
   const snapshotRef = React.useRef(0); // task-level snapshot cursor → SSE since=
@@ -207,94 +210,71 @@ export function useSessionStream(
   );
 
   // ── task token total (whole task, all agents) ───────────────────────────────────
-  React.useEffect(() => {
-    let alive = true;
-    const load = () =>
-      api
-        .tokenStats(taskId)
-        .then((r) => {
-          if (!alive) return;
-          setTaskTokens(r.total);
-          setSessionTokens(Object.fromEntries(r.sessions.map((item) => [item.session, item])));
-        })
-        .catch(() => {
-          // Polling is best-effort; the next interval retries automatically.
-        });
-    void load();
-    const t = setInterval(load, 5000);
-    return () => {
-      alive = false;
-      clearInterval(t);
-    };
-  }, [taskId]);
+  const loadTokenStats = React.useCallback(
+    async ({ isActive }: { isActive: () => boolean }) => {
+      try {
+        const r = await api.tokenStats(taskId);
+        if (!isActive()) return;
+        setTaskTokens(r.total);
+        setSessionTokens(Object.fromEntries(r.sessions.map((item) => [item.session, item])));
+      } catch {
+        // Polling is best-effort; the next interval retries automatically.
+      }
+    },
+    [taskId],
+  );
+  useVisibilityPoll(loadTokenStats, { intervalMs: 5000 });
 
-  React.useEffect(() => {
-    let alive = true;
-    setMainChatRunning(null);
-    const load = () => {
+  const loadChatStatus = React.useCallback(
+    async ({ isActive }: { isActive: () => boolean }) => {
       const request = ++chatStatusRequestRef.current;
-      return api
-        .chatStatus(taskId)
-        .then(({ running }) => {
-          if (alive && chatStatusRequestRef.current === request) setMainChatRunning(running);
-        })
-        .catch(() => {
-          // Keep the last authoritative value. Before the first success, recent
-          // activity remains a conservative fallback.
-        });
-    };
-    void load();
-    const timer = setInterval(load, 2000);
-    return () => {
-      alive = false;
-      clearInterval(timer);
-    };
-  }, [taskId]);
+      try {
+        const { running } = await api.chatStatus(taskId);
+        if (isActive() && chatStatusRequestRef.current === request) setMainChatRunning(running);
+      } catch {
+        // Keep the last authoritative value. Before the first success, recent
+        // activity remains a conservative fallback.
+      }
+    },
+    [taskId],
+  );
+  useVisibilityPoll(loadChatStatus, { intervalMs: 2000 });
 
-  React.useEffect(() => {
-    let alive = true;
-    const load = () =>
-      api
-        .taskLLMResolution(taskId)
-        .then((value) => {
-          if (alive) setLLMResolutions(value);
-        })
-        .catch(() => {
-          // Polling is best-effort; the next interval retries automatically.
-        });
-    void load();
-    const timer = setInterval(load, 10_000);
-    return () => {
-      alive = false;
-      clearInterval(timer);
-    };
-  }, [taskId]);
+  const loadLLMResolution = React.useCallback(
+    async ({ isActive }: { isActive: () => boolean }) => {
+      try {
+        const value = await api.taskLLMResolution(taskId);
+        if (isActive()) setLLMResolutions(value);
+      } catch {
+        // Polling is best-effort; the next interval retries automatically.
+      }
+    },
+    [taskId],
+  );
+  useVisibilityPoll(loadLLMResolution, { intervalMs: 10_000 });
 
-  React.useEffect(() => {
-    let alive = true;
-    const load = () =>
-      api
-        .interceptTask(taskId)
-        .then((rows) => {
-          if (alive) setPendingIntercepts(rows.filter((r) => r.status === "pending"));
-        })
-        .catch(() => {
-          // Polling is best-effort; the next interval retries automatically.
-        });
-    void load();
-    const t = setInterval(load, 5000);
-    return () => {
-      alive = false;
-      clearInterval(t);
-    };
-  }, [taskId]);
+  const loadPendingIntercepts = React.useCallback(
+    async ({ isActive }: { isActive: () => boolean }) => {
+      try {
+        const rows = await api.interceptTask(taskId);
+        if (isActive()) setPolledPendingIntercepts(rows.filter((r) => r.status === "pending"));
+      } catch {
+        // Polling is best-effort; the next interval retries automatically.
+      }
+    },
+    [taskId],
+  );
+  useVisibilityPoll(loadPendingIntercepts, {
+    intervalMs: 5000,
+    enabled: externalPendingIntercepts === undefined,
+  });
 
-  // Re-render on a timer so "streaming" liveness recomputes as activity goes stale.
+  // Re-render on a visible-tab timer so "streaming" liveness recomputes as activity goes stale.
   const [, setTick] = React.useState(0);
-  React.useEffect(() => {
-    const id = setInterval(() => setTick((t) => t + 1), 1500);
-    return () => clearInterval(id);
+  const bumpLivenessTick = React.useCallback(() => {
+    setTick((n) => n + 1);
   }, []);
+  useVisibilityPoll(bumpLivenessTick, { intervalMs: 1500, immediate: false });
 
   // ── first load + single task SSE ────────────────────────────────────────────────
   // On task open: load Main's latest page, take the task-level snapshot cursor from
@@ -304,12 +284,14 @@ export function useSessionStream(
   // ID) resumes from the DB, so a dropped realtime link self-heals; seq-merge dedups.
   React.useEffect(() => {
     setStore({});
+    firstIntentsRef.current = [];
     setIntents([]);
     setIntentAssets([]);
     setOlderIntents([]);
     setFirstIntentsHasMore(false);
     setOlderIntentsHasMore(false);
     setHasLoadedOlderIntentsPage(false);
+    setMainChatRunning(null);
     setTaskTokens(null);
     setSessionTokens({});
     setLLMResolutions(null);
@@ -487,64 +469,47 @@ export function useSessionStream(
     };
   }, [taskId, patchStore, setActiveId, t]);
 
-  React.useEffect(() => {
-    let active = true;
-    const load = () =>
-      api
-        .taskIntentAssets(taskId)
-        .then((assets) => {
-          if (active) setIntentAssets(assets);
-        })
-        .catch(() => {
-          // The next poll retries; Worker controls and transcripts remain available.
-        });
-    void load();
-    const timer = setInterval(load, 5000);
-    return () => {
-      active = false;
-      clearInterval(timer);
-    };
-  }, [taskId]);
+  const loadIntentAssets = React.useCallback(
+    async ({ isActive }: { isActive: () => boolean }) => {
+      try {
+        const assets = await api.taskIntentAssets(taskId);
+        if (isActive()) setIntentAssets(assets);
+      } catch {
+        // The next poll retries; Worker controls and transcripts remain available.
+      }
+    },
+    [taskId],
+  );
+  useVisibilityPoll(loadIntentAssets, { intervalMs: 5000 });
 
   // ── worker (intent) session list — paged, poll first page lightly ───────────────
-  React.useEffect(() => {
-    let active = true;
-    firstIntentsRef.current = [];
-    setIntents([]);
-    setOlderIntents([]);
-    setFirstIntentsHasMore(false);
-    setOlderIntentsHasMore(false);
-    const load = () =>
-      api
-        .intentsPage(taskId, 0, 300)
-        .then((r) => {
-          if (!active) return;
-          const freshIds = new Set(r.items.map((item) => item.id));
-          const oldestFreshId = r.items.reduce((minimum, item) => Math.min(minimum, Number(item.id)), Infinity);
-          const displaced = r.hasMore
-            ? firstIntentsRef.current.filter((item) => !freshIds.has(item.id) && Number(item.id) < oldestFreshId)
-            : [];
-          if (displaced.length > 0) {
-            setOlderIntents((previous) => {
-              const byId = new Map(previous.map((item) => [item.id, item]));
-              for (const item of displaced) byId.set(item.id, item);
-              return [...byId.values()];
-            });
-          }
-          firstIntentsRef.current = r.items;
-          setIntents(r.items);
-          setFirstIntentsHasMore(r.hasMore);
-        })
-        .catch(() => {
-          // Polling is best-effort; the next interval retries automatically.
-        });
-    void load();
-    const t = setInterval(load, 5000);
-    return () => {
-      active = false;
-      clearInterval(t);
-    };
-  }, [taskId]);
+  const loadIntentsPage = React.useCallback(
+    async ({ isActive }: { isActive: () => boolean }) => {
+      try {
+        const r = await api.intentsPage(taskId, 0, 300);
+        if (!isActive()) return;
+        const freshIds = new Set(r.items.map((item) => item.id));
+        const oldestFreshId = r.items.reduce((minimum, item) => Math.min(minimum, Number(item.id)), Infinity);
+        const displaced = r.hasMore
+          ? firstIntentsRef.current.filter((item) => !freshIds.has(item.id) && Number(item.id) < oldestFreshId)
+          : [];
+        if (displaced.length > 0) {
+          setOlderIntents((previous) => {
+            const byId = new Map(previous.map((item) => [item.id, item]));
+            for (const item of displaced) byId.set(item.id, item);
+            return [...byId.values()];
+          });
+        }
+        firstIntentsRef.current = r.items;
+        setIntents(r.items);
+        setFirstIntentsHasMore(r.hasMore);
+      } catch {
+        // Polling is best-effort; the next interval retries automatically.
+      }
+    },
+    [taskId],
+  );
+  useVisibilityPoll(loadIntentsPage, { intervalMs: 5000 });
 
   const loadOlderIntents = React.useCallback(() => {
     if (loadingOlderIntents) return;

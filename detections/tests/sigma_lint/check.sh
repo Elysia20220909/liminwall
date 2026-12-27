@@ -35,8 +35,12 @@ install_step() {
   exit "$install_rc"
 }
 
-install_step pip install --quiet --disable-pip-version-check \
-  "sigma-cli==${VERSION}" "pySigma-validators-sigmahq==${SIGMAHQ_VALIDATORS_VERSION}"
+if [ "${LIMINWALL_SIGMA_PREINSTALLED:-0}" = "1" ] && [ -x /opt/venvs/sigma-lint/bin/sigma ]; then
+  PATH="/opt/venvs/sigma-lint/bin:$PATH"
+else
+  install_step pip install --quiet --disable-pip-version-check \
+    "sigma-cli==${VERSION}" "pySigma-validators-sigmahq==${SIGMAHQ_VALIDATORS_VERSION}"
+fi
 
 # The four issue types the documented baseline (validators.yml) intentionally
 # excludes. Any issue outside this set must fail the build.

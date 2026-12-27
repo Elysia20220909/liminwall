@@ -88,37 +88,95 @@ jobs:
           persist-credentials: false
       - name: ハーネスの登録の同期チェック（run-all.sh・CI・ディレクトリ）
         run: detections/tests/check-harness-sync.sh
-      - name: ゲート検査（triage 自己テスト・防御ガイド Sigma テンプレート）＋ Suricata イメージ事前取得（並列）
+      - name: ゲート検査（triage 自己テスト）＋共有テストイメージ構築＋Suricata イメージ事前取得（並列）
+        env:
+          LIMINWALL_SIGMA_IMAGE: liminwall-detections-test:local
         run: |
-          set -e
+          set -uo pipefail
           tmp=$(mktemp -d)
           trap 'rm -rf "$tmp"' EXIT
           (detections/tests/triage-selftest.sh >"$tmp/triage.log" 2>&1) & p1=$!
-          (detections/tests/check-defense-template.sh >"$tmp/template.log" 2>&1) & p2=$!
+          (
+            docker build --pull=false -t "$LIMINWALL_SIGMA_IMAGE" - <<'DOCKERFILE'
+          FROM python:3.12-slim
+          ARG SIGMA_CLI_VERSION=3.1.0
+          ARG SIGMAHQ_VALIDATORS_VERSION=0.21.0
+          ARG PYSIGMA_VERSION=2.0.0
+          ARG PYMISP_VERSION=2.5.34.4
+          RUN set -eu; \
+              export PIP_CACHE_DIR=/tmp/pip-cache; \
+              pip install --disable-pip-version-check "sigma-cli==${SIGMA_CLI_VERSION}"; \
+              for plugin in splunk elasticsearch loki kusto; do \
+                sigma plugin install "$plugin"; \
+              done; \
+              python3 -m venv /opt/venvs/sigma-lint; \
+              /opt/venvs/sigma-lint/bin/pip install --disable-pip-version-check \
+                "sigma-cli==${SIGMA_CLI_VERSION}" \
+                "pySigma-validators-sigmahq==${SIGMAHQ_VALIDATORS_VERSION}"; \
+              python3 -m venv /opt/venvs/sigma-match; \
+              /opt/venvs/sigma-match/bin/pip install --disable-pip-version-check \
+                "pysigma==${PYSIGMA_VERSION}"; \
+              python3 -m venv /opt/venvs/misp; \
+              /opt/venvs/misp/bin/pip install --disable-pip-version-check \
+                "pymisp==${PYMISP_VERSION}"; \
+              python3 -m venv /opt/venvs/scapy; \
+              /opt/venvs/scapy/bin/pip install --disable-pip-version-check scapy; \
+              rm -rf /tmp/pip-cache
+          ENV LIMINWALL_SIGMA_PREINSTALLED=1
+          DOCKERFILE
+          ) >"$tmp/build.log" 2>&1 & p2=$!
           (docker pull -q jasonish/suricata:latest >"$tmp/pull.log" 2>&1) & p3=$!
           fail=0
           wait "$p1" || { echo "=== triage-selftest ==="; cat "$tmp/triage.log"; fail=1; }
-          wait "$p2" || { echo "=== check-defense-template ==="; cat "$tmp/template.log"; fail=1; }
+          wait "$p2" || { echo "=== docker build shared image ==="; cat "$tmp/build.log"; fail=1; }
           wait "$p3" || { echo "=== docker pull suricata ==="; cat "$tmp/pull.log"; fail=1; }
           cat "$tmp/triage.log"
-          cat "$tmp/template.log"
           exit "$fail"
-      - name: Sigma ルールの再現テスト（sigma check、バックエンドへの変換、指標の保持）
-        run: detections/tests/sigma/run.sh
-      - name: Sigma の実イベント照合テスト（攻撃のサンプルで発火し、正常では発火しない）
-        run: detections/tests/sigma_match/run.sh
-      - name: Sigma の SigmaHQ 慣例チェック（検証器一式と文書化した基準）
-        run: detections/tests/sigma_lint/run.sh
-      - name: Sigma のバックエンド移植性テスト（相関ルールが複数のバックエンドへ変換できる）
-        run: detections/tests/sigma_backends/run.sh
-      - name: Suricata ルールの再現テスト（pcap を合成し、suricata -r の警報数を確かめる）
-        run: detections/tests/suricata/run.sh
-      - name: ATT&CK レイヤーとルールの整合テスト
-        run: detections/tests/attack/run.sh
-      - name: 検知の指標と上流ソースの一致テスト（上流の取り込みによるずれを防ぐ）
-        run: detections/tests/indicators/run.sh
-      - name: 指標の MISP 書き出しと CSV の同期テスト（pymisp で MISP 形式を検証）
-        run: detections/tests/misp/run.sh
+      - name: ゲート検査（防御ガイド Sigma テンプレート整合チェック）
+        env:
+          LIMINWALL_SIGMA_IMAGE: liminwall-detections-test:local
+        run: detections/tests/check-defense-template.sh
+      - name: 8 つの検知テストスイートを並列実行
+        env:
+          LIMINWALL_SIGMA_IMAGE: liminwall-detections-test:local
+        run: |
+          set -uo pipefail
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          suites=()
+          pids=()
+          launch() {
+            local name="$1"
+            local script="$2"
+            suites+=("$name")
+            ("$script" >"$tmp/$name.log" 2>&1) &
+            pids+=("$!")
+          }
+          launch sigma          detections/tests/sigma/run.sh
+          launch sigma_match    detections/tests/sigma_match/run.sh
+          launch sigma_lint     detections/tests/sigma_lint/run.sh
+          launch sigma_backends detections/tests/sigma_backends/run.sh
+          launch suricata       detections/tests/suricata/run.sh
+          launch attack         detections/tests/attack/run.sh
+          launch indicators     detections/tests/indicators/run.sh
+          launch misp           detections/tests/misp/run.sh
+          fail=0
+          summary=""
+          for i in "${!suites[@]}"; do
+            name="${suites[$i]}"
+            rc=0
+            wait "${pids[$i]}" || rc=$?
+            printf '\n===== %s =====\n' "$name"
+            cat "$tmp/$name.log"
+            if [ "$rc" -eq 0 ]; then
+              summary="${summary}  PASS  ${name}"$'\n'
+            else
+              summary="${summary}  FAIL  ${name} (exit ${rc})"$'\n'
+              fail=1
+            fi
+          done
+          printf '\n===== detection suites summary =====\n%s' "$summary"
+          exit "$fail"
 
   detections-gate:
     needs: [changes, detections]

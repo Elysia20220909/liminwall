@@ -2,16 +2,36 @@
 
 import * as React from "react";
 
+import dynamic from "next/dynamic";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 
 import { useTranslations } from "next-intl";
 
-import { OfflineClosedLoopPanel } from "@/components/closed-loop/offline-closed-loop-panel";
-import { ClosedLoopLivePanel } from "@/components/closed-loop-live-panel";
-import { ClosedLoopRangePanel } from "@/components/closed-loop-range-panel";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { OFFENSIVE } from "@/config/app-config";
+
+function ClosedLoopPanelSkeleton() {
+  return (
+    <div className="flex flex-col gap-5" aria-busy="true">
+      <Skeleton className="h-24 w-full rounded-[8px]" />
+      <Skeleton className="h-64 w-full rounded-[8px]" />
+    </div>
+  );
+}
+
+const ClosedLoopLivePanel = dynamic(
+  () => import("@/components/closed-loop-live-panel").then((m) => m.ClosedLoopLivePanel),
+  { ssr: false, loading: () => <ClosedLoopPanelSkeleton /> },
+);
+const ClosedLoopRangePanel = dynamic(
+  () => import("@/components/closed-loop-range-panel").then((m) => m.ClosedLoopRangePanel),
+  { ssr: false, loading: () => <ClosedLoopPanelSkeleton /> },
+);
+const OfflineClosedLoopPanel = dynamic(
+  () => import("@/components/closed-loop/offline-closed-loop-panel").then((m) => m.OfflineClosedLoopPanel),
+  { ssr: false, loading: () => <ClosedLoopPanelSkeleton /> },
+);
 
 type ClosedLoopTab = "live" | "range" | "offline";
 

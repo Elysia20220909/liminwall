@@ -25,6 +25,10 @@ install_step() {
   exit "$install_rc"
 }
 
+if [ "${LIMINWALL_SIGMA_PREINSTALLED:-0}" = "1" ] && [ -x /opt/venvs/sigma-match/bin/python3 ]; then
+  exec /opt/venvs/sigma-match/bin/python3 /src/check.py
+fi
+
 install_step pip install --quiet --disable-pip-version-check "pysigma==${VERSION}"
 
 exec python3 /src/check.py

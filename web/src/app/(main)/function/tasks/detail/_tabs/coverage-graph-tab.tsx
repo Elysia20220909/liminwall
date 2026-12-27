@@ -248,13 +248,20 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
     [renderNodes, renderEdges],
   );
 
-  gDataRef.current = {
-    nodes: toG6Nodes(renderNodes, kindLabel, moreLabel),
-    edges: renderEdges.map((e) => ({ source: e.src, target: e.dst })),
-  };
-  const rmap = new Map<string, RenderNode>();
-  for (const rn of renderNodes) rmap.set(rn.key, rn);
-  renderMapRef.current = rmap;
+  const gData = React.useMemo(
+    () => ({
+      nodes: toG6Nodes(renderNodes, kindLabel, moreLabel),
+      edges: renderEdges.map((e) => ({ source: e.src, target: e.dst })),
+    }),
+    [renderNodes, renderEdges, kindLabel, moreLabel],
+  );
+  const renderMap = React.useMemo(() => {
+    const rmap = new Map<string, RenderNode>();
+    for (const rn of renderNodes) rmap.set(rn.key, rn);
+    return rmap;
+  }, [renderNodes]);
+  gDataRef.current = gData;
+  renderMapRef.current = renderMap;
 
   const applyData = React.useCallback(() => {
     const graph = graphRef.current;
@@ -377,17 +384,27 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
     });
   }, []);
 
-  const selectedFold =
-    selectedFoldId != null
-      ? ((renderNodes.find((n) => n.fold && n.key === selectedFoldId) as FoldNode | undefined) ?? null)
-      : null;
+  const selectedFold = React.useMemo(() => {
+    if (selectedFoldId == null) return null;
+    const rn = renderMap.get(selectedFoldId);
+    return rn?.fold ? (rn as FoldNode) : null;
+  }, [selectedFoldId, renderMap]);
   React.useEffect(() => {
     if (selectedFoldId != null && !selectedFold) setSelectedFoldId(null);
   }, [selectedFoldId, selectedFold]);
 
-  const total = data?.nodes.length ?? 0;
-  const tested = data?.nodes.filter((n) => n.in_scope && n.tested).length ?? 0;
-  const inScope = data?.nodes.filter((n) => n.in_scope).length ?? 0;
+  const { total, tested, inScope } = React.useMemo(() => {
+    const nodes = data?.nodes ?? [];
+    let inScopeCount = 0;
+    let testedCount = 0;
+    for (let i = 0; i < nodes.length; i++) {
+      if (nodes[i].in_scope) {
+        inScopeCount++;
+        if (nodes[i].tested) testedCount++;
+      }
+    }
+    return { total: nodes.length, tested: testedCount, inScope: inScopeCount };
+  }, [data]);
   const loadErrorText = t.has("graph.loadError")
     ? t("graph.loadError", { message: fetchError })
     : `カバレッジグラフを読み込めませんでした：${fetchError}`;

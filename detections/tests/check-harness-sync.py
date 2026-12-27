@@ -46,11 +46,19 @@ import os
 import re
 import sys
 
-# Default to /repo, the mount point check-harness-sync.sh uses inside Docker.
-# Track whether the caller set the variable so a missing-path failure can tell a
-# host-direct runner why ROOT is /repo (see main()).
-ROOT = os.environ.get("LIMINWALL_REPO_ROOT", "/repo")
+# Default to /repo inside Docker (check-harness-sync.sh mounts the repo there),
+# falling back to this script's repository root when run directly on the host.
+_DEFAULT_ROOT = "/repo"
+_SCRIPT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 ROOT_FROM_ENV = "LIMINWALL_REPO_ROOT" in os.environ
+if ROOT_FROM_ENV:
+    ROOT = os.environ["LIMINWALL_REPO_ROOT"]
+elif os.path.exists(os.path.join(_DEFAULT_ROOT, "detections", "tests", "run-all.sh")):
+    ROOT = _DEFAULT_ROOT
+elif os.path.exists(os.path.join(_SCRIPT_ROOT, "detections", "tests", "run-all.sh")):
+    ROOT = _SCRIPT_ROOT
+else:
+    ROOT = _DEFAULT_ROOT
 TESTS_DIR = os.path.join(ROOT, "detections", "tests")
 RUN_ALL = os.path.join(TESTS_DIR, "run-all.sh")
 CI_WORKFLOW = os.path.join(ROOT, ".github", "workflows", "detections.yml")
@@ -75,15 +83,29 @@ def suites_from_run_all(path):
 
 
 def suites_from_ci(path):
-    """Ordered suite names in the per-suite `run:` steps of the CI workflow."""
+    """Ordered suite names invoked in the CI workflow (supports both per-suite
+    `run: detections/tests/<suite>/run.sh` steps and parallel
+    `launch <suite> detections/tests/<suite>/run.sh` invocations)."""
     names = []
     with open(path, encoding="utf-8") as f:
         for line in f:
-            m = re.search(r"run:\s*detections/tests/([^/]+)/run\.sh\s*$", line)
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            m = re.match(
+                r"^(?:run:\s*|launch\s+(\S+)\s+)detections/tests/([^/\s]+)/run\.sh\s*$",
+                stripped,
+            )
             if m:
-                names.append(m.group(1))
+                alias, suite = m.group(1), m.group(2)
+                if alias is not None and alias != suite:
+                    fail(
+                        f"CI workflow launch label {alias!r} does not match "
+                        f"suite path {suite!r} in {path}"
+                    )
+                names.append(suite)
     if not names:
-        fail(f"found no `run: detections/tests/<suite>/run.sh` steps in {path}")
+        fail(f"found no `detections/tests/<suite>/run.sh` invocations in {path}")
     return names
 
 

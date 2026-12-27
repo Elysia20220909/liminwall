@@ -4,11 +4,17 @@ import * as React from "react";
 
 import {
   computeVirtualWindow,
+  createSharedRowObserver,
   type Group,
   groupContainsSeq,
+  type ObserveRow,
+  type SharedRowObserver,
   VIRTUALIZE_THRESHOLD,
   type VirtualWindow,
 } from "@/lib/transcript-groups";
+
+export type { ObserveRow, SharedRowObserver };
+export { createSharedRowObserver };
 
 interface ViewportState {
   scrollTop: number;
@@ -55,10 +61,21 @@ export function useVirtualTranscript(groups: readonly Group[], focusedSeq: numbe
     }
   }, []);
 
+  const rowObserverRef = React.useRef<SharedRowObserver | null>(null);
+  const observeRow = React.useCallback<ObserveRow>(
+    (key, el) => {
+      rowObserverRef.current ??= createSharedRowObserver(onMeasure);
+      return rowObserverRef.current.observe(key, el);
+    },
+    [onMeasure],
+  );
+
   React.useEffect(
     () => () => {
       cancelMeasureRef.current?.();
       cancelMeasureRef.current = null;
+      rowObserverRef.current?.disconnect();
+      rowObserverRef.current = null;
     },
     [],
   );
@@ -140,19 +157,19 @@ export function useVirtualTranscript(groups: readonly Group[], focusedSeq: numbe
     measureVer,
   ]);
 
-  return { listRef, onMeasure, win };
+  return { listRef, onMeasure, observeRow, win };
 }
 
 // Generic memoized row wrapper that forwards stable props to `renderRow`
 // without forcing a fresh `children` ReactNode on every parent render.
 function VirtualMeasuredRowInner<P extends object>({
   itemKey,
-  onMeasure,
+  observeRow,
   Row,
   rowProps,
 }: {
   itemKey: string;
-  onMeasure: (key: string, height: number) => void;
+  observeRow: ObserveRow;
   Row: React.ComponentType<P>;
   rowProps: P;
 }) {
@@ -160,16 +177,8 @@ function VirtualMeasuredRowInner<P extends object>({
   React.useLayoutEffect(() => {
     const el = rowRef.current;
     if (!el) return;
-    const report = () => {
-      const h = el.getBoundingClientRect().height;
-      if (h > 0) onMeasure(itemKey, h);
-    };
-    report();
-    if (typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(report);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [itemKey, onMeasure]);
+    return observeRow(itemKey, el);
+  }, [itemKey, observeRow]);
 
   return (
     <div ref={rowRef}>

@@ -63,12 +63,21 @@ jobs:
           node-version: "22"
 
       # 新規サードパーティ GitHub Action や site/package.json への依存追加を避け、
-      # 一時ディレクトリへバージョン固定の Bun と Playwright を展開する。
+      # 一時ディレクトリへバージョン固定の Bun と Playwright を展開する（キャッシュ再利用）。
+      - name: Restore pinned Bun and Playwright CLI tools cache
+        id: site-tools-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/site-tools
+          key: site-tools-${{ runner.os }}-node22-bun-${{ env.BUN_VERSION }}-pw-${{ env.PLAYWRIGHT_VERSION }}
+
       - name: Install pinned Bun and Playwright CLI tools
         working-directory: .
         run: |
-          mkdir -p /tmp/site-tools
-          npm install --prefix /tmp/site-tools --no-audit --no-fund "bun@${BUN_VERSION}" "playwright@${PLAYWRIGHT_VERSION}"
+          if [ "${{ steps.site-tools-cache.outputs.cache-hit }}" != "true" ] || [ ! -x /tmp/site-tools/node_modules/.bin/bun ] || [ ! -x /tmp/site-tools/node_modules/.bin/playwright ]; then
+            mkdir -p /tmp/site-tools
+            npm install --prefix /tmp/site-tools --no-audit --no-fund "bun@${BUN_VERSION}" "playwright@${PLAYWRIGHT_VERSION}"
+          fi
           echo "/tmp/site-tools/node_modules/.bin" >> "$GITHUB_PATH"
 
       - name: Restore Playwright Chromium browser cache
@@ -81,15 +90,36 @@ jobs:
         working-directory: .
         run: /tmp/site-tools/node_modules/.bin/playwright install chromium --with-deps
 
+      - name: Restore Bun install cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-install-cache-${{ runner.os }}-${{ env.BUN_VERSION }}-${{ hashFiles('site/bun.lock') }}
+          restore-keys: |
+            bun-install-cache-${{ runner.os }}-${{ env.BUN_VERSION }}-
+
       - name: Install site dependencies
         run: bun install --frozen-lockfile --ignore-scripts
 
-      - name: Unit tests, Typecheck, and Biome check
+      - name: Unit tests, Typecheck, and Biome check (parallel)
         run: |
           set -e
-          bun test
-          bun run typecheck
-          bun run check
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          (bun test >"$tmp/test.log" 2>&1) & p1=$!
+          (bun run typecheck >"$tmp/typecheck.log" 2>&1) & p2=$!
+          (bun run check >"$tmp/check.log" 2>&1) & p3=$!
+          fail=0
+          if wait "$p1"; then
+            cat "$tmp/test.log"
+          else
+            echo "=== bun test ==="
+            cat "$tmp/test.log"
+            fail=1
+          fi
+          wait "$p2" || { echo "=== bun run typecheck ==="; cat "$tmp/typecheck.log"; fail=1; }
+          wait "$p3" || { echo "=== bun run check ==="; cat "$tmp/check.log"; fail=1; }
+          exit "$fail"
 
       - name: Restore Next.js site build cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

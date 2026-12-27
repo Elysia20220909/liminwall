@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 
@@ -38,22 +39,60 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useVisibilityPoll } from "@/hooks/use-visibility-poll";
 import { api, HttpError } from "@/lib/api";
 import { toneClasses } from "@/lib/status";
-import type { LLMProfile, Task } from "@/lib/types";
+import type { InterceptApprovalRow, LLMProfile, Task } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-import { AssetsTab } from "./_tabs/assets-tab";
-import { BroadcastTab } from "./_tabs/broadcast-tab";
-import { CoverageGraphTab } from "./_tabs/coverage-graph-tab";
-import { FindingsTab } from "./_tabs/findings-tab";
-import { GraphTab } from "./_tabs/graph-tab";
-import { InterceptTab } from "./_tabs/intercept-tab";
-import { OverviewTab } from "./_tabs/overview-tab";
-import { ReportTab } from "./_tabs/report-tab";
-import { RetestsTab } from "./_tabs/retests-tab";
 import { SessionsTab } from "./_tabs/sessions-tab";
 import { TaskContainment } from "./containment";
+
+function TabLoadingSkeleton() {
+  return (
+    <div className="flex flex-col gap-3" aria-busy="true">
+      <Skeleton className="h-10 w-full rounded-[6px]" />
+      <Skeleton className="h-64 w-full rounded-[8px]" />
+    </div>
+  );
+}
+
+const OverviewTab = dynamic(() => import("./_tabs/overview-tab").then((m) => m.OverviewTab), {
+  ssr: false,
+  loading: () => <TabLoadingSkeleton />,
+});
+const GraphTab = dynamic(() => import("./_tabs/graph-tab").then((m) => m.GraphTab), {
+  ssr: false,
+  loading: () => <TabLoadingSkeleton />,
+});
+const BroadcastTab = dynamic(() => import("./_tabs/broadcast-tab").then((m) => m.BroadcastTab), {
+  ssr: false,
+  loading: () => <TabLoadingSkeleton />,
+});
+const FindingsTab = dynamic(() => import("./_tabs/findings-tab").then((m) => m.FindingsTab), {
+  ssr: false,
+  loading: () => <TabLoadingSkeleton />,
+});
+const RetestsTab = dynamic(() => import("./_tabs/retests-tab").then((m) => m.RetestsTab), {
+  ssr: false,
+  loading: () => <TabLoadingSkeleton />,
+});
+const AssetsTab = dynamic(() => import("./_tabs/assets-tab").then((m) => m.AssetsTab), {
+  ssr: false,
+  loading: () => <TabLoadingSkeleton />,
+});
+const CoverageGraphTab = dynamic(() => import("./_tabs/coverage-graph-tab").then((m) => m.CoverageGraphTab), {
+  ssr: false,
+  loading: () => <TabLoadingSkeleton />,
+});
+const InterceptTab = dynamic(() => import("./_tabs/intercept-tab").then((m) => m.InterceptTab), {
+  ssr: false,
+  loading: () => <TabLoadingSkeleton />,
+});
+const ReportTab = dynamic(() => import("./_tabs/report-tab").then((m) => m.ReportTab), {
+  ssr: false,
+  loading: () => <TabLoadingSkeleton />,
+});
 
 const TAB_VALUES = [
   "sessions",
@@ -229,7 +268,13 @@ function TaskDetailInner() {
   const [notFound, setNotFound] = React.useState(false);
   const [loadError, setLoadError] = React.useState("");
   const [tab, setTab] = React.useState<DetailTab>(urlTab);
-  const [interceptPendingCount, setInterceptPendingCount] = React.useState(0);
+  const [interceptsTaskId, setInterceptsTaskId] = React.useState(id);
+  const [pendingIntercepts, setPendingIntercepts] = React.useState<InterceptApprovalRow[]>([]);
+  if (interceptsTaskId !== id) {
+    setInterceptsTaskId(id);
+    setPendingIntercepts([]);
+  }
+  const interceptPendingCount = pendingIntercepts.length;
   const [profiles, setProfiles] = React.useState<LLMProfile[]>([]);
   const [archiving, setArchiving] = React.useState(false);
 
@@ -259,32 +304,26 @@ function TaskDetailInner() {
       .catch(() => setProfiles([]));
   }, []);
 
-  React.useEffect(() => {
-    let alive = true;
-    const loadIntercepts = () =>
-      api
-        .interceptTask(id)
-        .then((rows) => {
-          if (alive) setInterceptPendingCount(rows.filter((r) => r.status === "pending").length);
-        })
-        .catch(() => {
-          // Polling is best-effort; the next interval retries automatically.
-        });
-    void loadIntercepts();
-    const timer = setInterval(loadIntercepts, 5000);
-    return () => {
-      alive = false;
-      clearInterval(timer);
-    };
-  }, [id]);
+  // Shared task intercept poll: feeds both the tab badge and SessionsTab so
+  // api.interceptTask(id) is never double-polled every 5s.
+  const loadIntercepts = React.useCallback(
+    async ({ isActive }: { isActive: () => boolean }) => {
+      try {
+        const rows = await api.interceptTask(id);
+        if (isActive()) setPendingIntercepts(rows.filter((r) => r.status === "pending"));
+      } catch {
+        // Polling is best-effort; the next interval retries automatically.
+      }
+    },
+    [id],
+  );
+  useVisibilityPoll(loadIntercepts, { intervalMs: 5000 });
 
-  const taskLoadInFlight = React.useRef<string | null>(null);
-  const load = React.useCallback(() => {
-    if (taskLoadInFlight.current === id) return;
-    taskLoadInFlight.current = id;
-    Promise.all([api.task(id), api.stats(id).catch(() => null)])
-      .then(([taskResp, s]) => {
-        if (taskLoadInFlight.current !== id) return;
+  const loadTask = React.useCallback(
+    async ({ isActive }: { isActive: () => boolean }) => {
+      try {
+        const [taskResp, s] = await Promise.all([api.task(id), api.stats(id).catch(() => null)]);
+        if (!isActive()) return;
         const base = { ...taskResp };
         const at = s?.active_task;
         if (at) {
@@ -298,29 +337,21 @@ function TaskDetailInner() {
         setPaused(at?.paused ?? base.paused ?? false);
         setNotFound(false);
         setLoadError("");
-      })
-      .catch((error: unknown) => {
-        if (taskLoadInFlight.current !== id) return;
+      } catch (error: unknown) {
+        if (!isActive()) return;
         if (error instanceof HttpError && error.status === 404) {
           setNotFound(true);
           setLoadError("");
         } else {
           setLoadError(error instanceof Error ? error.message : String(error));
         }
-      })
-      .finally(() => {
-        if (taskLoadInFlight.current === id) {
-          taskLoadInFlight.current = null;
-          setLoaded(true);
-        }
-      });
-  }, [id]);
-
-  React.useEffect(() => {
-    load();
-    const timer = setInterval(load, 5000);
-    return () => clearInterval(timer);
-  }, [load]);
+      } finally {
+        if (isActive()) setLoaded(true);
+      }
+    },
+    [id],
+  );
+  const load = useVisibilityPoll(loadTask, { intervalMs: 5000 });
 
   async function togglePause() {
     if (task && ["done", "failed", "timeout"].includes(task.status)) return;
@@ -548,7 +579,11 @@ function TaskDetailInner() {
       {/* Tab content */}
       <div className="flex-1 p-4 lg:p-6">
         <TabsContent value="sessions" className="mt-0">
-          <SessionsTab taskId={id} quarantined={Boolean(task.quarantined)} />
+          <SessionsTab
+            taskId={id}
+            quarantined={Boolean(task.quarantined)}
+            pendingIntercepts={pendingIntercepts}
+          />
         </TabsContent>
         <TabsContent value="overview" className="mt-0">
           <OverviewTab taskId={id} />

@@ -26,8 +26,10 @@ install_step() {
   exit "$install_rc"
 }
 
-install_step pip install --quiet --disable-pip-version-check "sigma-cli==${VERSION}"
-install_step sigma plugin install splunk
+if [ "${LIMINWALL_SIGMA_PREINSTALLED:-0}" != "1" ] || ! command -v sigma >/dev/null 2>&1; then
+  install_step pip install --quiet --disable-pip-version-check "sigma-cli==${VERSION}"
+  install_step sigma plugin install splunk
+fi
 
 fail=0
 note() { printf '  %s\n' "$1"; }

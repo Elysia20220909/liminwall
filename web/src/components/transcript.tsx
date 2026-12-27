@@ -24,7 +24,7 @@ import {
   type TranscriptPhase,
 } from "./transcript/transcript-shared";
 import { TranscriptToolBlock } from "./transcript/transcript-tool-block";
-import { useVirtualTranscript, VirtualMeasuredRow } from "./transcript/transcript-virtual";
+import { type ObserveRow, useVirtualTranscript, VirtualMeasuredRow } from "./transcript/transcript-virtual";
 
 export interface TranscriptProps {
   activity: Activity[];
@@ -108,7 +108,7 @@ const GroupNode = React.memo(function GroupNode({
 
 const VirtualGroupRow = React.memo(function VirtualGroupRow({
   itemKey,
-  onMeasure,
+  observeRow,
   group,
   boundary,
   getDetail,
@@ -116,12 +116,12 @@ const VirtualGroupRow = React.memo(function VirtualGroupRow({
   showWorker,
   focused,
   newRoundLabel,
-}: RowProps & { itemKey: string; onMeasure: (key: string, height: number) => void }) {
+}: RowProps & { itemKey: string; observeRow: ObserveRow }) {
   const rowProps = React.useMemo<RowProps>(
     () => ({ group, boundary, getDetail, cache, showWorker, focused, newRoundLabel }),
     [group, boundary, getDetail, cache, showWorker, focused, newRoundLabel],
   );
-  return <VirtualMeasuredRow itemKey={itemKey} onMeasure={onMeasure} Row={GroupNode} rowProps={rowProps} />;
+  return <VirtualMeasuredRow itemKey={itemKey} observeRow={observeRow} Row={GroupNode} rowProps={rowProps} />;
 });
 
 function ExecView({ activity, taskId, chat, fetchDetail, focusedSeq }: Omit<TranscriptProps, "live">) {
@@ -181,7 +181,7 @@ function ExecView({ activity, taskId, chat, fetchDetail, focusedSeq }: Omit<Tran
     return out;
   }, [groups]);
 
-  const { listRef, onMeasure, win } = useVirtualTranscript(groups, focusedSeq);
+  const { listRef, observeRow, win } = useVirtualTranscript(groups, focusedSeq);
 
   if (!win) {
     return (
@@ -212,7 +212,7 @@ function ExecView({ activity, taskId, chat, fetchDetail, focusedSeq }: Omit<Tran
           <VirtualGroupRow
             key={key}
             itemKey={key}
-            onMeasure={onMeasure}
+            observeRow={observeRow}
             group={g}
             boundary={boundaries[index]}
             getDetail={getDetail}

@@ -20,8 +20,10 @@
 # committed.
 #
 # Usage:   detections/tests/suricata/run.sh
-# Env:     SURICATA_IMAGE (default jasonish/suricata:latest)
-#          PYTHON_IMAGE   (default python:3.12-slim)
+# Env:     SURICATA_IMAGE        (default jasonish/suricata:latest)
+#          PYTHON_IMAGE          (default python:3.12-slim)
+#          LIMINWALL_SIGMA_IMAGE (optional prebuilt image with isolated scapy venv)
+#          LIMINWALL_PIP_CACHE_DIR (optional host dir mounted as /root/.cache/pip)
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -29,6 +31,7 @@ REPO="$(cd "$HERE/../../.." && pwd)"
 RULES_DIR="$REPO/detections/suricata"
 SURICATA_IMAGE="${SURICATA_IMAGE:-jasonish/suricata:latest}"
 PYTHON_IMAGE="${PYTHON_IMAGE:-python:3.12-slim}"
+SCAPY_IMAGE="${LIMINWALL_SIGMA_IMAGE:-$PYTHON_IMAGE}"
 
 NUM_FLOWS=35
 ENRICH_UA="liminwall-enrich/1.0"
@@ -64,15 +67,24 @@ else
 fi
 
 echo "== 2/5  synthesize deterministic captures (scapy) =="
-docker run --rm -v "$SCRATCH:/out" -v "$HERE:/src:ro" "$PYTHON_IMAGE" sh -c "
-  pip install --quiet --disable-pip-version-check scapy >/tmp/pip-install.log 2>&1 || {
-    echo 'ERROR: install step failed: pip install scapy' >&2
-    sed 's/^/    | /' /tmp/pip-install.log >&2
-    exit 1
-  } &&
-  python /src/gen_pcap.py /out/enrich.pcap '$ENRICH_UA' $NUM_FLOWS &&
-  python /src/gen_pcap.py /out/norma.pcap  '$NORMA_UA'  $NORMA_FLOWS &&
-  python /src/gen_pcap.py /out/benign.pcap '$BENIGN_UA' $NUM_FLOWS
+scapy_args=(--rm -v "$SCRATCH:/out" -v "$HERE:/src:ro")
+if [ -n "${LIMINWALL_PIP_CACHE_DIR:-}" ]; then
+  scapy_args+=(-v "$LIMINWALL_PIP_CACHE_DIR:/root/.cache/pip")
+fi
+docker run "${scapy_args[@]}" "$SCAPY_IMAGE" sh -c "
+  if [ \"\${LIMINWALL_SIGMA_PREINSTALLED:-0}\" = \"1\" ] && [ -x /opt/venvs/scapy/bin/python3 ]; then
+    PY=/opt/venvs/scapy/bin/python3
+  else
+    pip install --quiet --disable-pip-version-check scapy >/tmp/pip-install.log 2>&1 || {
+      echo 'ERROR: install step failed: pip install scapy' >&2
+      sed 's/^/    | /' /tmp/pip-install.log >&2
+      exit 1
+    }
+    PY=python
+  fi &&
+  \"\$PY\" /src/gen_pcap.py /out/enrich.pcap '$ENRICH_UA' $NUM_FLOWS &&
+  \"\$PY\" /src/gen_pcap.py /out/norma.pcap  '$NORMA_UA'  $NORMA_FLOWS &&
+  \"\$PY\" /src/gen_pcap.py /out/benign.pcap '$BENIGN_UA' $NUM_FLOWS
 "
 
 run_suricata() { # $1 = capture basename

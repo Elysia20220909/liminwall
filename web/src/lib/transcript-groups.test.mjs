@@ -124,6 +124,54 @@ describe("updateGroupedSteps incremental equivalence (#243)", () => {
     const same = updateGroupedSteps(snap, trimmed, true);
     assert.equal(same, snap);
   });
+
+  it("hits the incremental fast path for Worker sessions with a fixed leading intentMsg (seq=-1)", () => {
+    const rng = makeRng(0x243f1a);
+    const workerSteps = generateSessionSteps(rng, 200);
+    const intentMsg = {
+      seq: -1,
+      worker: workerSteps[0].worker,
+      ts: "2026-12-06T00:00:00Z",
+      kind: "intent",
+      summary: "Inspect auth endpoints",
+    };
+
+    let items = workerSteps.slice(0, 50);
+    let activity = [intentMsg, ...items];
+    let snap = updateGroupedSteps(null, activity, false);
+    const initialIntentGroup = snap.groups[0];
+    assert.equal(initialIntentGroup.type, "user");
+    assert.equal(initialIntentGroup.intent, true);
+    assert.equal(initialIntentGroup.key, -1);
+
+    // Live SSE appends keep the same intentMsg reference at index 0 -> O(k) incremental hit.
+    for (let i = 50; i < workerSteps.length; i++) {
+      const prevGroups = snap.groups;
+      items = items.concat([workerSteps[i]]);
+      activity = [intentMsg, ...items];
+      snap = updateGroupedSteps(snap, activity, false);
+      assert.deepEqual(snap.groups, groupSteps(activity, false));
+      assert.equal(
+        snap.groups[0],
+        initialIntentGroup,
+        `leading intent group must retain object identity at step ${i}`,
+      );
+      if (prevGroups.length > 2) {
+        const settled = prevGroups[1];
+        if (settled.type !== "tool" || settled.result) {
+          assert.equal(snap.groups[1], settled, `settled history group must retain identity at step ${i}`);
+        }
+      }
+    }
+
+    // Contrast: if intentMsg metadata actually changes (new reference), rebuild updates cleanly.
+    const updatedIntent = { ...intentMsg, summary: "Updated intent title" };
+    const nextActivity = [updatedIntent, ...items];
+    const rebuilt = updateGroupedSteps(snap, nextActivity, false);
+    assert.deepEqual(rebuilt.groups, groupSteps(nextActivity, false));
+    assert.notEqual(rebuilt.groups[0], initialIntentGroup);
+    assert.equal(rebuilt.groups[0].step.summary, "Updated intent title");
+  });
 });
 
 describe("createFrameBatcher (#243)", () => {

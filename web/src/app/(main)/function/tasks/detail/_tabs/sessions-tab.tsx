@@ -13,7 +13,7 @@ import { useSideQuestions } from "@/hooks/use-side-questions";
 import { mergeBySeq } from "@/lib/activity-merge";
 import { api } from "@/lib/api";
 import { useChatSendMode } from "@/lib/chat-send-mode";
-import type { Activity, ChatAttachment, Session, TaskNode } from "@/lib/types";
+import type { Activity, ChatAttachment, InterceptApprovalRow, Session, TaskNode } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 import {
@@ -50,7 +50,17 @@ import { useSessionStream } from "./_components/use-session-stream";
 
 // quarantined: while a task is quarantined the server refuses every main-agent message
 // (RFC 0005, server/server.go:3853), so the composer is disabled with the reason; the transcript stays readable.
-export function SessionsTab({ taskId, quarantined = false }: { taskId: string; quarantined?: boolean }) {
+const EMPTY_ACTIVITY: Activity[] = [];
+
+export function SessionsTab({
+  taskId,
+  quarantined = false,
+  pendingIntercepts: externalPendingIntercepts,
+}: {
+  taskId: string;
+  quarantined?: boolean;
+  pendingIntercepts?: InterceptApprovalRow[];
+}) {
   const t = useTranslations("sessions");
   const router = useRouter();
   const pathname = usePathname();
@@ -143,7 +153,7 @@ export function SessionsTab({ taskId, quarantined = false }: { taskId: string; q
     loadSession,
     loadEarlier,
     loadOlderIntents,
-  } = useSessionStream(taskId, setActiveIdFromStream);
+  } = useSessionStream(taskId, setActiveIdFromStream, externalPendingIntercepts);
 
   const [creatingMain, setCreatingMain] = React.useState(false);
   const [confirmNewMain, setConfirmNewMain] = React.useState(false);
@@ -315,7 +325,7 @@ export function SessionsTab({ taskId, quarantined = false }: { taskId: string; q
   const isSystem = active.role === "system";
   const activeKey = keyForSession(active);
   const activeState = store[activeKey];
-  const activeItems = activeState?.items ?? [];
+  const activeItems = activeState?.items ?? EMPTY_ACTIVITY;
   const activeLast = activeItems[activeItems.length - 1];
   const activeSettled =
     Boolean(activeLast) && (activeLast.kind === "result" || (activeLast.kind === "text" && activeLast.is_error));
@@ -364,33 +374,37 @@ export function SessionsTab({ taskId, quarantined = false }: { taskId: string; q
     if (approvalFocus.state) atBottomRef.current = false;
   }, [approvalFocus.state, atBottomRef]);
 
-  // No optimistic echo for main-agent or worker turns: backend persists + broadcasts over SSE.
-  const activity = React.useMemo(() => {
-    const items = activeState?.items ?? [];
-    if (isMain || isPlanner || isSystem) return items;
-    const intentTitle = sessionMeta.get(active.id)?.title ?? active.title;
-    const intentMsg: Activity = {
+  // Keep the synthetic worker intent header (seq: -1) referentially stable across
+  // live SSE appends so updateGroupedSteps' isStrictPrefix fast path hits O(k) (#243).
+  const isWorker = !isMain && !isPlanner && !isSystem;
+  const intentTitle = isWorker ? (sessionMeta.get(active.id)?.title ?? active.title) : "";
+  const firstItemWorker = activeItems[0]?.worker;
+  const intentMsg = React.useMemo<Activity | null>(() => {
+    if (!isWorker) return null;
+    return {
       seq: -1,
-      worker: items[0]?.worker ?? active.id,
+      worker: firstItemWorker ?? active.id,
       ts: active.last_activity || "",
       kind: "intent",
       summary: intentTitle,
       source_task_id: active.source_task_id,
       inherited: active.inherited,
     };
-    return [intentMsg, ...items];
   }, [
-    isMain,
-    isPlanner,
-    isSystem,
-    activeState,
+    isWorker,
+    firstItemWorker,
     active.id,
-    active.title,
     active.last_activity,
+    intentTitle,
     active.source_task_id,
     active.inherited,
-    sessionMeta,
   ]);
+
+  // No optimistic echo for main-agent or worker turns: backend persists + broadcasts over SSE.
+  const activity = React.useMemo(() => {
+    if (!intentMsg) return activeItems;
+    return [intentMsg, ...activeItems];
+  }, [intentMsg, activeItems]);
 
   const latestTodoSeq = React.useMemo(() => {
     for (let i = activity.length - 1; i >= 0; i--) {

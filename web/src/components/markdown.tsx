@@ -1,7 +1,11 @@
 "use client";
 
+import * as React from "react";
+
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
+
+const REMARK_PLUGINS = [remarkGfm];
 
 // Tailwind-styled element overrides (no typography plugin in this project).
 // Heading levels shift down by one (h1 -> h2 ... h4 -> h5) so rendered markdown
@@ -64,12 +68,12 @@ const components: Components = {
   td: ({ node, ...p }) => <td className="border-border border px-2 py-1 align-top [overflow-wrap:anywhere]" {...p} />,
 };
 
-export function Markdown({ text }: { text: string }) {
+export const Markdown = React.memo(function Markdown({ text }: { text: string }) {
   return (
     <div className="min-w-0 space-y-1.5 text-sm [overflow-wrap:anywhere] [&>*:first-child]:mt-0">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+      <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={components}>
         {text}
       </ReactMarkdown>
     </div>
   );
-}
+});

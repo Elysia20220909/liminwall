@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
 
+import { useVisibilityPoll } from "@/hooks/use-visibility-poll";
 import { openSse } from "@/lib/api";
 import { isBtwCommand, type SideExchange, type SideHistory, sideAPI } from "@/lib/side-questions";
 
@@ -36,6 +37,7 @@ export function useSideQuestions(parent: string | null) {
   const [nextCursor, setNextCursor] = useState(0);
   const [error, setError] = useState("");
   const [loadError, setLoadError] = useState("");
+  const [sseConnected, setSseConnected] = useState(false);
   const epoch = useRef(0);
   const [streamEpoch, setStreamEpoch] = useState(0);
   const cursor = useRef(0);
@@ -87,6 +89,7 @@ export function useSideQuestions(parent: string | null) {
     setDraft("");
     setError("");
     setLoadError("");
+    setSseConnected(false);
     setBusy(false);
     submitting.current = false;
     retry.current = null;
@@ -119,18 +122,37 @@ export function useSideQuestions(parent: string | null) {
     };
   }, [parent]);
 
+  // Sync once immediately whenever the panel opens for a parent.
   useEffect(() => {
     if (!open || !parent) return;
     void load();
-    const timer = setInterval(() => void load(), 2000);
-    return () => clearInterval(timer);
   }, [open, parent, load]);
+
+  // Pause the 2s history poll while the running-question SSE stream is healthy;
+  // fall back to visibility-aware polling only when disconnected, errored, or idle.
+  const sseHealthy = Boolean(runningID) && sseConnected && !loadError;
+  const pollHistory = useCallback(() => load(), [load]);
+  useVisibilityPoll(pollHistory, {
+    intervalMs: 2000,
+    immediate: false,
+    enabled: open && Boolean(parent) && !sseHealthy,
+  });
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: Reconnect after a clear attempt invalidates older callbacks.
   useEffect(() => {
-    if (!runningID) return;
+    if (!runningID) {
+      setSseConnected(false);
+      return;
+    }
     const version = epoch.current;
+    setSseConnected(false);
     const stream = openSse(`/api/side-questions/${runningID}/events`);
+    stream.addEventListener("open", () => {
+      if (version === epoch.current) setSseConnected(true);
+    });
+    stream.addEventListener("error", () => {
+      if (version === epoch.current) setSseConnected(false);
+    });
     stream.addEventListener("snapshot", (event) => {
       if (version !== epoch.current) return;
       try {
@@ -138,16 +160,25 @@ export function useSideQuestions(parent: string | null) {
         if (item.id !== runningID) return;
         setItems((old) => merge(old, [item]));
         restoreFailedDraft([item]);
-        if (item.status !== "running") stream.close();
+        if (item.status !== "running") {
+          setSseConnected(false);
+          stream.close();
+        } else {
+          setSseConnected(true);
+        }
       } catch {
         setError(t("parseError"));
       }
     });
     stream.addEventListener("cleared", () => {
+      setSseConnected(false);
       stream.close();
       if (version === epoch.current) setItems([]);
     });
-    return () => stream.close();
+    return () => {
+      setSseConnected(false);
+      stream.close();
+    };
   }, [runningID, streamEpoch, restoreFailedDraft]);
 
   const ask = async (input: string) => {
