@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Elysia20220909/liminwall/internal/core/db"
@@ -168,12 +169,20 @@ type Interceptor struct {
 	enabledTools map[string]bool   // nil means not loaded yet
 	pending      *pendingManager
 	reviewer     Reviewer // nil = LLM fallback judge not wired
+	reviewerPtr  atomic.Pointer[Reviewer]
+	judgeCfg     atomic.Pointer[JudgeConfig]
 }
 
 // SetReviewer installs the LLM fallback judge callback. Passing nil disables it.
 func (i *Interceptor) SetReviewer(r Reviewer) {
 	i.mu.Lock()
 	i.reviewer = r
+	if r == nil {
+		i.reviewerPtr.Store(nil)
+	} else {
+		p := r
+		i.reviewerPtr.Store(&p)
+	}
 	i.mu.Unlock()
 }
 
@@ -200,6 +209,7 @@ func (i *Interceptor) Invalidate() {
 	i.prefilter = nil
 	i.enabledTools = nil
 	i.mu.Unlock()
+	i.judgeCfg.Store(nil)
 }
 
 // loadLocked fills both caches. It fails closed: what it cannot read or compile is an error (the
@@ -405,70 +415,22 @@ type JudgeConfig struct {
 	AskTimeoutAction  string `json:"ask_timeout_action"` // allow|deny
 }
 
-// judgeConfig reads the judge configuration from settings, applying defaults for
-// missing/invalid keys. Read fresh on each fallback judgement — the LLM call that
-// follows dwarfs a few KV reads, and freshness avoids a cache-invalidation path.
-func (i *Interceptor) judgeConfig() JudgeConfig {
-	c := JudgeConfig{
-		Enabled:           i.db.GetBool(settingJudgeEnabled, false),
-		ProfileID:         int64(i.getSettingInt(settingJudgeProfileID, 0)),
-		TimeoutSeconds:    i.getSettingInt(settingJudgeTimeoutSecs, defaultJudgeTimeoutSecs),
-		FailAction:        i.getSettingChoice(settingJudgeFailAction, defaultJudgeFailAction, "allow", "ask", "deny"),
-		AskTimeoutSeconds: i.getSettingInt(settingJudgeAskTimeoutSecs, defaultJudgeAskTimeoutSecs),
-		AskTimeoutAction:  i.getSettingChoice(settingJudgeAskTimeoutAction, defaultJudgeAskTimeoutAction, "allow", "deny"),
-	}
-	// Prompt: stored value if non-empty, else the built-in template.
-	if v, ok, _ := i.db.GetSetting(settingJudgePrompt); ok && strings.TrimSpace(v) != "" {
-		c.Prompt = v
-	} else {
-		c.Prompt = DefaultJudgePrompt
-	}
-	if c.TimeoutSeconds <= 0 {
-		c.TimeoutSeconds = defaultJudgeTimeoutSecs
-	}
-	if c.AskTimeoutSeconds <= 0 {
-		c.AskTimeoutSeconds = defaultJudgeAskTimeoutSecs
-	}
-	return c
-}
-
-func (i *Interceptor) getSettingInt(key string, def int) int {
-	v, ok, err := i.db.GetSetting(key)
-	if err != nil || !ok {
-		return def
-	}
-	n, err := strconv.Atoi(strings.TrimSpace(v))
-	if err != nil {
-		return def
-	}
-	return n
-}
-
-func (i *Interceptor) getSettingChoice(key, def string, allowed ...string) string {
-	v, ok, err := i.db.GetSetting(key)
-	if err != nil || !ok {
-		return def
-	}
-	v = strings.TrimSpace(v)
-	for _, a := range allowed {
-		if v == a {
-			return v
-		}
-	}
-	return def
-}
-
 // GetJudgeConfig returns the resolved judge configuration for the API/UI. Prompt
 // is the effective prompt (built-in template when unset), so the UI can prefill.
 func (i *Interceptor) GetJudgeConfig() JudgeConfig { return i.judgeConfig() }
 
 // SetJudgeConfig persists the judge configuration. An empty Prompt clears the
 // override (the built-in template is used again).
-func (i *Interceptor) SetJudgeConfig(c JudgeConfig) error {
-	if err := i.db.SetBool(settingJudgeEnabled, c.Enabled); err != nil {
+func (i *Interceptor) SetJudgeConfig(c JudgeConfig) (err error) {
+	defer func() {
+		if err != nil {
+			i.judgeCfg.Store(nil)
+		}
+	}()
+	if err = i.db.SetBool(settingJudgeEnabled, c.Enabled); err != nil {
 		return err
 	}
-	if err := i.db.SetSetting(settingJudgeProfileID, strconv.FormatInt(c.ProfileID, 10)); err != nil {
+	if err = i.db.SetSetting(settingJudgeProfileID, strconv.FormatInt(c.ProfileID, 10)); err != nil {
 		return err
 	}
 	// Store the prompt only when it differs from the built-in template, so version
@@ -477,21 +439,23 @@ func (i *Interceptor) SetJudgeConfig(c JudgeConfig) error {
 	if strings.TrimSpace(c.Prompt) != "" && strings.TrimSpace(c.Prompt) != strings.TrimSpace(DefaultJudgePrompt) {
 		promptToStore = c.Prompt
 	}
-	if err := i.db.SetSetting(settingJudgePrompt, promptToStore); err != nil {
+	if err = i.db.SetSetting(settingJudgePrompt, promptToStore); err != nil {
 		return err
 	}
-	if err := i.db.SetSetting(settingJudgeTimeoutSecs, strconv.Itoa(c.TimeoutSeconds)); err != nil {
+	if err = i.db.SetSetting(settingJudgeTimeoutSecs, strconv.Itoa(c.TimeoutSeconds)); err != nil {
 		return err
 	}
-	if err := i.db.SetSetting(settingJudgeFailAction, c.FailAction); err != nil {
+	if err = i.db.SetSetting(settingJudgeFailAction, c.FailAction); err != nil {
 		return err
 	}
-	if err := i.db.SetSetting(settingJudgeAskTimeoutSecs, strconv.Itoa(c.AskTimeoutSeconds)); err != nil {
+	if err = i.db.SetSetting(settingJudgeAskTimeoutSecs, strconv.Itoa(c.AskTimeoutSeconds)); err != nil {
 		return err
 	}
-	if err := i.db.SetSetting(settingJudgeAskTimeoutAction, c.AskTimeoutAction); err != nil {
+	if err = i.db.SetSetting(settingJudgeAskTimeoutAction, c.AskTimeoutAction); err != nil {
 		return err
 	}
+	norm := normalizeJudgeConfig(c)
+	i.judgeCfg.Store(&norm)
 	return nil
 }
 
@@ -502,13 +466,15 @@ func (i *Interceptor) SetJudgeConfig(c JudgeConfig) error {
 // falls back to the configured FailAction. Ask verdicts carry the human-approval
 // timeout so the existing HandleAsk consumes them unchanged.
 func (i *Interceptor) Judge(ctx context.Context, tool string, arguments json.RawMessage) (Decision, bool) {
-	cfg := i.judgeConfig()
-	i.mu.RLock()
-	rv := i.reviewer
-	i.mu.RUnlock()
-	if !cfg.Enabled || rv == nil {
+	rvPtr := i.reviewerPtr.Load()
+	if rvPtr == nil {
 		return Decision{}, false
 	}
+	cfg := i.judgeConfig()
+	if !cfg.Enabled {
+		return Decision{}, false
+	}
+	rv := *rvPtr
 
 	cctx := ctx
 	if cfg.TimeoutSeconds > 0 {
@@ -595,9 +561,9 @@ func (i *Interceptor) Match(toolName string, input []byte) (Decision, bool) {
 	if len(rules) == 0 {
 		return Decision{}, false
 	}
-	forms, formPooled := inputFormsMatch(input)
-	in := newJudged(forms)
-	in.formPooled = formPooled
+	in := acquireJudged()
+	forms, rawSpans, formPooled := inputFormsMatchWithSpans(input, in.formsStack[:0], in.spansStack[:0], in.formPooledStack[:0])
+	in.init(forms, rawSpans, formPooled)
 	defer in.release()
 
 	useBatch := pf != nil && pf.validAC

@@ -3,59 +3,8 @@ package webfetch
 import (
 	"bytes"
 	"fmt"
-	"golang.org/x/net/html"
-	"sync"
 	"unicode/utf8"
 )
-
-type stackTag struct {
-	buf [24]byte
-	n   uint8
-}
-
-func (s stackTag) equals(b []byte) bool {
-	return int(s.n) == len(b) && bytes.Equal(s.buf[:s.n], b)
-}
-
-func (s stackTag) isP() bool {
-	return s.n == 1 && s.buf[0] == 'p'
-}
-
-var streamBufPool = sync.Pool{
-	New: func() any {
-		b := make([]byte, 0, 16*1024)
-		return &b
-	},
-}
-
-// parseHTMLAndRecon formats HTML into Markdown plus optional RECON sections.
-func parseHTMLAndRecon(raw []byte, withRecon bool) string {
-	md, recon := parseHTMLAndReconDispatch(raw, withRecon)
-	if !withRecon || recon == "" {
-		return md
-	}
-	if md == "" {
-		return recon
-	}
-	return md + "\n\n" + recon
-}
-
-// parseHTMLAndReconDOM is the reference DOM-building implementation matching norma v0.4.4.
-func parseHTMLAndReconDOM(raw []byte, withRecon bool) (string, string) {
-	doc, err := html.Parse(bytes.NewReader(raw))
-	if err != nil {
-		return string(raw), ""
-	}
-	md := htmlToMarkdown(doc)
-	if !withRecon {
-		return md, ""
-	}
-	return md, extractRecon(doc)
-}
-
-func isASCIIAlpha(c byte) bool {
-	return ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z')
-}
 
 // parseHTMLAndReconStreamingGo converts well-formed HTML to Markdown and optional RECON
 // metadata in a single zero-DOM linear pass using stdlib AVX2 byte primitives.
@@ -65,34 +14,53 @@ func parseHTMLAndReconStreamingGo(src []byte, withRecon bool) (mdOut, reconOut s
 	if len(src) == 0 {
 		return "", "", true
 	}
-	if bytes.IndexByte(src, 0) >= 0 {
+	if len(src) >= 1<<30 || bytes.IndexByte(src, 0) >= 0 {
 		return "", "", false
 	}
+	hasCR := bytes.IndexByte(src, '\r') >= 0
+	hasAmp := bytes.IndexByte(src, '&') >= 0
 
-	bp := streamBufPool.Get().(*[]byte)
-	mdRaw := (*bp)[:0]
-	if cap(mdRaw) < len(src)/2+256 {
-		mdRaw = make([]byte, 0, len(src)/2+256)
+	sc := streamScratchPool.Get().(*streamParseScratch)
+	if cap(sc.mdBuf) < len(src)/2+256 {
+		sc.mdBuf = make([]byte, 0, len(src)/2+256)
 	}
+	md := mdStreamWriter{buf: sc.mdBuf[:0]}
+	commentsBuf := sc.commentsBuf[:0]
+	scriptsBuf := sc.scriptsBuf[:0]
+	endpointsBuf := sc.endpointsBuf[:0]
+	formsBuf := sc.formsBuf[:0]
+	metasBuf := sc.metasBuf[:0]
+	linksBuf := sc.linksBuf[:0]
+	preBuf := sc.preBuf[:0]
+	anchorBuf := sc.anchorBuf[:0]
+	anchorHref := sc.anchorHref[:0]
+	attrTmp := sc.attrTmp[:0]
+	attrTmp2 := sc.attrTmp2[:0]
+	textTmp := sc.textTmp[:0]
+	seenLink := &sc.seenLink
+	seenLink.reset()
 	defer func() {
-		if cap(mdRaw) <= 8<<20 {
-			*bp = mdRaw[:0]
-			streamBufPool.Put(bp)
+		sc.mdBuf = md.buf[:0]
+		sc.commentsBuf = commentsBuf[:0]
+		sc.scriptsBuf = scriptsBuf[:0]
+		sc.endpointsBuf = endpointsBuf[:0]
+		sc.formsBuf = formsBuf[:0]
+		sc.metasBuf = metasBuf[:0]
+		sc.linksBuf = linksBuf[:0]
+		sc.preBuf = preBuf[:0]
+		sc.anchorBuf = anchorBuf[:0]
+		sc.anchorHref = anchorHref[:0]
+		sc.attrTmp = attrTmp[:0]
+		sc.attrTmp2 = attrTmp2[:0]
+		sc.textTmp = textTmp[:0]
+		if sc.resetForReturn() {
+			streamScratchPool.Put(sc)
 		}
 	}()
 
 	var (
-		commentsBuf  []byte
-		scriptsBuf   []byte
-		endpointsBuf []byte
-		formsBuf     []byte
-		metasBuf     []byte
-		linksBuf     []byte
-	)
-	var (
 		seenScript    map[string]struct{}
 		seenEndpoint  map[string]struct{}
-		seenLink      map[string]struct{}
 		uniqueLinks   int
 		epStarts      [40]uint32
 		epLens        [40]uint32
@@ -102,18 +70,12 @@ func parseHTMLAndReconStreamingGo(src []byte, withRecon bool) (mdOut, reconOut s
 	if withRecon {
 		seenScript = map[string]struct{}{}
 		seenEndpoint = map[string]struct{}{}
-		seenLink = make(map[string]struct{}, 64)
 	}
 
 	var (
 		skipDepth  int
 		inPre      bool
-		preBuf     []byte
 		inAnchor   bool
-		anchorHref []byte
-		anchorBuf  []byte
-		attrTmp    []byte
-		attrTmp2   []byte
 		inTitle    bool
 		inTextarea bool
 		inTable    int
@@ -130,7 +92,7 @@ func parseHTMLAndReconStreamingGo(src []byte, withRecon bool) (mdOut, reconOut s
 			} else if inAnchor {
 				anchorBuf = append(anchorBuf, '<')
 			} else {
-				mdRaw = append(mdRaw, '<')
+				md.writeByteLiteral('<')
 			}
 		}
 	}
@@ -151,16 +113,31 @@ func parseHTMLAndReconStreamingGo(src []byte, withRecon bool) (mdOut, reconOut s
 				return "", "", false
 			}
 			if skipDepth == 0 {
-				var decOK bool
 				if inPre {
-					preBuf, decOK = appendDecodedText(preBuf, txt, false)
+					var decOK bool
+					preBuf, decOK = appendDecodedTextFast(preBuf, txt, false, hasCR, hasAmp)
+					if !decOK {
+						return "", "", false
+					}
 				} else if inAnchor {
-					anchorBuf, decOK = appendDecodedText(anchorBuf, txt, true)
+					var decOK bool
+					anchorBuf, decOK = appendDecodedTextFast(anchorBuf, txt, true, hasCR, hasAmp)
+					if !decOK {
+						return "", "", false
+					}
 				} else {
-					mdRaw, decOK = appendDecodedText(mdRaw, txt, true)
-				}
-				if !decOK {
-					return "", "", false
+					needCR := hasCR && bytes.IndexByte(txt, '\r') >= 0
+					needAmp := hasAmp && bytes.IndexByte(txt, '&') >= 0
+					if !needCR && !needAmp {
+						md.writeTextNoDecode(txt)
+					} else {
+						var decOK bool
+						textTmp, decOK = appendDecodedBytesFast(textTmp[:0], txt, true, false, needCR, needAmp)
+						if !decOK {
+							return "", "", false
+						}
+						md.writeBytes(textTmp)
+					}
 				}
 			}
 		}
@@ -199,7 +176,11 @@ func parseHTMLAndReconStreamingGo(src []byte, withRecon bool) (mdOut, reconOut s
 				if withRecon {
 					mark := len(commentsBuf)
 					commentsBuf = append(commentsBuf, '-', ' ')
-					commentsBuf = appendOneLineHTMLBytes(commentsBuf, normalizeCRTemp(src[start:end]), 300)
+					cBody := src[start:end]
+					if hasCR {
+						cBody = normalizeCRTemp(cBody)
+					}
+					commentsBuf = appendOneLineHTMLBytes(commentsBuf, cBody, 300)
 					if len(commentsBuf) > mark+2 {
 						commentsBuf = append(commentsBuf, '\n')
 					} else {
@@ -235,10 +216,8 @@ func parseHTMLAndReconStreamingGo(src []byte, withRecon bool) (mdOut, reconOut s
 		}
 		if nameStart >= n || !isASCIIAlpha(src[nameStart]) {
 			if isClose {
-				// `</` followed by non-alpha is a bogus comment in HTML5, or literal inside RCDATA.
 				return "", "", false
 			}
-			// `<` not followed by `!`, `?`, `/`, or ASCII alpha is literal text `'<'` in HTML5.
 			appendLiteralLT()
 			i++
 			continue
@@ -262,37 +241,69 @@ func parseHTMLAndReconStreamingGo(src []byte, withRecon bool) (mdOut, reconOut s
 			tagBuf[k] = c
 		}
 		tag := tagBuf[:tlen]
+		kind := classifyHTMLTag(tag)
 
-		if inTitle && !(isClose && tlen == 5 && string(tag) == "title") {
+		if inTitle && !(isClose && kind == tagTitle) {
 			appendLiteralLT()
 			i++
 			continue
 		}
-		if inTextarea && !(isClose && tlen == 8 && string(tag) == "textarea") {
+		if inTextarea && !(isClose && kind == tagTextarea) {
 			appendLiteralLT()
 			i++
 			continue
 		}
 
-		gt, attrOK := findTagEnd(src, p)
+		var k1, k2, k3 string
+		if !isClose {
+			switch kind {
+			case tagA:
+				k1 = "href"
+			case tagLink:
+				if withRecon {
+					k1 = "href"
+				}
+			case tagForm:
+				if withRecon {
+					k1, k2 = "method", "action"
+				}
+			case tagInput, tagTextarea, tagSelect:
+				if withRecon && inForm {
+					k1, k2, k3 = "name", "type", "value"
+				}
+			case tagMeta:
+				if withRecon {
+					k1, k2, k3 = "name", "property", "content"
+				}
+			case tagImg:
+				if skipDepth == 0 && !inPre {
+					k1, k2 = "src", "alt"
+				}
+			case tagScript:
+				if withRecon {
+					k1 = "src"
+				}
+			}
+		}
+
+		gt, selfClose, sp1, sp2, sp3, attrOK := findTagEndAndAttrs(src, p, k1, k2, k3)
 		if !attrOK {
 			return "", "", false
 		}
-		attrSlice := src[p:gt]
-		selfClose := gt > p && src[gt-1] == '/'
-		if selfClose && len(attrSlice) > 0 {
-			attrSlice = attrSlice[:len(attrSlice)-1]
-		}
 		i = gt + 1
 
-		isScriptOrStyle := (tlen == 6 && string(tag) == "script") || (tlen == 5 && string(tag) == "style")
-		if selfClose && (isClose || (!isVoidHTMLTag(tag) && inSVG == 0 && string(tag) != "svg")) {
+		props := tagProps[kind]
+		isVoid := props&tfVoid != 0
+		isTableStruct := props&tfTableStruct != 0
+		isScriptOrStyle := kind == tagScript || kind == tagStyle
+
+		if selfClose && (isClose || (!isVoid && inSVG == 0 && kind != tagSvg)) {
 			return "", "", false
 		}
-		if inTable == 0 && isTableStructureTag(tag) && string(tag) != "table" {
+		if inTable == 0 && isTableStruct && kind != tagTable {
 			return "", "", false
 		}
-		if inTable > 0 && inCell == 0 && !isTableStructureTag(tag) && !isScriptOrStyle && string(tag) != "template" {
+		if inTable > 0 && inCell == 0 && !isTableStruct && !isScriptOrStyle && kind != tagTemplate {
 			return "", "", false
 		}
 
@@ -300,19 +311,22 @@ func parseHTMLAndReconStreamingGo(src []byte, withRecon bool) (mdOut, reconOut s
 		// DFS traversal is guaranteed identical to HTML5 DOM construction.
 		if !isScriptOrStyle {
 			if isClose {
-				if isVoidHTMLTag(tag) || openLen == 0 || !openStack[openLen-1].equals(tag) {
+				if isVoid || openLen == 0 || !openStack[openLen-1].equals(kind, tag) {
 					return "", "", false
 				}
 				openLen--
-			} else if !selfClose && !isVoidHTMLTag(tag) {
+			} else if !selfClose && !isVoid {
 				if openLen >= len(openStack) {
 					return "", "", false
 				}
-				if openLen > 0 && openStack[openLen-1].isP() && isBlockHTMLTag(tag) {
+				if openLen > 0 && openStack[openLen-1].isP() && (props&tfBlock != 0) {
 					return "", "", false
 				}
+				openStack[openLen].kind = kind
 				openStack[openLen].n = uint8(tlen)
-				copy(openStack[openLen].buf[:], tag)
+				if kind == tagOther {
+					copy(openStack[openLen].buf[:], tag)
+				}
 				openLen++
 			}
 		}
@@ -322,7 +336,7 @@ func parseHTMLAndReconStreamingGo(src []byte, withRecon bool) (mdOut, reconOut s
 			if inPre || inAnchor {
 				return "", "", false
 			}
-			isScript := tag[1] == 'c'
+			isScript := kind == tagScript
 			if !selfClose {
 				closePat := "</script"
 				if !isScript {
@@ -339,63 +353,34 @@ func parseHTMLAndReconStreamingGo(src []byte, withRecon bool) (mdOut, reconOut s
 				if isScript && bytes.Contains(src[i:closePos], []byte("<!--")) {
 					return "", "", false
 				}
-				closeGt, okEnd := findTagEnd(src, after)
+				closeGt, _, _, _, _, okEnd := findTagEndAndAttrs(src, after, "", "", "")
 				if !okEnd {
 					return "", "", false
 				}
 				if withRecon && isScript {
-					srcRaw, ok := getAttrBytes(attrSlice, "src", &attrTmp)
+					srcRaw, _, ok := decodeAttrSpan(src, sp1, hasCR, hasAmp, &attrTmp)
 					if !ok {
 						return "", "", false
 					}
 					if len(srcRaw) > 0 {
-						if _, dup := seenScript[string(srcRaw)]; !dup {
-							seenScript[string(srcRaw)] = struct{}{}
-							scriptsBuf = append(scriptsBuf, '-', ' ')
-							scriptsBuf = append(scriptsBuf, srcRaw...)
-							scriptsBuf = append(scriptsBuf, '\n')
-						}
+						scriptsBuf = appendReconScriptSrc(scriptsBuf, seenScript, srcRaw)
 					} else {
-						body := normalizeCRTemp(src[i:closePos])
-						if bytes.IndexByte(body, '/') >= 0 {
-							found := scanEndpointsDispatch(body, 40, epStarts[:], epLens[:])
-							for k := 0; k < found; k++ {
-								st := epStarts[k]
-								cand := body[st : st+epLens[k]]
-								if len(cand) == 0 {
-									continue
-								}
-								if _, dup := seenEndpoint[string(cand)]; !dup {
-									seenEndpoint[string(cand)] = struct{}{}
-									endpointsBuf = append(endpointsBuf, '-', ' ')
-									endpointsBuf = append(endpointsBuf, cand...)
-									endpointsBuf = append(endpointsBuf, '\n')
-								}
-							}
-						}
+						endpointsBuf = appendReconEndpoints(endpointsBuf, seenEndpoint, src[i:closePos], hasCR, epStarts[:], epLens[:])
 					}
 				}
 				i = closeGt + 1
-			} else if withRecon && isScript {
-				srcRaw, ok := getAttrBytes(attrSlice, "src", &attrTmp)
+			} else if withRecon && isScript && sp1.found {
+				srcRaw, _, ok := decodeAttrSpan(src, sp1, hasCR, hasAmp, &attrTmp)
 				if !ok {
 					return "", "", false
 				}
-				if len(srcRaw) > 0 {
-					if _, dup := seenScript[string(srcRaw)]; !dup {
-						seenScript[string(srcRaw)] = struct{}{}
-						scriptsBuf = append(scriptsBuf, '-', ' ')
-						scriptsBuf = append(scriptsBuf, srcRaw...)
-						scriptsBuf = append(scriptsBuf, '\n')
-					}
-				}
+				scriptsBuf = appendReconScriptSrc(scriptsBuf, seenScript, srcRaw)
 			}
 			continue
 		}
 
 		// Elements whose Markdown subtree is skipped (RECON still walks elements inside them).
-		switch string(tag) {
-		case "noscript", "svg", "template":
+		if props&tfSkip != 0 {
 			if inAnchor {
 				return "", "", false
 			}
@@ -404,20 +389,20 @@ func parseHTMLAndReconStreamingGo(src []byte, withRecon bool) (mdOut, reconOut s
 					return "", "", false
 				}
 				skipDepth--
-				if string(tag) == "svg" {
+				if kind == tagSvg {
 					inSVG--
 				}
 			} else if !selfClose {
 				skipDepth++
-				if string(tag) == "svg" {
+				if kind == tagSvg {
 					inSVG++
 				}
 			}
 			continue
 		}
 
-		switch string(tag) {
-		case "title":
+		switch kind {
+		case tagTitle:
 			if !isClose {
 				if inTitle || selfClose || inPre || inAnchor {
 					return "", "", false
@@ -426,7 +411,7 @@ func parseHTMLAndReconStreamingGo(src []byte, withRecon bool) (mdOut, reconOut s
 			} else {
 				inTitle = false
 			}
-		case "textarea":
+		case tagTextarea:
 			if !isClose {
 				if inTextarea || selfClose || inPre || inAnchor {
 					return "", "", false
@@ -435,7 +420,7 @@ func parseHTMLAndReconStreamingGo(src []byte, withRecon bool) (mdOut, reconOut s
 			} else {
 				inTextarea = false
 			}
-		case "table":
+		case tagTable:
 			if !isClose && !selfClose {
 				inTable++
 			} else if isClose {
@@ -444,7 +429,7 @@ func parseHTMLAndReconStreamingGo(src []byte, withRecon bool) (mdOut, reconOut s
 				}
 				inTable--
 			}
-		case "td", "th":
+		case tagTd, tagTh:
 			if !isClose && !selfClose {
 				inCell++
 			} else if isClose {
@@ -455,102 +440,80 @@ func parseHTMLAndReconStreamingGo(src []byte, withRecon bool) (mdOut, reconOut s
 			}
 		}
 
+		var sharedAHref []byte
+		sharedAHrefReady := false
+
 		if withRecon {
 			if !isClose {
-				switch string(tag) {
-				case "form":
+				switch kind {
+				case tagForm:
 					if inForm || selfClose {
 						return "", "", false
 					}
 					inForm = true
 					formFirstItem = true
-					formsBuf = append(formsBuf, '-', ' ')
-					method, ok := getAttrBytes(attrSlice, "method", &attrTmp)
+					method, _, ok := decodeAttrSpan(src, sp1, hasCR, hasAmp, &attrTmp)
 					if !ok {
 						return "", "", false
 					}
-					if len(method) == 0 {
-						formsBuf = append(formsBuf, "GET"...)
-					} else {
-						formsBuf = appendUpperASCIIBytes(formsBuf, method)
-					}
-					formsBuf = append(formsBuf, ' ')
-					action, ok := getAttrBytes(attrSlice, "action", &attrTmp)
+					action, _, ok := decodeAttrSpan(src, sp2, hasCR, hasAmp, &attrTmp2)
 					if !ok {
 						return "", "", false
 					}
-					formsBuf = append(formsBuf, action...)
-					formsBuf = append(formsBuf, " → "...)
-				case "input", "textarea", "select":
+					formsBuf = appendReconFormStart(formsBuf, method, action)
+				case tagInput, tagTextarea, tagSelect:
 					if inForm {
-						if !formFirstItem {
-							formsBuf = append(formsBuf, ' ')
-						}
-						formFirstItem = false
-						nameAttr, ok := getAttrBytes(attrSlice, "name", &attrTmp)
+						nameAttr, _, ok := decodeAttrSpan(src, sp1, hasCR, hasAmp, &attrTmp)
 						if !ok {
 							return "", "", false
 						}
-						formsBuf = append(formsBuf, nameAttr...)
-						formsBuf = append(formsBuf, '(')
-						typ, ok := getAttrBytes(attrSlice, "type", &attrTmp)
+						typ, _, ok := decodeAttrSpan(src, sp2, hasCR, hasAmp, &attrTmp2)
 						if !ok {
 							return "", "", false
 						}
-						if len(typ) == 0 {
-							formsBuf = append(formsBuf, tag...)
-							formsBuf = append(formsBuf, ')')
-						} else {
-							formsBuf = append(formsBuf, typ...)
-							if len(typ) == 6 && string(typ) == "hidden" {
-								val, ok := getAttrBytes(attrSlice, "value", &attrTmp)
-								if !ok {
-									return "", "", false
-								}
-								if len(val) > 0 {
-									formsBuf = append(formsBuf, '=')
-									formsBuf = appendOneLineHTMLBytes(formsBuf, val, 60)
-								}
+						var hiddenVal []byte
+						if len(typ) == 6 && string(typ) == "hidden" {
+							hiddenVal, _, ok = decodeAttrSpan(src, sp3, hasCR, hasAmp, &attrTmp)
+							if !ok {
+								return "", "", false
 							}
-							formsBuf = append(formsBuf, ')')
 						}
+						formsBuf = appendReconFormControl(formsBuf, tag, nameAttr, typ, hiddenVal, formFirstItem)
+						formFirstItem = false
 					}
-				case "meta":
-					nm, ok := getAttrBytes(attrSlice, "name", &attrTmp)
-					if !ok {
-						return "", "", false
-					}
-					if len(nm) == 0 {
-						nm, ok = getAttrBytes(attrSlice, "property", &attrTmp)
+				case tagMeta:
+					if sp1.found || sp2.found {
+						nm, _, ok := decodeAttrSpan(src, sp1, hasCR, hasAmp, &attrTmp)
 						if !ok {
 							return "", "", false
 						}
-					}
-					if len(nm) > 0 {
-						// Copy nm before overwriting attrTmp with content!
-						nmLen := len(nm)
-						metasBuf = append(metasBuf, '-', ' ')
-						metasBuf = append(metasBuf, nm...)
-						ct, ok := getAttrBytes(attrSlice, "content", &attrTmp)
-						if !ok {
-							return "", "", false
+						if len(nm) == 0 {
+							nm, _, ok = decodeAttrSpan(src, sp2, hasCR, hasAmp, &attrTmp)
+							if !ok {
+								return "", "", false
+							}
 						}
-						if len(ct) > 0 {
-							metasBuf = append(metasBuf, '=')
-							metasBuf = appendOneLineHTMLBytes(metasBuf, ct, 120)
-							metasBuf = append(metasBuf, '\n')
-						} else {
-							metasBuf = metasBuf[:len(metasBuf)-2-nmLen]
+						if len(nm) > 0 {
+							ct, _, ok := decodeAttrSpan(src, sp3, hasCR, hasAmp, &attrTmp2)
+							if !ok {
+								return "", "", false
+							}
+							if len(ct) > 0 {
+								metasBuf = appendReconMeta(metasBuf, nm, ct)
+							}
 						}
 					}
-				case "a", "link":
-					href, ok := getAttrBytes(attrSlice, "href", &attrTmp)
+				case tagA, tagLink:
+					href, inSrc, ok := decodeAttrSpan(src, sp1, hasCR, hasAmp, &attrTmp)
 					if !ok {
 						return "", "", false
+					}
+					if kind == tagA {
+						sharedAHref = href
+						sharedAHrefReady = true
 					}
 					if len(href) > 0 {
-						if _, dup := seenLink[string(href)]; !dup {
-							seenLink[string(href)] = struct{}{}
+						if seenLink.insert(src, href, sp1.start, inSrc) {
 							uniqueLinks++
 							if uniqueLinks <= 100 {
 								linksBuf = append(linksBuf, '-', ' ')
@@ -560,7 +523,7 @@ func parseHTMLAndReconStreamingGo(src []byte, withRecon bool) (mdOut, reconOut s
 						}
 					}
 				}
-			} else if string(tag) == "form" {
+			} else if kind == tagForm {
 				if !inForm {
 					return "", "", false
 				}
@@ -574,131 +537,150 @@ func parseHTMLAndReconStreamingGo(src []byte, withRecon bool) (mdOut, reconOut s
 		}
 
 		if inPre {
-			if isClose && string(tag) == "pre" {
+			if isClose && kind == tagPre {
 				inPre = false
 				trimmed := bytes.TrimSpace(preBuf)
-				mdRaw = append(mdRaw, "\n\n```\n"...)
-				mdRaw = append(mdRaw, trimmed...)
-				mdRaw = append(mdRaw, "\n```\n\n"...)
+				md.writeNL()
+				md.flushPending()
+				md.buf = append(md.buf, '`', '`', '`')
+				md.hasOut = true
+				md.pendingNL = true
+				md.pendingSpace = false
+				md.writeBytes(trimmed)
+				md.writeNL()
+				md.flushPending()
+				md.buf = append(md.buf, '`', '`', '`')
+				md.hasOut = true
+				md.pendingNL = true
+				md.pendingSpace = false
 				preBuf = preBuf[:0]
-			} else if !isClose && string(tag) == "pre" {
+			} else if !isClose && kind == tagPre {
 				return "", "", false
 			}
 			continue
 		}
 
-		if inAnchor && string(tag) != "a" {
-			if isBlockHTMLTag(tag) {
+		if inAnchor && kind != tagA {
+			if props&tfBlock != 0 {
 				return "", "", false
 			}
-			switch string(tag) {
-			case "img":
-				if !isClose {
-					srcAttr, ok := getAttrBytes(attrSlice, "src", &attrTmp)
+			switch kind {
+			case tagImg:
+				if !isClose && sp1.found {
+					srcAttr, _, ok := decodeAttrSpan(src, sp1, hasCR, hasAmp, &attrTmp)
 					if !ok {
 						return "", "", false
 					}
 					if len(srcAttr) > 0 {
-						anchorBuf = append(anchorBuf, '!', '[')
-						altAttr, ok := getAttrBytes(attrSlice, "alt", &attrTmp2)
+						altAttr, _, ok := decodeAttrSpan(src, sp2, hasCR, hasAmp, &attrTmp2)
 						if !ok {
 							return "", "", false
 						}
+						anchorBuf = append(anchorBuf, '!', '[')
 						anchorBuf = append(anchorBuf, altAttr...)
 						anchorBuf = append(anchorBuf, ']', '(')
 						anchorBuf = append(anchorBuf, srcAttr...)
 						anchorBuf = append(anchorBuf, ')')
 					}
 				}
-			case "br":
+			case tagBr:
 				if !isClose {
 					anchorBuf = append(anchorBuf, '\n')
 				}
-			case "strong", "b":
+			case tagStrong, tagB:
 				anchorBuf = append(anchorBuf, '*', '*')
-			case "em", "i":
+			case tagEm, tagI:
 				anchorBuf = append(anchorBuf, '*')
-			case "code":
+			case tagCode:
 				anchorBuf = append(anchorBuf, '`')
 			}
 			continue
 		}
 
 		if !isClose {
-			switch string(tag) {
-			case "h1", "h2", "h3", "h4", "h5", "h6":
-				mdRaw = append(mdRaw, headingPrefixes[tag[1]-'0']...)
-			case "title":
-				mdRaw = append(mdRaw, "\n\n# "...)
-			case "p", "div", "section", "article", "header", "footer", "main", "ul", "ol", "table", "tr", "blockquote":
-				mdRaw = append(mdRaw, '\n', '\n')
-			case "br":
-				mdRaw = append(mdRaw, '\n')
-			case "hr":
-				mdRaw = append(mdRaw, "\n\n---\n\n"...)
-			case "li":
-				mdRaw = append(mdRaw, "\n- "...)
-			case "strong", "b":
-				mdRaw = append(mdRaw, '*', '*')
-			case "em", "i":
-				mdRaw = append(mdRaw, '*')
-			case "code":
-				mdRaw = append(mdRaw, '`')
-			case "pre":
+			switch kind {
+			case tagH1, tagH2, tagH3, tagH4, tagH5, tagH6:
+				md.writeHeading(int(kind - tagH1 + 1))
+			case tagTitle:
+				md.writeHeading(1)
+			case tagP, tagDiv, tagSection, tagArticle, tagHeader, tagFooter, tagMain, tagUl, tagOl, tagTable, tagTr, tagBlockquote, tagBr:
+				md.writeNL()
+			case tagHr:
+				md.writeHR()
+			case tagLi:
+				md.writeListItem()
+			case tagStrong, tagB:
+				md.writeDoubleStar()
+			case tagEm, tagI:
+				md.writeByteLiteral('*')
+			case tagCode:
+				md.writeByteLiteral('`')
+			case tagPre:
 				inPre = true
 				preBuf = preBuf[:0]
-			case "a":
+			case tagA:
 				if inAnchor || selfClose {
 					return "", "", false
 				}
-				href, ok := getAttrBytes(attrSlice, "href", &attrTmp)
-				if !ok {
-					return "", "", false
+				var href []byte
+				if sharedAHrefReady {
+					href = sharedAHref
+				} else if sp1.found {
+					var ok bool
+					href, _, ok = decodeAttrSpan(src, sp1, hasCR, hasAmp, &attrTmp)
+					if !ok {
+						return "", "", false
+					}
 				}
 				inAnchor = true
 				anchorBuf = anchorBuf[:0]
 				anchorHref = append(anchorHref[:0], href...)
-			case "img":
-				srcAttr, ok := getAttrBytes(attrSlice, "src", &attrTmp)
-				if !ok {
-					return "", "", false
-				}
-				if len(srcAttr) > 0 {
-					altAttr, ok := getAttrBytes(attrSlice, "alt", &attrTmp2)
+			case tagImg:
+				if sp1.found {
+					srcAttr, _, ok := decodeAttrSpan(src, sp1, hasCR, hasAmp, &attrTmp)
 					if !ok {
 						return "", "", false
 					}
-					mdRaw = append(mdRaw, '!', '[')
-					mdRaw = append(mdRaw, altAttr...)
-					mdRaw = append(mdRaw, ']', '(')
-					mdRaw = append(mdRaw, srcAttr...)
-					mdRaw = append(mdRaw, ')')
+					if len(srcAttr) > 0 {
+						altAttr, _, ok := decodeAttrSpan(src, sp2, hasCR, hasAmp, &attrTmp2)
+						if !ok {
+							return "", "", false
+						}
+						md.writeByteLiteral('!')
+						md.writeByteLiteral('[')
+						md.writeBytes(altAttr)
+						md.writeByteLiteral(']')
+						md.writeByteLiteral('(')
+						md.writeBytes(srcAttr)
+						md.writeByteLiteral(')')
+					}
 				}
 			}
 		} else {
-			switch string(tag) {
-			case "h1", "h2", "h3", "h4", "h5", "h6", "title", "p", "div", "section", "article", "header", "footer", "main", "ul", "ol", "table", "tr", "blockquote":
-				mdRaw = append(mdRaw, '\n', '\n')
-			case "strong", "b":
-				mdRaw = append(mdRaw, '*', '*')
-			case "em", "i":
-				mdRaw = append(mdRaw, '*')
-			case "code":
-				mdRaw = append(mdRaw, '`')
-			case "a":
+			switch kind {
+			case tagH1, tagH2, tagH3, tagH4, tagH5, tagH6, tagTitle, tagP, tagDiv, tagSection, tagArticle, tagHeader, tagFooter, tagMain, tagUl, tagOl, tagTable, tagTr, tagBlockquote:
+				md.writeNL()
+			case tagStrong, tagB:
+				md.writeDoubleStar()
+			case tagEm, tagI:
+				md.writeByteLiteral('*')
+			case tagCode:
+				md.writeByteLiteral('`')
+			case tagA:
 				if !inAnchor {
 					return "", "", false
 				}
 				inAnchor = false
 				trimmed := bytes.TrimSpace(anchorBuf)
 				if len(anchorHref) > 0 && len(trimmed) > 0 {
-					mdRaw = append(mdRaw, '[')
-					mdRaw = append(mdRaw, trimmed...)
-					mdRaw = append(mdRaw, ']', '(')
-					mdRaw = append(mdRaw, anchorHref...)
-					mdRaw = append(mdRaw, ')')
+					md.writeByteLiteral('[')
+					md.writeBytes(trimmed)
+					md.writeByteLiteral(']')
+					md.writeByteLiteral('(')
+					md.writeBytes(anchorHref)
+					md.writeByteLiteral(')')
 				} else {
-					mdRaw = append(mdRaw, trimmed...)
+					md.writeBytes(trimmed)
 				}
 				anchorBuf = anchorBuf[:0]
 				anchorHref = anchorHref[:0]
@@ -710,7 +692,7 @@ func parseHTMLAndReconStreamingGo(src []byte, withRecon bool) (mdOut, reconOut s
 		return "", "", false
 	}
 
-	out := collapseMarkdownWS(mdRaw)
+	out := md.buf
 	if len(out) > 0 && (out[0] <= ' ' || out[0] >= utf8.RuneSelf || out[len(out)-1] <= ' ' || out[len(out)-1] >= utf8.RuneSelf) {
 		out = bytes.TrimSpace(out)
 	}

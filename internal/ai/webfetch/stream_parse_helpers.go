@@ -108,16 +108,21 @@ func normalizeCRTemp(b []byte) []byte {
 	return out
 }
 
-func appendDecodedText(dst, src []byte, nlToSpace bool) ([]byte, bool) {
-	return appendDecodedBytes(dst, src, nlToSpace, false)
+func isASCIIAlnum(c byte) bool {
+	return ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') || ('0' <= c && c <= '9')
 }
 
-func appendDecodedBytes(dst, src []byte, nlToSpace, inAttr bool) ([]byte, bool) {
-	if bytes.IndexByte(src, '\r') >= 0 {
+func appendDecodedTextFast(dst, src []byte, nlToSpace, hasCR, hasAmp bool) ([]byte, bool) {
+	needCR := hasCR && bytes.IndexByte(src, '\r') >= 0
+	needAmp := hasAmp && bytes.IndexByte(src, '&') >= 0
+	return appendDecodedBytesFast(dst, src, nlToSpace, false, needCR, needAmp)
+}
+
+func appendDecodedBytesFast(dst, src []byte, nlToSpace, inAttr, needCR, needAmp bool) ([]byte, bool) {
+	if needCR {
 		src = normalizeCRTemp(src)
 	}
-	hasAmp := bytes.IndexByte(src, '&') >= 0
-	if !hasAmp {
+	if !needAmp {
 		if !nlToSpace {
 			return append(dst, src...), true
 		}
@@ -159,15 +164,21 @@ func appendDecodedBytes(dst, src []byte, nlToSpace, inAttr bool) ([]byte, bool) 
 				i += semi + 2
 				continue
 			}
-			if i+1 >= len(src) || isHTMLSpace(src[i+1]) || src[i+1] == '&' {
+			if i+1 >= len(src) || (!isASCIIAlpha(src[i+1]) && src[i+1] != '#') {
 				dst = append(dst, '&')
 				i++
 				continue
 			}
-			if inAttr && i+2 < len(src) && isASCIIAlpha(src[i+1]) && src[i+2] == '=' {
-				dst = append(dst, '&')
-				i++
-				continue
+			if inAttr && isASCIIAlpha(src[i+1]) {
+				k := i + 1
+				for k < len(src) && isASCIIAlnum(src[k]) {
+					k++
+				}
+				if k < len(src) && src[k] == '=' {
+					dst = append(dst, '&')
+					i++
+					continue
+				}
 			}
 			return dst, false
 		}
@@ -340,68 +351,6 @@ func findTagEnd(src []byte, i int) (int, bool) {
 		i++
 	}
 	return 0, false
-}
-
-// getAttrBytes returns the attribute value slice without heap allocation when no
-// CR normalization or HTML entity unescaping is required. If tmp is passed and
-// decoding is needed, tmp is overwritten and returned.
-func getAttrBytes(attrs []byte, target string, tmp *[]byte) ([]byte, bool) {
-	n := len(attrs)
-	i := 0
-	for i < n {
-		for i < n && (isHTMLSpace(attrs[i]) || attrs[i] == '/') {
-			i++
-		}
-		if i >= n {
-			break
-		}
-		ks := i
-		for i < n && !isHTMLSpace(attrs[i]) && attrs[i] != '=' && attrs[i] != '/' {
-			i++
-		}
-		ke := i
-		for i < n && isHTMLSpace(attrs[i]) {
-			i++
-		}
-		vs, ve := i, i
-		if i < n && attrs[i] == '=' {
-			i++
-			for i < n && isHTMLSpace(attrs[i]) {
-				i++
-			}
-			if i < n && (attrs[i] == '"' || attrs[i] == '\'') {
-				q := attrs[i]
-				i++
-				vs = i
-				for i < n && attrs[i] != q {
-					i++
-				}
-				ve = i
-				if i < n {
-					i++
-				}
-			} else {
-				vs = i
-				for i < n && !isHTMLSpace(attrs[i]) {
-					i++
-				}
-				ve = i
-			}
-		}
-		if ke-ks == len(target) && equalASCIICI(attrs[ks:ke], target) {
-			raw := attrs[vs:ve]
-			if bytes.IndexByte(raw, '\r') < 0 && bytes.IndexByte(raw, '&') < 0 {
-				return raw, true
-			}
-			dec, ok := appendDecodedBytes((*tmp)[:0], raw, false, true)
-			if !ok {
-				return nil, false
-			}
-			*tmp = dec
-			return *tmp, true
-		}
-	}
-	return nil, true
 }
 
 func equalASCIICI(b []byte, lowerTarget string) bool {

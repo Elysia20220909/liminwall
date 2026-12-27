@@ -1,5 +1,61 @@
 package webfetch
 
+import (
+	"encoding/binary"
+	"math/bits"
+)
+
+const (
+	swarLoBits uint64 = 0x0101010101010101
+	swarHiBits uint64 = 0x8080808080808080
+	swarDQ     uint64 = 0x2222222222222222 // '"'
+	swarSQ     uint64 = 0x2727272727272727 // '\''
+	swarBT     uint64 = 0x6060606060606060 // '`'
+)
+
+// findNextEndpointQuoteSWAR returns the index of the next '"', '\”, or '`' at or after j,
+// or len(src) if none exists. Processes 16 bytes per iteration using 8-byte SWAR hasZeroByte.
+func findNextEndpointQuoteSWAR(src []byte, j int) int {
+	n := len(src)
+	for j+16 <= n {
+		w0 := binary.LittleEndian.Uint64(src[j:])
+		x01 := w0 ^ swarDQ
+		x02 := w0 ^ swarSQ
+		x03 := w0 ^ swarBT
+		m0 := (((x01 - swarLoBits) &^ x01) | ((x02 - swarLoBits) &^ x02) | ((x03 - swarLoBits) &^ x03)) & swarHiBits
+		if m0 != 0 {
+			return j + bits.TrailingZeros64(m0)>>3
+		}
+		w1 := binary.LittleEndian.Uint64(src[j+8:])
+		x11 := w1 ^ swarDQ
+		x12 := w1 ^ swarSQ
+		x13 := w1 ^ swarBT
+		m1 := (((x11 - swarLoBits) &^ x11) | ((x12 - swarLoBits) &^ x12) | ((x13 - swarLoBits) &^ x13)) & swarHiBits
+		if m1 != 0 {
+			return j + 8 + bits.TrailingZeros64(m1)>>3
+		}
+		j += 16
+	}
+	for j+8 <= n {
+		w := binary.LittleEndian.Uint64(src[j:])
+		x1 := w ^ swarDQ
+		x2 := w ^ swarSQ
+		x3 := w ^ swarBT
+		m := (((x1 - swarLoBits) &^ x1) | ((x2 - swarLoBits) &^ x2) | ((x3 - swarLoBits) &^ x3)) & swarHiBits
+		if m != 0 {
+			return j + bits.TrailingZeros64(m)>>3
+		}
+		j += 8
+	}
+	for ; j < n; j++ {
+		c := src[j]
+		if c == '"' || c == '\'' || c == '`' {
+			return j
+		}
+	}
+	return n
+}
+
 // relPathOK mirrors the exact ASCII character class in reEndpoint:
 // [A-Za-z0-9._~$&'()*+,;=:@%/?#\[\]-]
 var relPathOK = func() [256]bool {
@@ -49,15 +105,8 @@ func scanEndpointsGo(src []byte, maxMatches int, starts, lens []uint32) int {
 	found := 0
 	i := 0
 	for i+3 < n && found < limit {
-		// Seek next opening quote (", ', or `).
-		qpos := n
-		for j := i; j < n; j++ {
-			c := src[j]
-			if c == '"' || c == '\'' || c == '`' {
-				qpos = j
-				break
-			}
-		}
+		// Seek next opening quote (", ', or `) via 8-byte SWAR.
+		qpos := findNextEndpointQuoteSWAR(src, i)
 		if qpos+3 >= n {
 			break
 		}

@@ -28,6 +28,7 @@ import (
 	"errors"
 	"hash"
 	"strings"
+	"unsafe"
 )
 
 const (
@@ -113,24 +114,35 @@ func (b *Box) Seal(plaintext, context []byte) (string, error) {
 	if b == nil || b.aeadV2 == nil {
 		return "", ErrNoKey
 	}
-	nonce := make([]byte, b.aeadV2.NonceSize())
-	if _, err := rand.Read(nonce); err != nil {
+	nonceLen := b.aeadV2.NonceSize()
+	raw := make([]byte, nonceLen, nonceLen+len(plaintext)+b.aeadV2.Overhead())
+	if _, err := rand.Read(raw); err != nil {
 		return "", err
 	}
-	return b.sealWithNonce(nonce, plaintext, context), nil
+	return sealPrefixed(b.aeadV2, PrefixV2, raw, raw[:nonceLen], plaintext, context), nil
 }
 
 // sealWithNonce seals under enc:v2: with a caller-supplied nonce (for known-answer tests).
 func (b *Box) sealWithNonce(nonce, plaintext, context []byte) string {
-	out := b.aeadV2.Seal(append([]byte(nil), nonce...), nonce, plaintext, context)
-	return PrefixV2 + base64.RawURLEncoding.EncodeToString(out)
+	raw := make([]byte, len(nonce), len(nonce)+len(plaintext)+b.aeadV2.Overhead())
+	copy(raw, nonce)
+	return sealPrefixed(b.aeadV2, PrefixV2, raw, nonce, plaintext, context)
 }
 
 // sealV1WithNonce seals under legacy enc:v1: with a caller-supplied nonce (for
 // backward-compatibility and known-answer tests). Production callers always use Seal.
 func (b *Box) sealV1WithNonce(nonce, plaintext, context []byte) string {
-	out := b.aeadV1.Seal(append([]byte(nil), nonce...), nonce, plaintext, context)
-	return Prefix + base64.RawURLEncoding.EncodeToString(out)
+	raw := make([]byte, len(nonce), len(nonce)+len(plaintext)+b.aeadV1.Overhead())
+	copy(raw, nonce)
+	return sealPrefixed(b.aeadV1, Prefix, raw, nonce, plaintext, context)
+}
+
+func sealPrefixed(aead cipher.AEAD, prefix string, raw, nonce, plaintext, context []byte) string {
+	out := aead.Seal(raw, nonce, plaintext, context)
+	dst := make([]byte, len(prefix)+base64.RawURLEncoding.EncodedLen(len(out)))
+	copy(dst, prefix)
+	base64.RawURLEncoding.Encode(dst[len(prefix):], out)
+	return unsafe.String(unsafe.SliceData(dst), len(dst))
 }
 
 // Open decrypts a value made by Seal (enc:v2:) or a legacy enc:v1: value with

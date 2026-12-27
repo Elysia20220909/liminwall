@@ -25,6 +25,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -188,7 +189,8 @@ type Snapshot struct {
 
 // Engine is the deterministic Liminwall ICE state machine.
 type Engine struct {
-	mu           sync.Mutex
+	mu           sync.RWMutex
+	lockedDown   atomic.Bool
 	stateDir     string
 	now          func() time.Time
 	maxEvents    int
@@ -232,8 +234,8 @@ func (e *Engine) SetLiminal(l *Liminal) {
 
 // Liminal returns the attached Liminal subsystem (may be nil if not configured).
 func (e *Engine) Liminal() *Liminal {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	e.mu.RLock()
+	defer e.mu.RUnlock()
 	return e.liminal
 }
 
@@ -267,6 +269,7 @@ func (e *Engine) loadPersistentState() {
 	// below has run (including the early return on a corrupt revoked ledger), so a
 	// lockdown decided later in this function still reaches the runner.
 	defer func() {
+		e.lockedDown.Store(e.lockdown.Active)
 		if e.lockdown.Active {
 			_ = writeLockMirrorFile(e.lockdown)
 		} else {
@@ -376,9 +379,12 @@ func (e *Engine) AttachSessionStream(jti string, cancel context.CancelCauseFunc)
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.pruneExpiredRevocationsLocked()
-	if _, revoked := e.revoked[jti]; revoked {
-		return nil, false
+	if rec, revoked := e.revoked[jti]; revoked {
+		if !rec.ExpiresAt.IsZero() && e.now().UTC().After(rec.ExpiresAt) {
+			delete(e.revoked, jti)
+		} else {
+			return nil, false
+		}
 	}
 	e.nextStreamID++
 	id := e.nextStreamID
@@ -405,11 +411,16 @@ func (e *Engine) IsSessionRevoked(jti string) bool {
 	if jti == "" {
 		return false
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.pruneExpiredRevocationsLocked()
-	_, ok := e.revoked[jti]
-	return ok
+	e.mu.RLock()
+	rec, ok := e.revoked[jti]
+	e.mu.RUnlock()
+	if !ok {
+		return false
+	}
+	if !rec.ExpiresAt.IsZero() && e.now().UTC().After(rec.ExpiresAt) {
+		return false
+	}
+	return true
 }
 
 // RevokeSession executes LEVEL 3 RED ICE (Credential Kill + Session Ejection + Anti-Reentry):
@@ -449,9 +460,7 @@ func (e *Engine) RevokeSession(jti, reason, actor string, expiresAt time.Time) (
 
 // IsLockedDown reports whether LEVEL 5 ABSOLUTE ICE emergency lockdown is active.
 func (e *Engine) IsLockedDown() bool {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.lockdown.Active
+	return e.lockedDown.Load()
 }
 
 // Lockdown activates LEVEL 5 ABSOLUTE ICE: writes the persistent lockdown marker
@@ -472,6 +481,7 @@ func (e *Engine) Lockdown(reason, actor string) error {
 		EventHash: ev.Hash,
 	}
 	e.lockdown = info
+	e.lockedDown.Store(true)
 	var persistErr error
 	if e.stateDir != "" {
 		persistErr = writeLockdownFile(e.stateDir, info)
@@ -503,6 +513,7 @@ func (e *Engine) Recover(actor, reason string) error {
 		}
 	}
 	e.lockdown = LockdownInfo{}
+	e.lockedDown.Store(false)
 	e.appendEventLocked(LevelNormal, "system_recovered", "system", "", reason, actor)
 	return nil
 }
@@ -510,16 +521,12 @@ func (e *Engine) Recover(actor, reason string) error {
 // Snapshot returns a thread-safe point-in-time status report of the ICE engine.
 func (e *Engine) Snapshot() Snapshot {
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	e.pruneExpiredRevocationsLocked()
 
 	revList := make([]RevokedSession, 0, len(e.revoked))
 	for _, r := range e.revoked {
 		revList = append(revList, r)
 	}
-	sort.Slice(revList, func(i, j int) bool {
-		return revList[i].RevokedAt.After(revList[j].RevokedAt)
-	})
 
 	streamCount := 0
 	for _, m := range e.streams {
@@ -527,8 +534,16 @@ func (e *Engine) Snapshot() Snapshot {
 	}
 
 	events := append([]Event(nil), e.events...)
+	lockdown := e.lockdown
+	lim := e.liminal
+	e.mu.Unlock()
+
+	sort.Slice(revList, func(i, j int) bool {
+		return revList[i].RevokedAt.After(revList[j].RevokedAt)
+	})
+
 	lvl := LevelNormal
-	if e.lockdown.Active {
+	if lockdown.Active {
 		lvl = LevelAbsolute
 	} else if len(events) > 0 {
 		lvl = events[len(events)-1].Level
@@ -537,15 +552,15 @@ func (e *Engine) Snapshot() Snapshot {
 	}
 
 	var limStats *LiminalStats
-	if e.liminal != nil {
-		st := e.liminal.Stats()
+	if lim != nil {
+		st := lim.Stats()
 		limStats = &st
 	}
 
 	return Snapshot{
 		Level:               lvl,
 		LevelTag:            lvl.String(),
-		Lockdown:            e.lockdown,
+		Lockdown:            lockdown,
 		RevokedSessionCount: len(revList),
 		RevokedSessions:     revList,
 		ActiveStreamCount:   streamCount,

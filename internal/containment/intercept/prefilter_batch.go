@@ -556,6 +556,9 @@ type rulesetPrefilter struct {
 	acceptNext     []int32
 	acceptPat      []int32
 	patterns       []acPatternDesc
+	// Pure-Go pre-scaled AC tables (never passed to C/Rust ABI).
+	transScaled []uint32
+	rootNext    [256]uint32
 }
 
 func (pf *rulesetPrefilter) matchesSlice(rules []compiledRule) bool {
@@ -722,74 +725,6 @@ func compileRulesetPrefilter(rules []compiledRule) *rulesetPrefilter {
 		}
 	}
 	pf.validAC = true
+	pf.buildScaledPureGo()
 	return pf
-}
-
-func evalACPureGo(hay string, isASCII bool, pf *rulesetPrefilter, outWords []uint64) {
-	copy(outWords, pf.uncondWords)
-	n := len(hay)
-	if n == 0 || len(pf.patterns) == 0 {
-		return
-	}
-	stride := uint32(pf.stride)
-	trans := pf.trans
-	cc := &pf.charClass
-	acceptHead := pf.acceptHead
-	acceptNext := pf.acceptNext
-	acceptPat := pf.acceptPat
-	patterns := pf.patterns
-
-	var st uint32
-	for i := 0; i < n; i++ {
-		st = uint32(trans[st*stride+uint32(cc[hay[i]])])
-		ah := acceptHead[st]
-		if ah < 0 {
-			continue
-		}
-		for ah >= 0 {
-			p := &patterns[acceptPat[ah]]
-			ah = acceptNext[ah]
-			if (outWords[p.ruleWord] & p.ruleBit) != 0 {
-				continue
-			}
-			if !isASCII || p.flags == 0 {
-				outWords[p.ruleWord] |= p.ruleBit
-				continue
-			}
-			abs := i + 1 - int(p.litLen)
-			if abs < 0 {
-				continue
-			}
-			if (p.flags&acFlagWordLeft) != 0 && abs > 0 && isASCIIWordByte(hay[abs-1]) {
-				continue
-			}
-			end := i + 1
-			if (p.flags&acFlagWordRight) != 0 && end < n && isASCIIWordByte(hay[end]) {
-				continue
-			}
-			if (p.flags & acFlagHasFollow) != 0 {
-				if end == n {
-					if (p.flags & acFlagFollowEOF) == 0 {
-						continue
-					}
-				} else {
-					nxt := hay[end]
-					if nxt >= utf8.RuneSelf {
-						continue
-					}
-					var mask uint64
-					if nxt < 64 {
-						mask = p.followLo
-					} else {
-						mask = p.followHi
-						nxt -= 64
-					}
-					if (mask>>nxt)&1 == 0 {
-						continue
-					}
-				}
-			}
-			outWords[p.ruleWord] |= p.ruleBit
-		}
-	}
 }

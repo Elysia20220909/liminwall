@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -37,12 +38,26 @@ const taskProxyUserPrefix = "task-"
 // allow the host, or the reason to refuse it.
 func (t *Traffic) SetConnectGate(gate func(taskID int64, host string) error) { t.connectGate = gate }
 
+// taskProxySecretBytes computes the 32-byte hex HMAC proving a request speaks
+// for taskID without heap-allocating format strings.
+func (t *Traffic) taskProxySecretBytes(taskID int64) [32]byte {
+	mac := hmac.New(sha256.New, t.proxyKey)
+	var msg [64]byte
+	b := append(msg[:0], "liminwall-proxy-task-v1\x00"...)
+	b = strconv.AppendInt(b, taskID, 10)
+	mac.Write(b)
+	var sum [sha256.Size]byte
+	mac.Sum(sum[:0])
+	var out [32]byte
+	hex.Encode(out[:], sum[:16])
+	return out
+}
+
 // taskProxySecret is what proves a request speaks for taskID: only this process can compute it,
 // so an agent cannot claim another task's allow rules.
 func (t *Traffic) taskProxySecret(taskID int64) string {
-	mac := hmac.New(sha256.New, t.proxyKey)
-	fmt.Fprintf(mac, "liminwall-proxy-task-v1\x00%d", taskID)
-	return hex.EncodeToString(mac.Sum(nil)[:16])
+	out := t.taskProxySecretBytes(taskID)
+	return string(out[:])
 }
 
 // TaskProxyAddr is ProxyAddr carrying the task's credential, for the agents of that task.
@@ -76,22 +91,45 @@ func (t *Traffic) ChatProxyAddr() string {
 	}).String()
 }
 
+// parseBasicAuth decodes an HTTP Basic authentication header directly without
+// allocating a temporary *http.Request or header map, matching net/http.Request.BasicAuth.
+func parseBasicAuth(auth string) (username, password string, ok bool) {
+	const prefix = "Basic "
+	if len(auth) < len(prefix) || !strings.EqualFold(auth[:len(prefix)], prefix) {
+		return "", "", false
+	}
+	decoded, err := base64.StdEncoding.DecodeString(auth[len(prefix):])
+	if err != nil {
+		return "", "", false
+	}
+	username, password, ok = strings.Cut(string(decoded), ":")
+	if !ok {
+		return "", "", false
+	}
+	return username, password, true
+}
+
 // taskOf returns the task a proxy credential speaks for. ok is false for a credential this
 // process did not issue.
 func (t *Traffic) taskOf(user, secret string) (taskID int64, ok bool) {
-	taskID, err := strconv.ParseInt(strings.TrimPrefix(user, taskProxyUserPrefix), 10, 64)
-	return taskID, err == nil && taskID > 0 && strings.HasPrefix(user, taskProxyUserPrefix) &&
-		hmac.Equal([]byte(secret), []byte(t.taskProxySecret(taskID)))
+	if !strings.HasPrefix(user, taskProxyUserPrefix) {
+		return 0, false
+	}
+	taskID, err := strconv.ParseInt(user[len(taskProxyUserPrefix):], 10, 64)
+	if err != nil || taskID <= 0 {
+		return taskID, false
+	}
+	want := t.taskProxySecretBytes(taskID)
+	return taskID, hmac.Equal([]byte(secret), want[:])
 }
 
 // authorize is the proxy's entry check (go-mitmproxy calls it for every request, CONNECT
 // included, before it dials or tunnels). It refuses with 403 (407 when the runner sent no credential) and
 // returns false.
 func (t *Traffic) authorize(res http.ResponseWriter, req *http.Request) (bool, error) {
-	// BasicAuth only reads Authorization, so hand it the proxy header's value.
 	sent := req.Header.Get("Proxy-Authorization")
-	user, secret, tagged := (&http.Request{Header: http.Header{"Authorization": {sent}}}).BasicAuth()
 	req.Header.Del("Proxy-Authorization") // the credential is for this proxy only: never forward or record it
+	user, secret, tagged := parseBasicAuth(sent)
 	refuseWith := func(status int, reason string) (bool, error) {
 		log.Printf("[traffic] 平台管控：拒绝 %q 经代理访问 %s：%s", user, req.Host, reason)
 		// Written first so the agent reads a platform refusal, not the library's bare 407.

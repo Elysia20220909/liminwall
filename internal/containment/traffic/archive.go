@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -41,9 +42,10 @@ type ArchiveExchange struct {
 	RespBlob    string `json:"resp_blob,omitempty"`
 }
 
-// ExportHosts writes an exact-host snapshot to dir. It holds the traffic writer
-// lock while reading SQLite and blobs, so each body and its index row come from
-// one consistent point in time.
+// ExportHosts writes an exact-host snapshot to dir. It uses a single WAL
+// LEFT JOIN query and holds blobReadMu.RLock (instead of wmu) while scanning
+// and copying blobs, so concurrent record() calls are never stalled while
+// gcBlobs() still cannot delete blobs referenced by the exported snapshot.
 func (t *Traffic) ExportHosts(hosts []string, dir string) (int64, error) {
 	if t == nil || len(hosts) == 0 {
 		return 0, nil
@@ -51,8 +53,7 @@ func (t *Traffic) ExportHosts(hosts []string, dir string) (int64, error) {
 	if err := os.MkdirAll(filepath.Join(dir, "blobs"), 0o700); err != nil {
 		return 0, err
 	}
-	t.wmu.Lock()
-	defer t.wmu.Unlock()
+	t.flush()
 	unique := uniqueArchiveHosts(hosts)
 	placeholders := make([]string, len(unique))
 	args := make([]any, len(unique))
@@ -60,61 +61,67 @@ func (t *Traffic) ExportHosts(hosts []string, dir string) (int64, error) {
 		placeholders[i] = "?"
 		args[i] = host
 	}
-	rows, err := t.db.Query(`SELECT id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path
-FROM exchanges WHERE host IN (`+strings.Join(placeholders, ",")+`) ORDER BY ts,id`, args...)
-	if err != nil {
-		return 0, err
-	}
-	defer rows.Close()
 	snapshot := ArchiveSnapshot{Version: 1}
 	blobs := map[string]struct{}{}
-	for rows.Next() {
-		var item ArchiveExchange
-		var legacyPath string
-		if err := rows.Scan(&item.ID, &item.TS, &item.Host, &item.Method, &item.URLTemplate,
-			&item.URL, &item.Status, &item.ContentType, &item.ReqLen, &item.RespLen, &legacyPath); err != nil {
-			return 0, err
+	if err := func() error {
+		t.blobReadMu.RLock()
+		defer t.blobReadMu.RUnlock()
+		rows, err := t.db.Query(`SELECT e.id,e.ts,e.host,e.method,e.url_template,e.url,e.status,e.content_type,e.req_len,e.resp_len,e.path,
+b.id,b.req_head,b.req_body,b.req_blob,b.resp_head,b.resp_body,b.resp_blob
+FROM exchanges e LEFT JOIN exchange_bodies b ON b.id=e.id WHERE e.host IN (`+strings.Join(placeholders, ",")+`) ORDER BY e.ts,e.id`, args...)
+		if err != nil {
+			return err
 		}
-		var reqBlob, respBlob sql.NullString
-		err := t.db.QueryRow(`SELECT req_head,req_body,req_blob,resp_head,resp_body,resp_blob
-FROM exchange_bodies WHERE id=?`, item.ID).Scan(&item.ReqHead, &item.ReqBody, &reqBlob, &item.RespHead, &item.RespBody, &respBlob)
-		if errors.Is(err, sql.ErrNoRows) && strings.TrimSpace(legacyPath) != "" {
-			req, readErr := os.ReadFile(filepath.Join(t.dir, legacyPath, "request.http"))
-			if readErr != nil && !os.IsNotExist(readErr) {
-				return 0, readErr
+		defer rows.Close()
+		for rows.Next() {
+			var item ArchiveExchange
+			var legacyPath string
+			var bodyID, reqHead, reqBlob, respHead, respBlob sql.NullString
+			var reqBody, respBody []byte
+			if err := rows.Scan(&item.ID, &item.TS, &item.Host, &item.Method, &item.URLTemplate,
+				&item.URL, &item.Status, &item.ContentType, &item.ReqLen, &item.RespLen, &legacyPath,
+				&bodyID, &reqHead, &reqBody, &reqBlob, &respHead, &respBody, &respBlob); err != nil {
+				return err
 			}
-			resp, readErr := os.ReadFile(filepath.Join(t.dir, legacyPath, "response.http"))
-			if readErr != nil && !os.IsNotExist(readErr) {
-				return 0, readErr
+			if bodyID.Valid {
+				item.ReqHead, item.ReqBody, item.ReqBlob = reqHead.String, reqBody, reqBlob.String
+				item.RespHead, item.RespBody, item.RespBlob = respHead.String, respBody, respBlob.String
+			} else if strings.TrimSpace(legacyPath) != "" {
+				req, readErr := os.ReadFile(filepath.Join(t.dir, legacyPath, "request.http"))
+				if readErr != nil && !os.IsNotExist(readErr) {
+					return readErr
+				}
+				resp, readErr := os.ReadFile(filepath.Join(t.dir, legacyPath, "response.http"))
+				if readErr != nil && !os.IsNotExist(readErr) {
+					return readErr
+				}
+				item.ReqHead, item.RespHead = string(req), string(resp)
+			} else {
+				return sql.ErrNoRows
 			}
-			item.ReqHead, item.RespHead = string(req), string(resp)
-		} else if err != nil {
-			return 0, err
+			for _, hash := range [2]string{item.ReqBlob, item.RespBlob} {
+				if hash != "" {
+					blobs[hash] = struct{}{}
+				}
+			}
+			snapshot.Exchanges = append(snapshot.Exchanges, item)
 		}
-		item.ReqBlob, item.RespBlob = reqBlob.String, respBlob.String
-		for _, hash := range []string{item.ReqBlob, item.RespBlob} {
-			if hash != "" {
-				blobs[hash] = struct{}{}
-			}
+		if err := rows.Err(); err != nil {
+			return err
 		}
-		snapshot.Exchanges = append(snapshot.Exchanges, item)
-	}
-	if err := rows.Err(); err != nil {
+		for hash := range blobs {
+			source, err := t.blobPath(hash)
+			if err != nil {
+				return err
+			}
+			if err := copyBlobFile(source, filepath.Join(dir, "blobs", hash+".bin")); err != nil {
+				return err
+			}
+			snapshot.Blobs = append(snapshot.Blobs, hash)
+		}
+		return nil
+	}(); err != nil {
 		return 0, err
-	}
-	for hash := range blobs {
-		source, err := t.blobPath(hash)
-		if err != nil {
-			return 0, err
-		}
-		data, err := os.ReadFile(source)
-		if err != nil {
-			return 0, err
-		}
-		if err := os.WriteFile(filepath.Join(dir, "blobs", hash+".bin"), data, 0o600); err != nil {
-			return 0, err
-		}
-		snapshot.Blobs = append(snapshot.Blobs, hash)
 	}
 	sort.Strings(snapshot.Blobs)
 	raw, err := json.Marshal(snapshot)
@@ -125,6 +132,21 @@ FROM exchange_bodies WHERE id=?`, item.ID).Scan(&item.ReqHead, &item.ReqBody, &r
 		return 0, err
 	}
 	return int64(len(snapshot.Exchanges)), nil
+}
+
+func copyBlobFile(srcPath, dstPath string) error {
+	src, err := os.Open(srcPath)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	dst, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(dst, src)
+	closeErr := dst.Close()
+	return errors.Join(copyErr, closeErr)
 }
 
 // ImportArchive imports only missing exchange IDs. Current hot rows always win,
@@ -147,6 +169,7 @@ func (t *Traffic) ImportArchive(dir string) (int64, error) {
 	if snapshot.Version != 1 {
 		return 0, fmt.Errorf("unsupported traffic archive version %d", snapshot.Version)
 	}
+	t.flush()
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
 	for _, hash := range snapshot.Blobs {

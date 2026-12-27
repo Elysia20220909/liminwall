@@ -457,12 +457,28 @@ func appendJSONWithoutHTMLEscapes(dst, src []byte) []byte {
 	return append(dst, src[lastCopy:]...)
 }
 
+// rawFormSpan records the exact byte subslice [start:end] inside forms[0] for an
+// unescaped canonical JSON string value. When forms[0] is pure ASCII, folded[fi]
+// can safely share folded[0][start:end] zero-copy without re-folding or pooling.
+type rawFormSpan struct {
+	start int
+	end   int
+	ok    bool
+}
+
 // inputFormsMatch builds input forms backed by pooled scratch buffers whose lifetime is
 // scoped strictly to Match() via returned cleanup slice. On non-canonical JSON it falls
 // back transparently to inputForms.
 func inputFormsMatch(input []byte) (forms []string, pooled []*[]byte) {
+	forms, _, pooled = inputFormsMatchWithSpans(input, nil, nil, nil)
+	return forms, pooled
+}
+
+func inputFormsMatchWithSpans(input []byte, formBuf []string, spanBuf []rawFormSpan, pooledBuf []*[]byte) (forms []string, rawSpans []rawFormSpan, pooled []*[]byte) {
 	if len(input) == 0 {
-		return []string{""}, nil
+		forms = append(formBuf[:0], "")
+		rawSpans = append(spanBuf[:0], rawFormSpan{})
+		return forms, rawSpans, nil
 	}
 	raw := unsafe.String(unsafe.SliceData(input), len(input))
 
@@ -490,7 +506,7 @@ func inputFormsMatch(input []byte) (forms []string, pooled []*[]byte) {
 		}
 	})
 	if !ok {
-		return inputForms(input), nil
+		return inputForms(input), nil, nil
 	}
 
 	if hadHTML {
@@ -501,14 +517,25 @@ func inputFormsMatch(input []byte) (forms []string, pooled []*[]byte) {
 	if hadHTML {
 		extra++
 	}
-	forms = make([]string, 1, 1+extra)
-	forms[0] = raw
+	needForms := 1 + extra
+	if cap(formBuf) >= needForms {
+		forms = formBuf[:0]
+	} else {
+		forms = make([]string, 0, needForms)
+	}
+	if cap(spanBuf) >= needForms {
+		rawSpans = spanBuf[:0]
+	} else {
+		rawSpans = make([]rawFormSpan, 0, needForms)
+	}
+	forms = append(forms, raw)
+	rawSpans = append(rawSpans, rawFormSpan{})
 
 	var bp *[]byte
 	if needBufLen > 0 {
 		// Pre-sizing >= needBufLen guarantees *bp never reallocates across appends.
 		bp = getPooledBuf(needBufLen)
-		pooled = append(pooled, bp)
+		pooled = append(pooledBuf[:0], bp)
 	}
 
 	if hadHTML {
@@ -517,6 +544,7 @@ func inputFormsMatch(input []byte) (forms []string, pooled []*[]byte) {
 		normSlice := (*bp)[normStart:]
 		if !bytes.Equal(normSlice, input) {
 			forms = append(forms, unsafe.String(unsafe.SliceData(normSlice), len(normSlice)))
+			rawSpans = append(rawSpans, rawFormSpan{})
 		}
 	}
 
@@ -524,6 +552,7 @@ func inputFormsMatch(input []byte) (forms []string, pooled []*[]byte) {
 		body := input[sp.start:sp.end]
 		if !sp.escaped {
 			forms = append(forms, unsafe.String(unsafe.SliceData(body), len(body)))
+			rawSpans = append(rawSpans, rawFormSpan{start: sp.start, end: sp.end, ok: true})
 			continue
 		}
 		valStart := len(*bp)
@@ -531,7 +560,8 @@ func inputFormsMatch(input []byte) (forms []string, pooled []*[]byte) {
 		valSlice := (*bp)[valStart:]
 		if !bytes.Equal(valSlice, input) {
 			forms = append(forms, unsafe.String(unsafe.SliceData(valSlice), len(valSlice)))
+			rawSpans = append(rawSpans, rawFormSpan{})
 		}
 	}
-	return forms, pooled
+	return forms, rawSpans, pooled
 }

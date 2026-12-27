@@ -254,12 +254,12 @@ func EncryptStream(dst io.Writer, src io.Reader, pub *PublicKey, chunkSize int) 
 	// Read up to chunkSize+1 bytes so we know whether more plaintext follows
 	// before sealing the current chunk (avoids a spurious trailing empty chunk).
 	buf := make([]byte, chunkSize+1)
+	frameBuf := make([]byte, chunkHeaderLen+chunkSize+aeadOverhead)
 	aad := make([]byte, len(header)+9)
 	copy(aad, header)
 	var (
 		pending    int
 		chunkIndex uint64
-		chunkHdr   [chunkHeaderLen]byte
 		reachedEOF bool
 	)
 	for {
@@ -290,12 +290,14 @@ func EncryptStream(dst io.Writer, src io.Reader, pub *PublicKey, chunkSize int) 
 		if err != nil {
 			return err
 		}
-		binary.BigEndian.PutUint32(chunkHdr[0:4], uint32(len(ct)))
-		chunkHdr[4] = flags
-		if _, err := dst.Write(chunkHdr[:]); err != nil {
-			return err
+		frameLen := chunkHeaderLen + len(ct)
+		if frameLen > len(frameBuf) {
+			frameBuf = make([]byte, frameLen)
 		}
-		if _, err := dst.Write(ct); err != nil {
+		binary.BigEndian.PutUint32(frameBuf[0:4], uint32(len(ct)))
+		frameBuf[4] = flags
+		copy(frameBuf[chunkHeaderLen:frameLen], ct)
+		if _, err := dst.Write(frameBuf[:frameLen]); err != nil {
 			return err
 		}
 

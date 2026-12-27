@@ -1,6 +1,7 @@
 package guard
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"sync"
 	"unicode"
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/Elysia20220909/liminwall/internal/containment/intercept"
 )
@@ -117,14 +119,35 @@ func checkFileScope(ctx context.Context, tool string, input []byte) ([]byte, str
 		return input, "", false
 	}
 
+	// Fast zero-copy scan of top-level keys on valid JSON objects: avoids unmarshaling and
+	// re-marshaling a 64 KiB payload when the path is already canonical with no duplicate or
+	// case-colliding keys. Any complex/escaped/duplicate/rewritten case falls back to full
+	// encoding/json unmarshal+marshal below.
+	if fastRaw, hasField, collided, fastOK := scanTopLevelFieldFast(input, spec.field); collided {
+		return nil, fileScopeReason, true
+	} else if fastOK && hasField {
+		var p string
+		if err := json.Unmarshal(fastRaw, &p); err != nil {
+			return nil, fileScopeReason, true
+		}
+		real, ok := resolveAndCheckPath(ctx, spec.write, p, rw, ro)
+		if !ok {
+			return nil, fileScopeReason, true
+		}
+		if encodedReal, err := json.Marshal(real); err == nil && bytes.Equal(fastRaw, encodedReal) {
+			return input, "", false
+		}
+	}
+
 	var args map[string]json.RawMessage
 	if err := json.Unmarshal(input, &args); err != nil || args == nil {
 		return nil, fileScopeReason, true
 	}
 	// ツールの側の encoding/json は、キーを大文字・小文字を区別せずに当てる（"fıle_path" も
 	// file_path になる）。判定していない同じ名前の引数が残れば、ツールはそちらを開くので断る。
+	foldedTarget := foldKey(spec.field)
 	for k := range args {
-		if k != spec.field && foldKey(k) == foldKey(spec.field) {
+		if k != spec.field && foldKey(k) == foldedTarget {
 			return nil, fileScopeReason, true
 		}
 	}
@@ -134,26 +157,8 @@ func checkFileScope(ctx context.Context, tool string, input []byte) ([]byte, str
 			return nil, fileScopeReason, true
 		}
 	}
-	// 相対パスと空のパスは、ツールと同じく作業用フォルダーを起点にする。起点がわからなければ断る。
-	if !filepath.IsAbs(p) {
-		wd := intercept.WorkingDirFromContext(ctx)
-		if wd == "" {
-			return nil, fileScopeReason, true
-		}
-		p = filepath.Join(wd, p)
-	}
-	real, err := resolveExisting(filepath.Clean(p))
-	if err != nil || !within(real, rw) && (spec.write || !within(real, ro)) {
-		return nil, fileScopeReason, true
-	}
-	// 判定したパスは、JSON の文字列にしてツールへ渡す。UTF-8 として正しくないバイト（リンクの
-	// 先の名前に入りうる）は、encoding/json が U+FFFD に置き換えるので、ツールは判定していない
-	// 別の名前を開いてしまう（#230）。そのまま渡せないパスは断る。
-	if !utf8.ValidString(real) {
-		return nil, fileScopeReason, true
-	}
-	// ランナーが置いた名前付きパイプやデバイスを開くと、サーバーの側のツールが止まる。
-	if fi, err := os.Stat(real); err == nil && !fi.Mode().IsRegular() && !fi.IsDir() {
+	real, ok := resolveAndCheckPath(ctx, spec.write, p, rw, ro)
+	if !ok {
 		return nil, fileScopeReason, true
 	}
 	args[spec.field], _ = json.Marshal(real)
@@ -162,6 +167,197 @@ func checkFileScope(ctx context.Context, tool string, input []byte) ([]byte, str
 		return nil, fileScopeReason, true
 	}
 	return out, "", false
+}
+
+func resolveAndCheckPath(ctx context.Context, write bool, p string, rw, ro []string) (string, bool) {
+	// 相対パスと空のパスは、ツールと同じく作業用フォルダーを起点にする。起点がわからなければ断る。
+	if !filepath.IsAbs(p) {
+		wd := intercept.WorkingDirFromContext(ctx)
+		if wd == "" {
+			return "", false
+		}
+		p = filepath.Join(wd, p)
+	}
+	real, err := resolveExisting(filepath.Clean(p))
+	if err != nil || !within(real, rw) && (write || !within(real, ro)) {
+		return "", false
+	}
+	// 判定したパスは、JSON の文字列にしてツールへ渡す。UTF-8 として正しくないバイト（リンクの
+	// 先の名前に入りうる）は、encoding/json が U+FFFD に置き換えるので、ツールは判定していない
+	// 別の名前を開いてしまう（#230）。そのまま渡せないパスは断る。
+	if !utf8.ValidString(real) {
+		return "", false
+	}
+	// ランナーが置いた名前付きパイプやデバイスを開くと、サーバーの側のツールが止まる。
+	if fi, err := os.Stat(real); err == nil && !fi.Mode().IsRegular() && !fi.IsDir() {
+		return "", false
+	}
+	return real, true
+}
+
+// scanTopLevelFieldFast validates input with encoding/json and extracts the raw JSON value
+// slice for field without copying large sibling fields (such as 64 KiB Write content).
+// It reports collided=true if any unescaped top-level key case-folds to field, and returns
+// ok=false (triggering the full json.Unmarshal fallback) on any escaped key, duplicate key,
+// non-object JSON, or object with >16 keys.
+func scanTopLevelFieldFast(src []byte, field string) (rawVal []byte, hasField, collided, ok bool) {
+	if !json.Valid(src) {
+		return nil, false, false, false
+	}
+	n := len(src)
+	p := skipJSONWS(src, 0)
+	if p >= n || src[p] != '{' {
+		return nil, false, false, false
+	}
+	p = skipJSONWS(src, p+1)
+	if p < n && src[p] == '}' {
+		return nil, false, false, true
+	}
+
+	foldedField := foldKey(field)
+	var seenKeys [16]string
+	seenCount := 0
+
+	for p < n {
+		if src[p] != '"' {
+			return nil, false, false, false
+		}
+		kStart := p + 1
+		kEnd, escaped := scanJSONStringEnd(src, p)
+		if kEnd < 0 || escaped {
+			return nil, false, false, false
+		}
+		key := unsafe.String(unsafe.SliceData(src[kStart:kEnd]), kEnd-kStart)
+		if key != field && foldKey(key) == foldedField {
+			return nil, false, true, false
+		}
+		for i := 0; i < seenCount; i++ {
+			if seenKeys[i] == key {
+				// Duplicate top-level key: fall back so json.Marshal canonicalizes it.
+				return nil, false, false, false
+			}
+		}
+		if seenCount >= len(seenKeys) {
+			return nil, false, false, false
+		}
+		seenKeys[seenCount] = key
+		seenCount++
+
+		p = skipJSONWS(src, kEnd+1)
+		if p >= n || src[p] != ':' {
+			return nil, false, false, false
+		}
+		vStart := skipJSONWS(src, p+1)
+		vEnd := skipJSONValue(src, vStart)
+		if vEnd < 0 {
+			return nil, false, false, false
+		}
+		if key == field {
+			rawVal = src[vStart:vEnd]
+			hasField = true
+		}
+		p = skipJSONWS(src, vEnd)
+		if p >= n {
+			return nil, false, false, false
+		}
+		if src[p] == ',' {
+			p = skipJSONWS(src, p+1)
+			continue
+		}
+		if src[p] == '}' {
+			return rawVal, hasField, false, true
+		}
+		return nil, false, false, false
+	}
+	return nil, false, false, false
+}
+
+func skipJSONWS(src []byte, p int) int {
+	for p < len(src) {
+		switch src[p] {
+		case ' ', '\t', '\r', '\n':
+			p++
+		default:
+			return p
+		}
+	}
+	return p
+}
+
+// scanJSONStringEnd starts at the opening '"' and returns the index of the closing '"'
+// plus whether any '\' escape appeared inside.
+func scanJSONStringEnd(src []byte, quotePos int) (endQuote int, escaped bool) {
+	p := quotePos + 1
+	for p < len(src) {
+		rel := bytes.IndexByte(src[p:], '"')
+		if rel < 0 {
+			return -1, escaped
+		}
+		q := p + rel
+		// Count consecutive backslashes immediately preceding q.
+		bs := 0
+		for i := q - 1; i >= quotePos+1 && src[i] == '\\'; i-- {
+			bs++
+		}
+		if bs > 0 {
+			escaped = true
+		}
+		if bs&1 == 0 {
+			if !escaped && bytes.IndexByte(src[quotePos+1:q], '\\') >= 0 {
+				escaped = true
+			}
+			return q, escaped
+		}
+		p = q + 1
+	}
+	return -1, escaped
+}
+
+// skipJSONValue advances past one valid JSON value starting at p and returns the end offset.
+func skipJSONValue(src []byte, p int) int {
+	n := len(src)
+	if p >= n {
+		return -1
+	}
+	switch src[p] {
+	case '"':
+		endQ, _ := scanJSONStringEnd(src, p)
+		if endQ < 0 {
+			return -1
+		}
+		return endQ + 1
+	case '{', '[':
+		depth := 0
+		for p < n {
+			switch src[p] {
+			case '"':
+				endQ, _ := scanJSONStringEnd(src, p)
+				if endQ < 0 {
+					return -1
+				}
+				p = endQ + 1
+				continue
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+				if depth == 0 {
+					return p + 1
+				}
+			}
+			p++
+		}
+		return -1
+	default:
+		for p < n {
+			switch src[p] {
+			case ',', '}', ']', ' ', '\t', '\r', '\n':
+				return p
+			}
+			p++
+		}
+		return p
+	}
 }
 
 // foldKey は、encoding/json がキーと構造体の欄を当てるときと同じ折りたたみをする

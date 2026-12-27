@@ -49,18 +49,22 @@ func parseProcStat(line string) (procEntry, bool) {
 	return procEntry{pid: pid, ppid: ppid, pgrp: pgrp, state: rest[0][0], comm: line[openIdx+1 : closeIdx]}, true
 }
 
-// collectDescendantPIDs returns every pid descended from any of roots, without the roots
-// themselves and never selfPID.
-func collectDescendantPIDs(entries []procEntry, roots []int, selfPID int) []int {
-	if len(roots) == 0 || len(entries) == 0 {
-		return nil
-	}
+// buildProcChildren indexes parent PID → direct child PIDs once for repeated tree traversals.
+func buildProcChildren(entries []procEntry, selfPID int) map[int][]int {
 	children := make(map[int][]int, len(entries))
 	for _, e := range entries {
 		if e.pid <= 0 || e.pid == selfPID {
 			continue
 		}
 		children[e.ppid] = append(children[e.ppid], e.pid)
+	}
+	return children
+}
+
+// collectDescendantPIDsWithChildren walks a prebuilt parent→children adjacency map.
+func collectDescendantPIDsWithChildren(children map[int][]int, roots []int) []int {
+	if len(roots) == 0 || len(children) == 0 {
+		return nil
 	}
 	visited := make(map[int]bool, len(roots))
 	queue := make([]int, 0, len(roots)*2)
@@ -86,6 +90,15 @@ func collectDescendantPIDs(entries []procEntry, roots []int, selfPID int) []int 
 	return out
 }
 
+// collectDescendantPIDs returns every pid descended from any of roots, without the roots
+// themselves and never selfPID.
+func collectDescendantPIDs(entries []procEntry, roots []int, selfPID int) []int {
+	if len(roots) == 0 || len(entries) == 0 {
+		return nil
+	}
+	return collectDescendantPIDsWithChildren(buildProcChildren(entries, selfPID), roots)
+}
+
 // escapePlan is what to SIGKILL besides the victims' own process groups.
 type escapePlan struct {
 	pids   []int // processes attributed to the victims, outside the victims' own groups or not
@@ -108,9 +121,10 @@ type escapePlan struct {
 //     snapshot shows no other member of them: kill(-1) signals every process, kill(0) and
 //     kill(-selfPgrp) the runner itself.
 func planEscapedKill(entries []procEntry, selfPID, selfPgrp int, victims, others []int, adopt func(pid int) bool) escapePlan {
+	children := buildProcChildren(entries, selfPID)
 	victimSet := setOf(victims)
 	otherTree := setOf(others)
-	for _, pid := range collectDescendantPIDs(entries, others, selfPID) {
+	for _, pid := range collectDescendantPIDsWithChildren(children, others) {
 		otherTree[pid] = true
 	}
 
@@ -129,13 +143,13 @@ func planEscapedKill(entries []procEntry, selfPID, selfPgrp int, victims, others
 			doomed[pid] = true
 		}
 	}
-	for _, pid := range collectDescendantPIDs(entries, victims, selfPID) {
+	for _, pid := range collectDescendantPIDsWithChildren(children, victims) {
 		add(pid)
 	}
 	for _, pid := range adopted {
 		add(pid)
 	}
-	for _, pid := range collectDescendantPIDs(entries, adopted, selfPID) {
+	for _, pid := range collectDescendantPIDsWithChildren(children, adopted) {
 		add(pid)
 	}
 

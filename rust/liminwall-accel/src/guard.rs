@@ -239,6 +239,33 @@ pub fn is_blocked_scalar(b: &[u8]) -> bool {
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+const fn build_nibble_luts(bytes: [u8; 8]) -> ([u8; 16], [u8; 16]) {
+    let mut lo = [0u8; 16];
+    let mut hi = [0u8; 16];
+    let mut k = 0;
+    while k < 8 {
+        let b = bytes[k];
+        let bit = 1u8 << k;
+        lo[(b & 0x0F) as usize] |= bit;
+        hi[(b >> 4) as usize] |= bit;
+        k += 1;
+    }
+    (lo, hi)
+}
+
+// 8 exact 3-byte prefixes (all case-folded via `| 0x20`, which leaves ASCII digits unchanged):
+//   0: "403", 1: "429", 2: "waf", 3: "for", 4: "blo", 5: "rat", 6: "cap", 7: "den"
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+const LUT_P0: ([u8; 16], [u8; 16]) =
+    build_nibble_luts([b'4', b'4', b'w', b'f', b'b', b'r', b'c', b'd']);
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+const LUT_P1: ([u8; 16], [u8; 16]) =
+    build_nibble_luts([b'0', b'2', b'a', b'o', b'l', b'a', b'a', b'e']);
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+const LUT_P2: ([u8; 16], [u8; 16]) =
+    build_nibble_luts([b'3', b'9', b'f', b'r', b'o', b't', b'p', b'n']);
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "avx2")]
 unsafe fn is_blocked_avx2(b: &[u8]) -> bool {
     #[cfg(target_arch = "x86")]
@@ -246,68 +273,67 @@ unsafe fn is_blocked_avx2(b: &[u8]) -> bool {
     #[cfg(target_arch = "x86_64")]
     use std::arch::x86_64::*;
 
-    // We scan b[2..] for any of the 8 anchor 3rd-bytes:
-    // Digits: '3' (0x33), '9' (0x39)
-    // Letters (lowercased via | 0x20): 'f', 'r', 'o', 't', 'p', 'n'
-    // Note: checking c0 == '4' / letter check happens only on sparse mask hits!
+    // Exact 3-byte vpshufb nibble-LUT filter across all 8 branches:
+    // lane bit k is 1 iff (b[end-2]|0x20, b[end-1]|0x20, b[end]|0x20) matches branch k's 3-byte prefix.
+    // Non-ASCII bytes have high nibble 8..15 where lut_hi is 0, so they never false-trigger.
     let v_bit5 = _mm256_set1_epi8(0x20);
-    let v_3 = _mm256_set1_epi8(b'3' as i8);
-    let v_9 = _mm256_set1_epi8(b'9' as i8);
-    let v_f = _mm256_set1_epi8(b'f' as i8);
-    let v_r = _mm256_set1_epi8(b'r' as i8);
-    let v_o = _mm256_set1_epi8(b'o' as i8);
-    let v_t = _mm256_set1_epi8(b't' as i8);
-    let v_p = _mm256_set1_epi8(b'p' as i8);
-    let v_n = _mm256_set1_epi8(b'n' as i8);
+    let v_0f = _mm256_set1_epi8(0x0F);
+    let v_zero = _mm256_setzero_si256();
 
-    // Even better: check the 2-byte pair (b[i-1], b[i]) in AVX2!
-    // Anchor pairs at (end-1, end) for all 8 branches:
-    //   "03", "29", "af", "or", "lo", "at", "ap", "en"
-    // Checking BOTH c1 and c2 in AVX2 cuts false-positive mask hits by >20x!
-    let v_0 = _mm256_set1_epi8(b'0' as i8);
-    let v_2 = _mm256_set1_epi8(b'2' as i8);
-    let v_a = _mm256_set1_epi8(b'a' as i8);
-    let v_l = _mm256_set1_epi8(b'l' as i8);
-    let v_e = _mm256_set1_epi8(b'e' as i8);
+    let p0_lo = _mm256_broadcastsi128_si256(_mm_loadu_si128(LUT_P0.0.as_ptr() as *const __m128i));
+    let p0_hi = _mm256_broadcastsi128_si256(_mm_loadu_si128(LUT_P0.1.as_ptr() as *const __m128i));
+    let p1_lo = _mm256_broadcastsi128_si256(_mm_loadu_si128(LUT_P1.0.as_ptr() as *const __m128i));
+    let p1_hi = _mm256_broadcastsi128_si256(_mm_loadu_si128(LUT_P1.1.as_ptr() as *const __m128i));
+    let p2_lo = _mm256_broadcastsi128_si256(_mm_loadu_si128(LUT_P2.0.as_ptr() as *const __m128i));
+    let p2_hi = _mm256_broadcastsi128_si256(_mm_loadu_si128(LUT_P2.1.as_ptr() as *const __m128i));
 
     let len = b.len();
     let ptr = b.as_ptr();
     let mut end = 2usize;
 
     while end + 32 <= len {
-        let cur = _mm256_loadu_si256(ptr.add(end) as *const __m256i);
-        let prev = _mm256_loadu_si256(ptr.add(end - 1) as *const __m256i);
-
-        let cur_l = _mm256_or_si256(cur, v_bit5);
-        let prev_l = _mm256_or_si256(prev, v_bit5);
-
-        let m_03 = _mm256_and_si256(_mm256_cmpeq_epi8(prev, v_0), _mm256_cmpeq_epi8(cur, v_3));
-        let m_29 = _mm256_and_si256(_mm256_cmpeq_epi8(prev, v_2), _mm256_cmpeq_epi8(cur, v_9));
-
-        // prev_l == 'a' matches "af", "at", "ap"
-        let prev_a = _mm256_cmpeq_epi8(prev_l, v_a);
-        let cur_ftp = _mm256_or_si256(
-            _mm256_cmpeq_epi8(cur_l, v_f),
-            _mm256_or_si256(_mm256_cmpeq_epi8(cur_l, v_t), _mm256_cmpeq_epi8(cur_l, v_p)),
+        // Two-stage exact 3-byte vpshufb nibble-LUT filter:
+        // Stage 1 checks the 2-byte prefix (b[end-2], b[end-1]) against
+        // {"40","42","wa","fo","bl","ra","ca","de"} — far rarer in English prose/logs
+        // than suffix pairs like "or","at","en". Only chunks with a Stage-1 hit load
+        // b[end] and intersect with Stage 2 (exact 3-byte prefix match).
+        let v0 = _mm256_or_si256(
+            _mm256_loadu_si256(ptr.add(end - 2) as *const __m256i),
+            v_bit5,
         );
-        let m_a = _mm256_and_si256(prev_a, cur_ftp);
-
-        let m_or = _mm256_and_si256(_mm256_cmpeq_epi8(prev_l, v_o), _mm256_cmpeq_epi8(cur_l, v_r));
-        let m_lo = _mm256_and_si256(_mm256_cmpeq_epi8(prev_l, v_l), _mm256_cmpeq_epi8(cur_l, v_o));
-        let m_en = _mm256_and_si256(_mm256_cmpeq_epi8(prev_l, v_e), _mm256_cmpeq_epi8(cur_l, v_n));
-
-        let hit = _mm256_or_si256(
-            _mm256_or_si256(_mm256_or_si256(m_03, m_29), m_a),
-            _mm256_or_si256(_mm256_or_si256(m_or, m_lo), m_en),
+        let v1 = _mm256_or_si256(
+            _mm256_loadu_si256(ptr.add(end - 1) as *const __m256i),
+            v_bit5,
         );
 
-        let mut mask = _mm256_movemask_epi8(hit) as u32;
-        while mask != 0 {
-            let bit = mask.trailing_zeros() as usize;
-            if verify_at_end(b, end + bit) {
-                return true;
+        let m0 = _mm256_and_si256(
+            _mm256_shuffle_epi8(p0_lo, _mm256_and_si256(v0, v_0f)),
+            _mm256_shuffle_epi8(p0_hi, _mm256_and_si256(_mm256_srli_epi16(v0, 4), v_0f)),
+        );
+        let m1 = _mm256_and_si256(
+            _mm256_shuffle_epi8(p1_lo, _mm256_and_si256(v1, v_0f)),
+            _mm256_shuffle_epi8(p1_hi, _mm256_and_si256(_mm256_srli_epi16(v1, 4), v_0f)),
+        );
+        let m01 = _mm256_and_si256(m0, m1);
+
+        if _mm256_testz_si256(m01, m01) == 0 {
+            let v2 = _mm256_or_si256(_mm256_loadu_si256(ptr.add(end) as *const __m256i), v_bit5);
+            let m2 = _mm256_and_si256(
+                _mm256_shuffle_epi8(p2_lo, _mm256_and_si256(v2, v_0f)),
+                _mm256_shuffle_epi8(p2_hi, _mm256_and_si256(_mm256_srli_epi16(v2, 4), v_0f)),
+            );
+            let hit = _mm256_and_si256(m01, m2);
+            if _mm256_testz_si256(hit, hit) == 0 {
+                let eq0 = _mm256_cmpeq_epi8(hit, v_zero);
+                let mut mask = !(_mm256_movemask_epi8(eq0) as u32);
+                while mask != 0 {
+                    let bit = mask.trailing_zeros() as usize;
+                    if verify_at_end(b, end + bit) {
+                        return true;
+                    }
+                    mask &= mask - 1;
+                }
             }
-            mask &= mask - 1;
         }
         end += 32;
     }
@@ -350,24 +376,46 @@ mod tests {
     #[test]
     fn guard_exact_cases() {
         let pos: [&[u8]; 15] = [
-            b"403", b"HTTP/1.1 403 Forbidden", b"429 Too Many Requests",
-            b"WAF triggered", b"Access DENIED!", b"blocked by firewall",
+            b"403",
+            b"HTTP/1.1 403 Forbidden",
+            b"429 Too Many Requests",
+            b"WAF triggered",
+            b"Access DENIED!",
+            b"blocked by firewall",
             "bloc\u{212a}ed by firewall".as_bytes(),
             "BLOC\u{212a}ED".as_bytes(),
-            b"CAPTCHA required", b"ratelimit", b"rate-limit", b"rate limit",
-            b"rate_limit", "rateあlimit".as_bytes(), b"rate\xfflimit",
+            b"CAPTCHA required",
+            b"ratelimit",
+            b"rate-limit",
+            b"rate limit",
+            b"rate_limit",
+            "rateあlimit".as_bytes(),
+            b"rate\xfflimit",
         ];
         for s in pos {
             assert!(is_blocked(s), "should match: {:?}", s);
             assert!(is_blocked_scalar(s), "scalar should match: {:?}", s);
         }
         let neg = [
-            "", "ok", "1403", "4030", "mywaf", "waffle", "forbidden1",
-            "rate\nlimit", "rate--limit", "unblocked", "recaptured",
+            "",
+            "ok",
+            "1403",
+            "4030",
+            "mywaf",
+            "waffle",
+            "forbidden1",
+            "rate\nlimit",
+            "rate--limit",
+            "unblocked",
+            "recaptured",
         ];
         for s in neg {
             assert!(!is_blocked(s.as_bytes()), "should not match: {:?}", s);
-            assert!(!is_blocked_scalar(s.as_bytes()), "scalar should not match: {:?}", s);
+            assert!(
+                !is_blocked_scalar(s.as_bytes()),
+                "scalar should not match: {:?}",
+                s
+            );
         }
     }
 
@@ -378,5 +426,50 @@ mod tests {
         buf[65500..65510].copy_from_slice(b" 403 error");
         assert!(is_blocked(&buf));
         assert!(is_blocked_scalar(&buf));
+    }
+
+    #[test]
+    fn guard_avx2_matches_scalar_across_offsets_and_english_logs() {
+        let log_base = b"INFO 2026-12-27 request completed for endpoint /api/v1/orders at host local-node: open data format content-length=2048 ok ";
+        assert!(!is_blocked(log_base));
+        assert!(!is_blocked_scalar(log_base));
+
+        let needles: [&[u8]; 10] = [
+            b"403",
+            b"429",
+            b"WaF",
+            b"FoRbIdDeN",
+            b"BlOcKeD",
+            "bloc\u{212a}ed".as_bytes(),
+            b"RaTe-LiMiT",
+            b"rate\xe3\x81\x82limit",
+            b"CaPtChA",
+            b"DeNiEd",
+        ];
+        for needle in needles {
+            for off in 0..70 {
+                let mut buf = vec![b' '; 160];
+                buf[..log_base.len().min(off)]
+                    .copy_from_slice(&log_base[..log_base.len().min(off)]);
+                if off > 0 {
+                    buf[off - 1] = b' ';
+                }
+                buf[off..off + needle.len()].copy_from_slice(needle);
+                buf[off + needle.len()] = b' ';
+                assert_eq!(
+                    is_blocked(&buf),
+                    is_blocked_scalar(&buf),
+                    "mismatch for {:?} at offset {}",
+                    needle,
+                    off
+                );
+                assert!(
+                    is_blocked(&buf),
+                    "expected match for {:?} at {}",
+                    needle,
+                    off
+                );
+            }
+        }
     }
 }

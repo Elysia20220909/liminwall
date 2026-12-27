@@ -1,14 +1,56 @@
 use std::borrow::Cow;
+use std::collections::HashSet;
+use std::hash::{BuildHasherDefault, Hasher};
 
-#[inline]
-pub(super) fn is_block_tag(tag: &[u8]) -> bool {
-    matches!(
-        tag,
-        b"h1" | b"h2" | b"h3" | b"h4" | b"h5" | b"h6" | b"title" | b"p" | b"div" | b"section"
-            | b"article" | b"header" | b"footer" | b"main" | b"ul" | b"ol" | b"li" | b"table"
-            | b"tr" | b"td" | b"th" | b"blockquote" | b"pre" | b"hr" | b"form"
-    )
+use super::entities::decode_entities_with_amp;
+use super::tags::RawAttrSpan;
+
+/// Fast zero-dependency multiplicative hasher (FxHash) for short byte slices.
+#[derive(Default)]
+pub(super) struct FxHasher {
+    hash: u64,
 }
+
+impl Hasher for FxHasher {
+    #[inline(always)]
+    fn finish(&self) -> u64 {
+        self.hash ^ (self.hash >> 32)
+    }
+
+    #[inline(always)]
+    fn write(&mut self, mut bytes: &[u8]) {
+        const K: u64 = 0x517cc1b727220a95;
+        let mut h = self.hash;
+        while bytes.len() >= 8 {
+            let chunk = u64::from_le_bytes(bytes[..8].try_into().unwrap());
+            h = (h.rotate_left(5) ^ chunk).wrapping_mul(K);
+            bytes = &bytes[8..];
+        }
+        if bytes.len() >= 4 {
+            let chunk = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as u64;
+            h = (h.rotate_left(5) ^ chunk).wrapping_mul(K);
+            bytes = &bytes[4..];
+        }
+        for &b in bytes {
+            h = (h.rotate_left(5) ^ (b as u64)).wrapping_mul(K);
+        }
+        self.hash = h;
+    }
+
+    #[inline(always)]
+    fn write_usize(&mut self, i: usize) {
+        const K: u64 = 0x517cc1b727220a95;
+        self.hash = (self.hash.rotate_left(5) ^ (i as u64)).wrapping_mul(K);
+    }
+
+    #[inline(always)]
+    fn write_u8(&mut self, i: u8) {
+        const K: u64 = 0x517cc1b727220a95;
+        self.hash = (self.hash.rotate_left(5) ^ (i as u64)).wrapping_mul(K);
+    }
+}
+
+pub(super) type FxHashSet<T> = HashSet<T, BuildHasherDefault<FxHasher>>;
 
 pub(super) fn assemble_recon(
     comments: &[u8],
@@ -18,7 +60,8 @@ pub(super) fn assemble_recon(
     metas: &[u8],
     links: &[u8],
 ) -> Vec<u8> {
-    let total = comments.len() + scripts.len() + endpoints.len() + forms.len() + metas.len() + links.len();
+    let total =
+        comments.len() + scripts.len() + endpoints.len() + forms.len() + metas.len() + links.len();
     if total == 0 {
         return Vec::new();
     }
@@ -43,50 +86,6 @@ pub(super) fn assemble_recon(
     out
 }
 
-pub(super) fn collapse_markdown_ws(mut b: Vec<u8>) -> Option<Vec<u8>> {
-    let mut w = 0usize;
-    let mut has_out = false;
-    let mut pending_space = false;
-    let mut pending_nl = false;
-    for r in 0..b.len() {
-        let c = b[r];
-        match c {
-            b' ' | b'\t' => {
-                if has_out && !pending_nl {
-                    pending_space = true;
-                }
-            }
-            b'\n' => {
-                if has_out {
-                    pending_nl = true;
-                    pending_space = false;
-                }
-            }
-            _ => {
-                if pending_nl {
-                    b[w] = b'\n';
-                    w += 1;
-                    pending_nl = false;
-                } else if pending_space {
-                    b[w] = b' ';
-                    w += 1;
-                    pending_space = false;
-                }
-                b[w] = c;
-                w += 1;
-                has_out = true;
-            }
-        }
-    }
-    b.truncate(w);
-    let trimmed = trim_go_bytes(&b)?;
-    if trimmed.len() == b.len() {
-        Some(b)
-    } else {
-        Some(trimmed.to_vec())
-    }
-}
-
 #[inline(always)]
 pub(super) fn trim_go_bytes(b: &[u8]) -> Option<&[u8]> {
     let mut s = 0usize;
@@ -103,70 +102,6 @@ pub(super) fn trim_go_bytes(b: &[u8]) -> Option<&[u8]> {
         return Some(txt.trim().as_bytes());
     }
     Some(slice)
-}
-
-pub(super) fn decode_entities_into(src: &[u8], out: &mut Vec<u8>, nl_to_space: bool) -> bool {
-    let has_amp = find_byte_fast(src, 0, b'&') < src.len();
-    if !has_amp {
-        if !nl_to_space {
-            out.extend_from_slice(src);
-            return true;
-        }
-        let mut i = 0;
-        while i < src.len() {
-            let nl = find_byte_fast(src, i, b'\n');
-            out.extend_from_slice(&src[i..nl]);
-            if nl < src.len() {
-                out.push(b' ');
-                i = nl + 1;
-            } else {
-                break;
-            }
-        }
-        return true;
-    }
-    let mut i = 0usize;
-    let n = src.len();
-    while i < n {
-        let c = src[i];
-        if c == b'\n' && nl_to_space {
-            out.push(b' ');
-            i += 1;
-            continue;
-        }
-        if c == b'&' {
-            if let Some((decoded, consumed)) = try_decode_entity(&src[i..]) {
-                out.extend_from_slice(decoded.as_bytes());
-                i += consumed;
-                continue;
-            }
-            return false;
-        }
-        out.push(c);
-        i += 1;
-    }
-    true
-}
-
-#[inline]
-pub(super) fn try_decode_entity(s: &[u8]) -> Option<(&'static str, usize)> {
-    if s.starts_with(b"&amp;") {
-        Some(("&", 5))
-    } else if s.starts_with(b"&lt;") {
-        Some(("<", 4))
-    } else if s.starts_with(b"&gt;") {
-        Some((">", 4))
-    } else if s.starts_with(b"&quot;") {
-        Some(("\"", 6))
-    } else if s.starts_with(b"&#39;") {
-        Some(("'", 5))
-    } else if s.starts_with(b"&apos;") {
-        Some(("'", 6))
-    } else if s.starts_with(b"&nbsp;") {
-        Some(("\u{00a0}", 6))
-    } else {
-        None
-    }
 }
 
 pub(super) fn append_one_line(dst: &mut Vec<u8>, src: &[u8], max_len: usize) -> Option<()> {
@@ -205,207 +140,231 @@ pub(super) fn append_one_line(dst: &mut Vec<u8>, src: &[u8], max_len: usize) -> 
     Some(())
 }
 
-#[inline]
-pub(super) fn get_attr_cow<'a>(attrs: &'a [u8], target: &[u8]) -> Option<Option<Cow<'a, [u8]>>> {
-    let n = attrs.len();
-    let mut i = 0usize;
-    while i < n {
-        while i < n && (attrs[i].is_ascii_whitespace() || attrs[i] == b'/') {
-            i += 1;
-        }
-        let ks = i;
-        while i < n && !attrs[i].is_ascii_whitespace() && attrs[i] != b'=' && attrs[i] != b'/' {
-            i += 1;
-        }
-        let ke = i;
-        while i < n && attrs[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        let mut vs = i;
-        let mut ve = i;
-        if i < n && attrs[i] == b'=' {
-            i += 1;
-            while i < n && attrs[i].is_ascii_whitespace() {
-                i += 1;
-            }
-            if i < n && (attrs[i] == b'"' || attrs[i] == b'\'') {
-                let q = attrs[i];
-                i += 1;
-                vs = i;
-                while i < n && attrs[i] != q {
-                    i += 1;
-                }
-                ve = i;
-                if i < n {
-                    i += 1;
-                }
-            } else {
-                vs = i;
-                while i < n && !attrs[i].is_ascii_whitespace() {
-                    i += 1;
-                }
-                ve = i;
-            }
-        }
-        if ke == ks {
-            return None;
-        }
-        if ke - ks == target.len() && attrs[ks..ke].eq_ignore_ascii_case(target) {
-            let raw = &attrs[vs..ve];
-            if find_byte_fast(raw, 0, b'\r') < raw.len() {
-                return None;
-            }
-            if find_byte_fast(raw, 0, b'&') >= raw.len() {
-                return Some(Some(Cow::Borrowed(raw)));
-            }
-            let mut decoded = Vec::with_capacity(raw.len());
-            if !decode_entities_into(raw, &mut decoded, false) {
-                return None;
-            }
-            return Some(Some(Cow::Owned(decoded)));
-        }
+#[cold]
+#[inline(never)]
+fn decode_attr_slow<'a>(raw: &'a [u8]) -> Option<Option<Cow<'a, [u8]>>> {
+    let mut decoded = Vec::with_capacity(raw.len());
+    if !decode_entities_with_amp(raw, &mut decoded, false, true) {
+        return None;
     }
-    Some(None)
+    Some(Some(Cow::Owned(decoded)))
 }
 
-#[inline]
-pub(super) fn find_tag_end(src: &[u8], mut i: usize) -> Option<usize> {
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    enum AttrState {
-        WsOrSlash,
-        InName,
-        AfterName,
-        AfterEq,
-        Unquoted,
-        AfterQuote,
-        AfterSlash,
+#[inline(always)]
+pub(super) fn decode_attr_span_scalar<'a>(
+    src: &'a [u8],
+    sp: RawAttrSpan,
+    has_amp: bool,
+) -> Option<Option<Cow<'a, [u8]>>> {
+    if !sp.is_found() {
+        return Some(None);
     }
+    let raw = &src[sp.start as usize..sp.end as usize];
+    if !has_amp || find_byte_scalar(raw, 0, b'&') >= raw.len() {
+        return Some(Some(Cow::Borrowed(raw)));
+    }
+    decode_attr_slow(raw)
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[target_feature(enable = "avx2")]
+#[inline]
+pub(super) unsafe fn decode_attr_span_avx2<'a>(
+    src: &'a [u8],
+    sp: RawAttrSpan,
+    has_amp: bool,
+) -> Option<Option<Cow<'a, [u8]>>> {
+    if !sp.is_found() {
+        return Some(None);
+    }
+    let raw = &src[sp.start as usize..sp.end as usize];
+    if !has_amp || find_byte_avx2(raw, 0, b'&') >= raw.len() {
+        return Some(Some(Cow::Borrowed(raw)));
+    }
+    decode_attr_slow(raw)
+}
+
+#[inline(always)]
+pub(super) fn decode_text_into_scalar(
+    txt: &[u8],
+    out: &mut Vec<u8>,
+    nl_to_space: bool,
+    has_amp: bool,
+) -> bool {
+    let need_amp = has_amp && find_byte_scalar(txt, 0, b'&') < txt.len();
+    if !need_amp {
+        if !nl_to_space {
+            out.extend_from_slice(txt);
+            return true;
+        }
+        let mut i = 0usize;
+        while i < txt.len() {
+            let nl = find_byte_scalar(txt, i, b'\n');
+            out.extend_from_slice(&txt[i..nl]);
+            if nl < txt.len() {
+                out.push(b' ');
+                i = nl + 1;
+            } else {
+                break;
+            }
+        }
+        return true;
+    }
+    decode_entities_with_amp(txt, out, nl_to_space, false)
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[target_feature(enable = "avx2")]
+#[inline]
+pub(super) unsafe fn decode_text_into_avx2(
+    txt: &[u8],
+    out: &mut Vec<u8>,
+    nl_to_space: bool,
+    has_amp: bool,
+) -> bool {
+    let need_amp = has_amp && find_byte_avx2(txt, 0, b'&') < txt.len();
+    if !need_amp {
+        if !nl_to_space {
+            out.extend_from_slice(txt);
+            return true;
+        }
+        let mut i = 0usize;
+        while i < txt.len() {
+            let nl = find_byte_avx2(txt, i, b'\n');
+            out.extend_from_slice(&txt[i..nl]);
+            if nl < txt.len() {
+                out.push(b' ');
+                i = nl + 1;
+            } else {
+                break;
+            }
+        }
+        return true;
+    }
+    decode_entities_with_amp(txt, out, nl_to_space, false)
+}
+
+#[inline(always)]
+pub(super) fn prescan_flags_scalar(src: &[u8]) -> (bool, bool, bool) {
+    let mut has_cr = false;
+    let mut has_amp = false;
+    for &b in src {
+        if b == 0 {
+            return (true, false, false);
+        }
+        if b == b'\r' {
+            has_cr = true;
+        } else if b == b'&' {
+            has_amp = true;
+        }
+    }
+    (false, has_cr, has_amp)
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[target_feature(enable = "avx2")]
+#[inline]
+pub(super) unsafe fn prescan_flags_avx2(src: &[u8]) -> (bool, bool, bool) {
+    #[cfg(target_arch = "x86")]
+    use std::arch::x86::*;
+    #[cfg(target_arch = "x86_64")]
+    use std::arch::x86_64::*;
+
+    let v_nul = _mm256_setzero_si256();
+    let v_cr = _mm256_set1_epi8(b'\r' as i8);
+    let v_amp = _mm256_set1_epi8(b'&' as i8);
+    let mut acc_cr = _mm256_setzero_si256();
+    let mut acc_amp = _mm256_setzero_si256();
+
+    let ptr = src.as_ptr();
     let n = src.len();
-    let mut q: u8 = 0;
-    let mut state = AttrState::WsOrSlash;
+    let mut i = 0usize;
+    while i + 32 <= n {
+        let v = _mm256_loadu_si256(ptr.add(i) as *const __m256i);
+        let eq_nul = _mm256_cmpeq_epi8(v, v_nul);
+        if _mm256_testz_si256(eq_nul, eq_nul) == 0 {
+            return (true, false, false);
+        }
+        acc_cr = _mm256_or_si256(acc_cr, _mm256_cmpeq_epi8(v, v_cr));
+        acc_amp = _mm256_or_si256(acc_amp, _mm256_cmpeq_epi8(v, v_amp));
+        i += 32;
+    }
+    let mut has_cr = _mm256_testz_si256(acc_cr, acc_cr) == 0;
+    let mut has_amp = _mm256_testz_si256(acc_amp, acc_amp) == 0;
     while i < n {
-        let c = src[i];
-        if q != 0 {
-            if c == q {
-                q = 0;
-                state = AttrState::AfterQuote;
-            }
-            i += 1;
-            continue;
+        let b = src[i];
+        if b == 0 {
+            return (true, false, false);
         }
-        if c == b'>' {
-            if state == AttrState::AfterEq {
-                return None;
-            }
-            return Some(i);
-        }
-        if c == b'<' {
-            return None;
-        }
-        match state {
-            AttrState::AfterQuote => {
-                if c.is_ascii_whitespace() {
-                    state = AttrState::WsOrSlash;
-                } else if c == b'/' {
-                    if i + 1 >= n || src[i + 1] != b'>' {
-                        return None;
-                    }
-                    state = AttrState::AfterSlash;
-                } else {
-                    return None;
-                }
-            }
-            AttrState::AfterSlash => {
-                return None;
-            }
-            AttrState::WsOrSlash => {
-                if c.is_ascii_whitespace() {
-                    // stay
-                } else if c == b'/' {
-                    if i + 1 >= n || src[i + 1] != b'>' {
-                        return None;
-                    }
-                    state = AttrState::AfterSlash;
-                } else if c == b'=' || c == b'"' || c == b'\'' {
-                    return None;
-                } else {
-                    state = AttrState::InName;
-                }
-            }
-            AttrState::InName => {
-                if c.is_ascii_whitespace() {
-                    state = AttrState::AfterName;
-                } else if c == b'=' {
-                    state = AttrState::AfterEq;
-                } else if c == b'/' {
-                    if i + 1 >= n || src[i + 1] != b'>' {
-                        return None;
-                    }
-                    state = AttrState::AfterSlash;
-                } else if c == b'"' || c == b'\'' {
-                    return None;
-                }
-            }
-            AttrState::AfterName => {
-                if c.is_ascii_whitespace() {
-                    // stay
-                } else if c == b'=' {
-                    state = AttrState::AfterEq;
-                } else if c == b'/' {
-                    if i + 1 >= n || src[i + 1] != b'>' {
-                        return None;
-                    }
-                    state = AttrState::AfterSlash;
-                } else if c == b'"' || c == b'\'' {
-                    return None;
-                } else {
-                    state = AttrState::InName;
-                }
-            }
-            AttrState::AfterEq => {
-                if c.is_ascii_whitespace() {
-                    // stay
-                } else if c == b'"' || c == b'\'' {
-                    q = c;
-                } else if c == b'=' || c == b'/' {
-                    return None;
-                } else {
-                    state = AttrState::Unquoted;
-                }
-            }
-            AttrState::Unquoted => {
-                if c.is_ascii_whitespace() {
-                    state = AttrState::WsOrSlash;
-                } else if c == b'"' || c == b'\'' || c == b'=' || c == b'/' {
-                    return None;
-                }
-            }
+        if b == b'\r' {
+            has_cr = true;
+        } else if b == b'&' {
+            has_amp = true;
         }
         i += 1;
     }
-    None
+    (false, has_cr, has_amp)
 }
 
 #[inline]
-pub(super) fn find_byte_fast(src: &[u8], start: usize, needle: u8) -> usize {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    {
-        if src.len().saturating_sub(start) >= 32 && std::is_x86_feature_detected!("avx2") {
-            return unsafe { find_byte_avx2(src, start, needle) };
+pub(super) fn normalize_cr_scalar(src: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(src.len());
+    let n = src.len();
+    let mut i = 0usize;
+    while i < n {
+        let cr = find_byte_scalar(src, i, b'\r');
+        out.extend_from_slice(&src[i..cr]);
+        if cr >= n {
+            break;
         }
+        out.push(b'\n');
+        i = if cr + 1 < n && src[cr + 1] == b'\n' {
+            cr + 2
+        } else {
+            cr + 1
+        };
     }
-    let mut i = start;
-    while i < src.len() {
+    out
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[target_feature(enable = "avx2")]
+#[inline]
+pub(super) unsafe fn normalize_cr_avx2(src: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(src.len());
+    let n = src.len();
+    let mut i = 0usize;
+    while i < n {
+        let cr = find_byte_avx2(src, i, b'\r');
+        out.extend_from_slice(&src[i..cr]);
+        if cr >= n {
+            break;
+        }
+        out.push(b'\n');
+        i = if cr + 1 < n && src[cr + 1] == b'\n' {
+            cr + 2
+        } else {
+            cr + 1
+        };
+    }
+    out
+}
+
+#[inline(always)]
+pub(super) fn find_byte_scalar(src: &[u8], mut i: usize, needle: u8) -> usize {
+    let n = src.len();
+    while i < n {
         if src[i] == needle {
             return i;
         }
         i += 1;
     }
-    src.len()
+    n
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "avx2")]
+#[inline]
 pub(super) unsafe fn find_byte_avx2(src: &[u8], start: usize, needle: u8) -> usize {
     #[cfg(target_arch = "x86")]
     use std::arch::x86::*;
@@ -425,7 +384,7 @@ pub(super) unsafe fn find_byte_avx2(src: &[u8], start: usize, needle: u8) -> usi
         i += 32;
     }
     while i < n {
-        if src[i] == needle {
+        if *ptr.add(i) == needle {
             return i;
         }
         i += 1;
@@ -433,14 +392,15 @@ pub(super) unsafe fn find_byte_avx2(src: &[u8], start: usize, needle: u8) -> usi
     n
 }
 
-pub(super) fn find_subslice(hay: &[u8], start: usize, pat: &[u8]) -> Option<usize> {
+#[inline(always)]
+pub(super) fn find_subslice_scalar(hay: &[u8], start: usize, pat: &[u8]) -> Option<usize> {
     if pat.is_empty() || start + pat.len() > hay.len() {
         return None;
     }
     let first = pat[0];
     let mut i = start;
     while i + pat.len() <= hay.len() {
-        let pos = find_byte_fast(hay, i, first);
+        let pos = find_byte_scalar(hay, i, first);
         if pos + pat.len() > hay.len() {
             return None;
         }
@@ -452,14 +412,63 @@ pub(super) fn find_subslice(hay: &[u8], start: usize, pat: &[u8]) -> Option<usiz
     None
 }
 
-pub(super) fn find_ascii_ci(hay: &[u8], start: usize, pat_lower: &[u8]) -> Option<usize> {
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[target_feature(enable = "avx2")]
+#[inline]
+pub(super) unsafe fn find_subslice_avx2(hay: &[u8], start: usize, pat: &[u8]) -> Option<usize> {
+    if pat.is_empty() || start + pat.len() > hay.len() {
+        return None;
+    }
+    let first = pat[0];
+    let mut i = start;
+    while i + pat.len() <= hay.len() {
+        let pos = find_byte_avx2(hay, i, first);
+        if pos + pat.len() > hay.len() {
+            return None;
+        }
+        if &hay[pos..pos + pat.len()] == pat {
+            return Some(pos);
+        }
+        i = pos + 1;
+    }
+    None
+}
+
+#[inline(always)]
+pub(super) fn find_ascii_ci_scalar(hay: &[u8], start: usize, pat_lower: &[u8]) -> Option<usize> {
     if pat_lower.is_empty() || start + pat_lower.len() > hay.len() {
         return None;
     }
     let first = pat_lower[0];
     let mut i = start;
     while i + pat_lower.len() <= hay.len() {
-        let pos = find_byte_fast(hay, i, first);
+        let pos = find_byte_scalar(hay, i, first);
+        if pos + pat_lower.len() > hay.len() {
+            return None;
+        }
+        if hay[pos..pos + pat_lower.len()].eq_ignore_ascii_case(pat_lower) {
+            return Some(pos);
+        }
+        i = pos + 1;
+    }
+    None
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[target_feature(enable = "avx2")]
+#[inline]
+pub(super) unsafe fn find_ascii_ci_avx2(
+    hay: &[u8],
+    start: usize,
+    pat_lower: &[u8],
+) -> Option<usize> {
+    if pat_lower.is_empty() || start + pat_lower.len() > hay.len() {
+        return None;
+    }
+    let first = pat_lower[0];
+    let mut i = start;
+    while i + pat_lower.len() <= hay.len() {
+        let pos = find_byte_avx2(hay, i, first);
         if pos + pat_lower.len() > hay.len() {
             return None;
         }

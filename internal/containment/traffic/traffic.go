@@ -52,6 +52,7 @@ func (t *Traffic) blobPath(hash string) (string, error) {
 // path and are read from the legacy on-disk tree instead, so history stays
 // readable without being migrated.
 func (t *Traffic) Get(id string) (req, resp string, err error) {
+	t.flush()
 	var reqHead, respHead string
 	var reqBody, respBody []byte
 	var reqBlob, respBlob sql.NullString
@@ -85,9 +86,9 @@ FROM exchange_bodies b JOIN exchanges e ON e.id=b.id WHERE b.id=?`, id).
 // blobs are shared across hosts and so are garbage-collected afterwards rather
 // than deleted by host. Returns rows deleted.
 func (t *Traffic) DeleteHost(host string) (int64, error) {
-	like := "%" + host + "%"
-	t.wmu.Lock()
+	t.lockFlushed()
 	defer t.wmu.Unlock()
+	like := "%" + host + "%"
 	// Resolved before the rows go away: with a substring match, the index is the
 	// only record of which host directories the filter actually hit.
 	legacy, err := t.hostTrees(`host LIKE ?`, like)
@@ -138,9 +139,9 @@ func (t *Traffic) DeleteHost(host string) (int64, error) {
 // Returns the number of exchanges deleted and how many bytes of index the
 // compaction handed back.
 func (t *Traffic) DeleteAll() (deleted int64, reclaimed int64, err error) {
-	t.wmu.Lock()
+	t.lockFlushed()
 	defer t.wmu.Unlock()
-	before := t.indexBytes()
+	before := t.indexBytesLocked()
 	trees, err := t.allHostTrees()
 	if err != nil {
 		return 0, 0, err
@@ -172,7 +173,7 @@ func (t *Traffic) DeleteAll() (deleted int64, reclaimed int64, err error) {
 		log.Printf("[traffic] 全件削除のあとのインデックスの整理に失敗しました（削除は完了しています）: %v", err)
 		return deleted, 0, nil
 	}
-	return deleted, before - t.indexBytes(), nil
+	return deleted, before - t.indexBytesLocked(), nil
 }
 
 // compactIndex rewrites the index into a fresh file, which is what actually
@@ -183,6 +184,7 @@ func (t *Traffic) DeleteAll() (deleted int64, reclaimed int64, err error) {
 // takes effect through the VACUUM that follows it, and both must run on the same
 // connection. Callers must hold wmu.
 func (t *Traffic) compactIndex() error {
+	t.closeWriterConnLocked()
 	ctx := context.Background()
 	conn, err := t.db.Conn(ctx)
 	if err != nil {
@@ -220,6 +222,9 @@ func (t *Traffic) compactIndex() error {
 // Order matters — each sub-select reads exchanges, so that table is emptied last.
 func (t *Traffic) deleteWhere(tx *sql.Tx, where string, args ...any) (int64, error) {
 	if t.fts {
+		if _, err := tx.Exec(`DELETE FROM fts_pending WHERE rowid IN (SELECT rowid FROM exchanges WHERE `+where+`)`, args...); err != nil {
+			return 0, fmt.Errorf("全文検索の保留キューの削除に失敗しました: %w", err)
+		}
 		// ex_fts is contentless and addressed by rowid, hence the rowid sub-select.
 		if _, err := tx.Exec(`DELETE FROM ex_fts WHERE rowid IN (SELECT rowid FROM exchanges WHERE `+where+`)`, args...); err != nil {
 			return 0, fmt.Errorf("全文検索インデックスの削除に失敗しました: %w", err)
@@ -329,7 +334,7 @@ func (t *Traffic) DeleteHostsExact(hosts []string) (int64, error) {
 }
 
 func (t *Traffic) stageDeleteHostsExact(hosts []string, archiveID, taskID int64) (*HostDeleteStage, error) {
-	t.wmu.Lock()
+	t.lockFlushed()
 	stage := &HostDeleteStage{traffic: t}
 	fail := func(cause error) (*HostDeleteStage, error) {
 		if rollbackErr := stage.rollbackLocked(); rollbackErr != nil {
@@ -388,7 +393,7 @@ func (t *Traffic) RecoverHostDeleteStages(archiveCommitted func(int64, int64) (b
 	if t == nil {
 		return nil
 	}
-	t.wmu.Lock()
+	t.lockFlushed()
 	defer t.wmu.Unlock()
 	parent := filepath.Join(t.dir, "_delete_staging")
 	entries, err := os.ReadDir(parent)
@@ -570,74 +575,6 @@ func (t *Traffic) reclaimChunk(ctx context.Context, conn *sql.Conn, merges *int)
 	return progressed || after < before, nil
 }
 
-// query returns one page of exchange metadata filtered by host and/or a url
-// substring. Default page size is intentionally small (3) to keep tool results
-// lightweight and capped at 10; page is 0-based (page*limit offset).
-func (t *Traffic) query(host, contains, bodyContains string, page, limit int) ([]ExchangeMeta, error) {
-	if limit <= 0 {
-		limit = 3
-	}
-	if limit > 10 {
-		limit = 10
-	}
-	if page < 0 {
-		page = 0
-	}
-	q := `SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,path FROM exchanges WHERE 1=1`
-	args := []any{}
-	if host != "" {
-		hostName, port, err := normalizeSearchHost(host)
-		if err != nil {
-			return nil, err
-		}
-		q += ` AND host=?`
-		args = append(args, hostName)
-		if port != "" {
-			// Recorded rows historically store URL.Hostname() (without the port),
-			// so constrain the original URL authority as a compatibility fallback.
-			// New and old captures therefore share the same search contract.
-			authority := net.JoinHostPort(hostName, port)
-			q += ` AND (url LIKE ? OR url LIKE ? OR url LIKE ?)`
-			args = append(args,
-				"%://"+authority+"/%",
-				"%://"+authority+"?%",
-				"%://"+authority,
-			)
-		}
-	}
-	if contains != "" {
-		q += ` AND (url LIKE ? OR url_template LIKE ?)`
-		args = append(args, "%"+contains+"%", "%"+contains+"%")
-	}
-	if b := strings.TrimSpace(bodyContains); b != "" {
-		cond, arg, ok := t.ftsFilter(b)
-		if !ok {
-			if !t.fts {
-				return nil, fmt.Errorf("当前实例未启用全文索引，无法按正文搜索")
-			}
-			return nil, fmt.Errorf("正文搜索关键词至少需要 %d 个字符（当前 %d 个）", minTrigram, utf8.RuneCountInString(b))
-		}
-		q += ` AND ` + cond
-		args = append(args, arg)
-	}
-	q += ` ORDER BY ts DESC LIMIT ? OFFSET ?`
-	args = append(args, limit, page*limit)
-	rows, err := t.db.Query(q, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []ExchangeMeta
-	for rows.Next() {
-		var m ExchangeMeta
-		if err := rows.Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType, &m.RespLen, &m.Path); err != nil {
-			return nil, err
-		}
-		out = append(out, m)
-	}
-	return out, rows.Err()
-}
-
 // normalizeSearchHost accepts the forms agents commonly have at hand while
 // keeping the stored host (URL.Hostname()) as the canonical host key. A port,
 // when supplied, is applied to the URL authority so captures from different
@@ -672,6 +609,57 @@ func normalizeSearchHost(raw string) (host, port string, err error) {
 		port = strconv.Itoa(p)
 	}
 	return strings.ToLower(host), port, nil
+}
+
+// query returns one page of exchange metadata filtered by host and/or a url
+// substring. Default page size is intentionally small (3) to keep tool results
+// lightweight and capped at 10; page is 0-based (page*limit offset).
+func (t *Traffic) query(host, contains, bodyContains string, page, limit int) ([]ExchangeMeta, error) {
+	t.flush()
+	if limit <= 0 {
+		limit = 3
+	}
+	if limit > 10 {
+		limit = 10
+	}
+	if page < 0 {
+		page = 0
+	}
+	q := `SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,path FROM exchanges WHERE 1=1`
+	args := []any{}
+	if host != "" {
+		hostName, port, err := normalizeSearchHost(host)
+		if err != nil {
+			return nil, err
+		}
+		q, args = appendHostPortFilter(q, args, hostName, port)
+	}
+	if contains != "" {
+		q += ` AND (url LIKE ? OR url_template LIKE ?)`
+		args = append(args, "%"+contains+"%", "%"+contains+"%")
+	}
+	if b := strings.TrimSpace(bodyContains); b != "" {
+		cond, arg, ok := t.ftsFilter(b)
+		if !ok {
+			if !t.fts {
+				return nil, fmt.Errorf("当前实例未启用全文索引，无法按正文搜索")
+			}
+			return nil, fmt.Errorf("正文搜索关键词至少需要 %d 个字符（当前 %d 个）", minTrigram, utf8.RuneCountInString(b))
+		}
+		if err := t.syncFTS(); err != nil {
+			return nil, err
+		}
+		q += ` AND ` + cond
+		args = append(args, arg)
+	}
+	q += ` ORDER BY ts DESC LIMIT ? OFFSET ?`
+	args = append(args, limit, page*limit)
+	rows, err := t.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanExchangeMetas(rows)
 }
 
 // Tools exposes traffic lookup to work agents so they query already-captured

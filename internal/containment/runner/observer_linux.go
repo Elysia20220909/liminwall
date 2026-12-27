@@ -126,6 +126,7 @@ func scanSuspiciousEvents(st *runnerState, dataDir string, now time.Time) []Obse
 	}
 	st.mu.Unlock()
 
+	children := buildProcChildren(entries, selfPID)
 	pidTask := make(map[int]int64)
 	for pgid, dir := range activeCopy {
 		tid := TaskIDFromDir(dataDir, dir)
@@ -133,7 +134,7 @@ func scanSuspiciousEvents(st *runnerState, dataDir string, now time.Time) []Obse
 			continue
 		}
 		pidTask[pgid] = tid
-		for _, desc := range collectDescendantPIDs(entries, []int{pgid}, selfPID) {
+		for _, desc := range collectDescendantPIDsWithChildren(children, []int{pgid}) {
 			pidTask[desc] = tid
 		}
 	}
@@ -151,7 +152,7 @@ func scanSuspiciousEvents(st *runnerState, dataDir string, now time.Time) []Obse
 		}
 		if tid := TaskIDFromDir(dataDir, cwd); tid > 0 {
 			pidTask[e.pid] = tid
-			for _, desc := range collectDescendantPIDs(entries, []int{e.pid}, selfPID) {
+			for _, desc := range collectDescendantPIDsWithChildren(children, []int{e.pid}) {
 				pidTask[desc] = tid
 			}
 		}

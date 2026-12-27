@@ -8,6 +8,8 @@ import (
 	"log"
 	"net"
 	"strconv"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Elysia20220909/liminwall/internal/containment/torpolicy"
@@ -46,17 +48,58 @@ var serverNetworks = interfaceNetworks
 // lookupIP resolves a target's name. It is a variable so tests can stand in for DNS.
 var lookupIP = net.DefaultResolver.LookupIPAddr
 
+const interfaceNetworksCacheTTL = time.Second
+
+type cachedInterfaceNetworks struct {
+	nets    []*net.IPNet
+	expires time.Time
+}
+
+var (
+	interfaceAddrs = net.InterfaceAddrs
+	ifNetsNow      = time.Now
+	ifNetsCache    atomic.Pointer[cachedInterfaceNetworks]
+	ifNetsMu       sync.Mutex
+)
+
+func resetInterfaceNetworksCache() {
+	ifNetsMu.Lock()
+	ifNetsCache.Store(nil)
+	ifNetsMu.Unlock()
+}
+
 func interfaceNetworks() ([]*net.IPNet, error) {
-	addrs, err := net.InterfaceAddrs()
+	now := ifNetsNow()
+	if c := ifNetsCache.Load(); c != nil && now.Before(c.expires) {
+		return c.nets, nil
+	}
+	ifNetsMu.Lock()
+	defer ifNetsMu.Unlock()
+	now = ifNetsNow()
+	if c := ifNetsCache.Load(); c != nil && now.Before(c.expires) {
+		return c.nets, nil
+	}
+	addrs, err := interfaceAddrs()
 	if err != nil {
+		// Fail closed immediately; never serve stale entries or cache errors.
+		ifNetsCache.Store(nil)
 		return nil, err
 	}
-	var nets []*net.IPNet
+	nets := make([]*net.IPNet, 0, len(addrs))
 	for _, a := range addrs {
 		if n, ok := a.(*net.IPNet); ok {
 			nets = append(nets, n)
 		}
 	}
+	if len(nets) == 0 {
+		// Fail closed on empty interface set; never cache an empty result.
+		ifNetsCache.Store(nil)
+		return nil, nil
+	}
+	ifNetsCache.Store(&cachedInterfaceNetworks{
+		nets:    nets,
+		expires: ifNetsNow().Add(interfaceNetworksCacheTTL),
+	})
 	return nets, nil
 }
 

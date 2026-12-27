@@ -1,12 +1,33 @@
 mod endpoints;
+mod entities;
 mod html_helpers;
+mod md_writer;
+mod recon;
+mod tags;
+#[cfg(test)]
+mod tests;
 
-pub use endpoints::scan_endpoints;
+pub use endpoints::{scan_endpoints, scan_endpoints_slices};
+
 use std::borrow::Cow;
-use std::collections::HashSet;
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+use endpoints::scan_endpoints_vec_avx2;
+use endpoints::scan_endpoints_vec_scalar;
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 use html_helpers::{
-    append_one_line, assemble_recon, collapse_markdown_ws, decode_entities_into, find_ascii_ci,
-    find_byte_fast, find_subslice, find_tag_end, get_attr_cow, is_block_tag, trim_go_bytes,
+    decode_attr_span_avx2, decode_text_into_avx2, find_ascii_ci_avx2, find_byte_avx2,
+    find_subslice_avx2, normalize_cr_avx2, prescan_flags_avx2,
+};
+use html_helpers::{
+    decode_attr_span_scalar, decode_text_into_scalar, find_ascii_ci_scalar, find_byte_scalar,
+    find_subslice_scalar, normalize_cr_scalar, prescan_flags_scalar, trim_go_bytes,
+};
+use md_writer::MdWriter;
+use recon::ReconState;
+use tags::{
+    classify_tag, find_tag_end_and_attrs, find_tag_end_only, RawAttrSpan, TagKind, TAG_PROPS,
+    TF_BLOCK, TF_SKIP, TF_TABLE_STRUCT, TF_VOID,
 };
 
 pub fn parse_html_streaming(src: &[u8], extract_recon: bool) -> (Vec<u8>, Vec<u8>) {
@@ -14,608 +35,698 @@ pub fn parse_html_streaming(src: &[u8], extract_recon: bool) -> (Vec<u8>, Vec<u8
 }
 
 /// Zero-DOM streaming HTML parser returning `None` on malformed/ambiguous HTML5 constructs
-/// (such as `\r`, `\0`, foster-parented tables, unclosed tags, or uncommon entities) so
-/// callers can fall back to the DOM parser without divergence.
-pub fn try_parse_html_streaming<'a>(src: &'a [u8], extract_recon: bool) -> Option<(Vec<u8>, Vec<u8>)> {
-    if find_byte_fast(src, 0, 0) < src.len() || find_byte_fast(src, 0, b'\r') < src.len() {
+/// (such as `\0`, foster-parented tables, unclosed tags, or uncommon entities) so callers
+/// can fall back transparently to the DOM parser without divergence.
+pub fn try_parse_html_streaming(src: &[u8], extract_recon: bool) -> Option<(Vec<u8>, Vec<u8>)> {
+    if src.is_empty() {
+        return Some((Vec::new(), Vec::new()));
+    }
+    if src.len() >= u32::MAX as usize {
         return None;
     }
-    let mut md_raw = Vec::with_capacity(src.len() / 2 + 256);
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    {
+        if std::is_x86_feature_detected!("avx2") {
+            return unsafe { parse_html_streaming_avx2(src, extract_recon) };
+        }
+    }
+    parse_html_streaming_scalar(src, extract_recon)
+}
 
-    // Flat byte arenas + borrowed dedup sets (eliminates tens of thousands of per-tag String allocs!)
-    let mut comments_buf: Vec<u8> = Vec::new();
-    let mut scripts_buf: Vec<u8> = Vec::new();
-    let mut endpoints_buf: Vec<u8> = Vec::new();
-    let mut forms_buf: Vec<u8> = Vec::new();
-    let mut metas_buf: Vec<u8> = Vec::new();
-    let mut links_buf: Vec<u8> = Vec::new();
+macro_rules! parse_html_body_impl {
+    (
+        $src:ident,
+        $has_amp:ident,
+        $extract_recon:ident,
+        $find_byte:ident,
+        $find_subslice:ident,
+        $find_ascii_ci:ident,
+        $decode_attr:ident,
+        $decode_text:ident,
+        $scan_ep:ident
+    ) => {{
+        let mut md = MdWriter::with_capacity($src.len() / 2 + 256);
+        let mut recon = ReconState::new($src.len(), $extract_recon);
 
-    let mut seen_script: HashSet<Cow<'a, [u8]>> = HashSet::new();
-    let mut seen_endpoint: HashSet<&'a [u8]> = HashSet::new();
-    let mut seen_link: HashSet<Cow<'a, [u8]>> = HashSet::new();
-    let mut unique_link_count: usize = 0;
+        let mut skip_depth: usize = 0;
+        let mut in_pre: bool = false;
+        let mut pre_buf: Vec<u8> = Vec::new();
+        let mut in_anchor: bool = false;
+        let mut anchor_href: Cow<'_, [u8]> = Cow::Borrowed(&[]);
+        let mut anchor_buf: Vec<u8> = Vec::new();
+        let mut in_title: bool = false;
+        let mut in_textarea: bool = false;
+        let mut in_table: usize = 0;
+        let mut in_cell: usize = 0;
+        let mut in_svg: usize = 0;
+        let mut open_stack: Vec<TagKind> = Vec::with_capacity(32);
+        let mut other_stack: Vec<([u8; 24], u8)> = Vec::new();
+        let mut ep_scratch: Vec<(u32, u32)> = Vec::with_capacity(40);
+        let mut tag_buf = [0u8; 24];
 
-    let mut skip_depth: usize = 0;
-    let mut in_pre: bool = false;
-    let mut pre_buf: Vec<u8> = Vec::new();
-    let mut in_anchor: bool = false;
-    let mut anchor_href: Cow<'a, [u8]> = Cow::Borrowed(&[]);
-    let mut anchor_buf: Vec<u8> = Vec::new();
-    let mut in_form: bool = false;
-    let mut form_first_input: bool = true;
-    let mut in_title: bool = false;
-    let mut in_textarea: bool = false;
-    let mut in_table: usize = 0;
-    let mut in_cell: usize = 0;
-    let mut in_svg: usize = 0;
-    let mut open_stack: Vec<([u8; 16], u8)> = Vec::with_capacity(32);
-    let mut ep_scratch: Vec<(u32, u32)> = Vec::with_capacity(40);
+        let n = $src.len();
+        let mut i = 0usize;
 
-    let n = src.len();
-    let mut i = 0usize;
-
-    while i < n {
-        let lt = find_byte_fast(src, i, b'<');
-        if lt > i {
-            let txt = &src[i..lt];
-            if in_table > 0 && in_cell == 0 && txt.iter().any(|b| !b.is_ascii_whitespace()) {
-                return None;
-            }
-            if skip_depth == 0 {
-                let ok = if in_pre {
-                    decode_entities_into(txt, &mut pre_buf, false)
-                } else if in_anchor {
-                    decode_entities_into(txt, &mut anchor_buf, true)
-                } else {
-                    decode_entities_into(txt, &mut md_raw, true)
-                };
-                if !ok {
+        while i < n {
+            let lt = if $src[i] == b'<' {
+                i
+            } else {
+                $find_byte($src, i, b'<')
+            };
+            if lt > i {
+                let txt = &$src[i..lt];
+                if in_table > 0 && in_cell == 0 && txt.iter().any(|b| !b.is_ascii_whitespace()) {
                     return None;
                 }
-            }
-        }
-        if lt >= n {
-            break;
-        }
-        i = lt;
-
-        if i + 4 <= n && &src[i..i + 4] == b"<!--" {
-            if in_title || in_textarea {
                 if skip_depth == 0 {
-                    let target = if in_pre { &mut pre_buf } else if in_anchor { &mut anchor_buf } else { &mut md_raw };
-                    target.push(b'<');
-                }
-                i += 1;
-                continue;
-            }
-            let start = i + 4;
-            if start < n && (src[start] == b'>' || src[start..].starts_with(b"->")) {
-                return None;
-            }
-            let end = find_subslice(src, start, b"-->")?;
-            if find_subslice(&src[..end], start, b"--!>").is_some() {
-                return None;
-            }
-            if extract_recon {
-                let mark = comments_buf.len();
-                comments_buf.extend_from_slice(b"- ");
-                append_one_line(&mut comments_buf, &src[start..end], 300)?;
-                if comments_buf.len() > mark + 2 {
-                    comments_buf.push(b'\n');
-                } else {
-                    comments_buf.truncate(mark);
-                }
-            }
-            i = end + 3;
-            continue;
-        }
-        if i + 2 <= n && src[i + 1] == b'!' {
-            if in_title || in_textarea {
-                if skip_depth == 0 {
-                    let target = if in_pre { &mut pre_buf } else if in_anchor { &mut anchor_buf } else { &mut md_raw };
-                    target.push(b'<');
-                }
-                i += 1;
-                continue;
-            }
-            if i + 9 < n && src[i + 2..i + 9].eq_ignore_ascii_case(b"doctype") && (src[i + 9].is_ascii_whitespace() || src[i + 9] == b'>') {
-                let gt = find_byte_fast(src, i + 9, b'>');
-                if gt >= n {
-                    return None;
-                }
-                i = gt + 1;
-                continue;
-            }
-            return None;
-        }
-        if i + 2 <= n && src[i + 1] == b'?' {
-            if in_title || in_textarea {
-                if skip_depth == 0 {
-                    let target = if in_pre { &mut pre_buf } else if in_anchor { &mut anchor_buf } else { &mut md_raw };
-                    target.push(b'<');
-                }
-                i += 1;
-                continue;
-            }
-            return None;
-        }
-
-        // Non-alpha after '<' (e.g. "<0>") is literal text '<' in HTML5.
-        let is_close = i + 1 < n && src[i + 1] == b'/';
-        let name_start = if is_close { i + 2 } else { i + 1 };
-        if name_start >= n || !src[name_start].is_ascii_alphabetic() {
-            if is_close {
-                return None;
-            }
-            if skip_depth == 0 {
-                let target = if in_pre {
-                    &mut pre_buf
-                } else if in_anchor {
-                    &mut anchor_buf
-                } else {
-                    &mut md_raw
-                };
-                target.push(b'<');
-            }
-            i += 1;
-            continue;
-        }
-        let mut p = name_start;
-        while p < n && !src[p].is_ascii_whitespace() && src[p] != b'>' && src[p] != b'/' {
-            p += 1;
-        }
-        let mut tag_buf = [0u8; 16];
-        let tlen = p - name_start;
-        if tlen > tag_buf.len() {
-            return None;
-        }
-        for k in 0..tlen {
-            tag_buf[k] = src[name_start + k].to_ascii_lowercase();
-        }
-        let tag = &tag_buf[..tlen];
-
-        if (in_title && !(is_close && tag == b"title")) || (in_textarea && !(is_close && tag == b"textarea")) {
-            if skip_depth == 0 {
-                let target = if in_pre { &mut pre_buf } else if in_anchor { &mut anchor_buf } else { &mut md_raw };
-                target.push(b'<');
-            }
-            i += 1;
-            continue;
-        }
-
-        let gt = find_tag_end(src, p)?;
-        let mut attr_slice = &src[p..gt];
-        let self_close = gt > p && src[gt - 1] == b'/';
-        if self_close && !attr_slice.is_empty() {
-            attr_slice = &attr_slice[..attr_slice.len() - 1];
-        }
-        i = gt + 1;
-
-        if in_table == 0
-            && matches!(
-                tag,
-                b"thead" | b"tbody" | b"tfoot" | b"tr" | b"td" | b"th" | b"caption" | b"colgroup" | b"col"
-            )
-        {
-            return None;
-        }
-        if in_table > 0
-            && in_cell == 0
-            && !matches!(
-                tag,
-                b"table" | b"thead" | b"tbody" | b"tfoot" | b"tr" | b"td" | b"th" | b"caption" | b"colgroup" | b"col" | b"script" | b"style" | b"template"
-            )
-        {
-            return None;
-        }
-
-        let is_void = matches!(
-            tag,
-            b"area" | b"base" | b"br" | b"col" | b"embed" | b"hr" | b"img" | b"input" | b"link" | b"meta" | b"param" | b"source" | b"track" | b"wbr"
-        );
-        if self_close && (is_close || (!is_void && in_svg == 0 && tag != b"svg")) {
-            return None;
-        }
-        if tag != b"script" && tag != b"style" {
-            if is_close {
-                if is_void {
-                    return None;
-                }
-                match open_stack.pop() {
-                    Some((ref buf, len)) if &buf[..len as usize] == tag => {}
-                    _ => return None,
-                }
-            } else if !self_close && !is_void {
-                if open_stack.len() >= 128 {
-                    return None;
-                }
-                if let Some((ref buf, len)) = open_stack.last() {
-                    if &buf[..*len as usize] == b"p" && is_block_tag(tag) {
-                        return None;
-                    }
-                }
-                open_stack.push((tag_buf, tlen as u8));
-            }
-        }
-
-        // Raw-text elements (<script>, <style>)
-        if !is_close && (tag == b"script" || tag == b"style") {
-            if in_pre || in_anchor {
-                return None;
-            }
-            if !self_close {
-                let close_pat: &[u8] = if tag == b"script" { b"</script" } else { b"</style" };
-                let body_start = i;
-                let close_pos = find_ascii_ci(src, body_start, close_pat)?;
-                let after = close_pos + close_pat.len();
-                if after >= n || (!src[after].is_ascii_whitespace() && src[after] != b'>' && src[after] != b'/') {
-                    return None;
-                }
-                if tag == b"script" && find_subslice(&src[..close_pos], body_start, b"<!--").is_some() {
-                    return None;
-                }
-                let close_gt = find_tag_end(src, after)?;
-
-                if extract_recon && tag == b"script" {
-                    if let Some(s) = get_attr_cow(attr_slice, b"src")? {
-                        if !s.is_empty() && !seen_script.contains(&s) {
-                            scripts_buf.extend_from_slice(b"- ");
-                            scripts_buf.extend_from_slice(&s);
-                            scripts_buf.push(b'\n');
-                            seen_script.insert(s);
-                        }
-                    } else {
-                        let body = &src[body_start..close_pos];
-                        if find_byte_fast(body, 0, b'/') < body.len() {
-                            scan_endpoints(body, 40, &mut ep_scratch);
-                            for &(st, ln) in &ep_scratch {
-                                let ep = &body[st as usize..(st + ln) as usize];
-                                if seen_endpoint.insert(ep) {
-                                    endpoints_buf.extend_from_slice(b"- ");
-                                    endpoints_buf.extend_from_slice(ep);
-                                    endpoints_buf.push(b'\n');
-                                }
-                            }
-                        }
-                    }
-                }
-                i = close_gt + 1;
-            } else if extract_recon && tag == b"script" {
-                if let Some(s) = get_attr_cow(attr_slice, b"src")? {
-                    if !s.is_empty() && !seen_script.contains(&s) {
-                        scripts_buf.extend_from_slice(b"- ");
-                        scripts_buf.extend_from_slice(&s);
-                        scripts_buf.push(b'\n');
-                        seen_script.insert(s);
-                    }
-                }
-            }
-            continue;
-        }
-
-        if matches!(tag, b"noscript" | b"svg" | b"template") {
-            if in_anchor {
-                return None;
-            }
-            if is_close {
-                if skip_depth == 0 {
-                    return None;
-                }
-                skip_depth -= 1;
-                if tag == b"svg" {
-                    in_svg -= 1;
-                }
-            } else if !self_close {
-                skip_depth += 1;
-                if tag == b"svg" {
-                    in_svg += 1;
-                }
-            }
-            continue;
-        }
-
-        match tag {
-            b"title" => {
-                if !is_close {
-                    if in_title || self_close || in_pre || in_anchor {
-                        return None;
-                    }
-                    in_title = true;
-                } else {
-                    in_title = false;
-                }
-            }
-            b"textarea" => {
-                if !is_close {
-                    if in_textarea || self_close || in_pre || in_anchor {
-                        return None;
-                    }
-                    in_textarea = true;
-                } else {
-                    in_textarea = false;
-                }
-            }
-            b"table" => {
-                if !is_close && !self_close {
-                    in_table += 1;
-                } else if is_close {
-                    if in_table == 0 {
-                        return None;
-                    }
-                    in_table -= 1;
-                }
-            }
-            b"td" | b"th" => {
-                if !is_close && !self_close {
-                    in_cell += 1;
-                } else if is_close {
-                    if in_cell == 0 {
-                        return None;
-                    }
-                    in_cell -= 1;
-                }
-            }
-            _ => {}
-        }
-
-        if extract_recon {
-            if !is_close {
-                match tag {
-                    b"form" => {
-                        if in_form || self_close {
+                    if in_pre {
+                        if !$decode_text(txt, &mut pre_buf, false, $has_amp) {
                             return None;
                         }
-                        in_form = true;
-                        form_first_input = true;
-                        forms_buf.extend_from_slice(b"- ");
-                        match get_attr_cow(attr_slice, b"method")? {
-                            Some(m) if !m.is_empty() => {
-                                if !m.is_ascii() {
-                                    return None;
-                                }
-                                for &c in m.as_ref() {
-                                    forms_buf.push(c.to_ascii_uppercase());
+                    } else if in_anchor {
+                        if !$decode_text(txt, &mut anchor_buf, true, $has_amp) {
+                            return None;
+                        }
+                    } else if !$has_amp {
+                        md.write_text_no_decode(txt);
+                    } else if !md.write_text_with_amp(txt) {
+                        return None;
+                    }
+                }
+            }
+            if lt >= n {
+                break;
+            }
+            i = lt;
+
+            if i + 1 >= n {
+                if skip_depth == 0 {
+                    if in_pre {
+                        pre_buf.push(b'<');
+                    } else if in_anchor {
+                        anchor_buf.push(b'<');
+                    } else {
+                        md.write_byte_literal(b'<');
+                    }
+                }
+                i += 1;
+                continue;
+            }
+
+            let next_c = $src[i + 1];
+            if next_c == b'!' {
+                if in_title || in_textarea {
+                    if skip_depth == 0 {
+                        if in_pre {
+                            pre_buf.push(b'<');
+                        } else if in_anchor {
+                            anchor_buf.push(b'<');
+                        } else {
+                            md.write_byte_literal(b'<');
+                        }
+                    }
+                    i += 1;
+                    continue;
+                }
+                if i + 4 <= n && $src[i + 2] == b'-' && $src[i + 3] == b'-' {
+                    let start = i + 4;
+                    if start < n && ($src[start] == b'>' || $src[start..].starts_with(b"->")) {
+                        return None;
+                    }
+                    let end = $find_subslice($src, start, b"-->")?;
+                    if $find_subslice(&$src[..end], start, b"--!>").is_some() {
+                        return None;
+                    }
+                    if $extract_recon {
+                        recon.record_comment(&$src[start..end])?;
+                    }
+                    i = end + 3;
+                    continue;
+                }
+                if i + 9 < n
+                    && $src[i + 2..i + 9].eq_ignore_ascii_case(b"doctype")
+                    && ($src[i + 9].is_ascii_whitespace() || $src[i + 9] == b'>')
+                {
+                    let gt = $find_byte($src, i + 9, b'>');
+                    if gt >= n {
+                        return None;
+                    }
+                    i = gt + 1;
+                    continue;
+                }
+                return None;
+            }
+            if next_c == b'?' {
+                if in_title || in_textarea {
+                    if skip_depth == 0 {
+                        if in_pre {
+                            pre_buf.push(b'<');
+                        } else if in_anchor {
+                            anchor_buf.push(b'<');
+                        } else {
+                            md.write_byte_literal(b'<');
+                        }
+                    }
+                    i += 1;
+                    continue;
+                }
+                return None;
+            }
+
+            let is_close = next_c == b'/';
+            let name_start = if is_close { i + 2 } else { i + 1 };
+            if name_start >= n || !$src[name_start].is_ascii_alphabetic() {
+                if is_close {
+                    return None;
+                }
+                if skip_depth == 0 {
+                    if in_pre {
+                        pre_buf.push(b'<');
+                    } else if in_anchor {
+                        anchor_buf.push(b'<');
+                    } else {
+                        md.write_byte_literal(b'<');
+                    }
+                }
+                i += 1;
+                continue;
+            }
+
+            let mut p = name_start;
+            let mut tlen = 0usize;
+            while p < n {
+                let c = $src[p];
+                if c == b'>' || c == b'/' || c.is_ascii_whitespace() {
+                    break;
+                }
+                if tlen >= tag_buf.len() {
+                    return None;
+                }
+                tag_buf[tlen] = c.to_ascii_lowercase();
+                tlen += 1;
+                p += 1;
+            }
+            let tag = &tag_buf[..tlen];
+            let kind = classify_tag(tag);
+
+            if (in_title && !(is_close && kind == TagKind::Title))
+                || (in_textarea && !(is_close && kind == TagKind::Textarea))
+            {
+                if skip_depth == 0 {
+                    if in_pre {
+                        pre_buf.push(b'<');
+                    } else if in_anchor {
+                        anchor_buf.push(b'<');
+                    } else {
+                        md.write_byte_literal(b'<');
+                    }
+                }
+                i += 1;
+                continue;
+            }
+
+            let mut spans = [RawAttrSpan::NONE; 3];
+            let (gt, self_close) = if p < n && $src[p] == b'>' {
+                (p, false)
+            } else {
+                let (k1, k2, k3): (&[u8], &[u8], &[u8]) = if !is_close {
+                    match kind {
+                        TagKind::A => (b"href", b"", b""),
+                        TagKind::Link if $extract_recon => (b"href", b"", b""),
+                        TagKind::Form if $extract_recon => (b"method", b"action", b""),
+                        TagKind::Input | TagKind::Textarea | TagKind::Select
+                            if $extract_recon && recon.in_form =>
+                        {
+                            (b"name", b"type", b"value")
+                        }
+                        TagKind::Meta if $extract_recon => (b"name", b"property", b"content"),
+                        TagKind::Img if skip_depth == 0 && !in_pre => (b"src", b"alt", b""),
+                        TagKind::Script if $extract_recon => (b"src", b"", b""),
+                        _ => (b"", b"", b""),
+                    }
+                } else {
+                    (b"", b"", b"")
+                };
+                if k1.is_empty() {
+                    find_tag_end_only($src, p)?
+                } else {
+                    find_tag_end_and_attrs($src, p, k1, k2, k3, &mut spans)?
+                }
+            };
+            let (sp1, sp2, sp3) = (spans[0], spans[1], spans[2]);
+            i = gt + 1;
+
+            let props = TAG_PROPS[kind as usize];
+            let is_void = (props & TF_VOID) != 0;
+            let is_table_struct = (props & TF_TABLE_STRUCT) != 0;
+            let is_script_or_style = kind == TagKind::Script || kind == TagKind::Style;
+
+            if self_close && (is_close || (!is_void && in_svg == 0 && kind != TagKind::Svg)) {
+                return None;
+            }
+            if in_table == 0 && is_table_struct && kind != TagKind::Table {
+                return None;
+            }
+            if in_table > 0
+                && in_cell == 0
+                && !is_table_struct
+                && !is_script_or_style
+                && kind != TagKind::Template
+            {
+                return None;
+            }
+
+            if !is_script_or_style {
+                if is_close {
+                    if is_void {
+                        return None;
+                    }
+                    match open_stack.pop() {
+                        Some(top) if top == kind => {
+                            if kind == TagKind::Other {
+                                match other_stack.pop() {
+                                    Some((ref obuf, olen)) if &obuf[..olen as usize] == tag => {}
+                                    _ => return None,
                                 }
                             }
-                            _ => forms_buf.extend_from_slice(b"GET"),
                         }
-                        forms_buf.push(b' ');
-                        if let Some(act) = get_attr_cow(attr_slice, b"action")? {
-                            forms_buf.extend_from_slice(&act);
-                        }
-                        forms_buf.extend_from_slice(" → ".as_bytes());
+                        _ => return None,
                     }
-                    b"input" | b"textarea" | b"select" if in_form => {
-                        if !form_first_input {
-                            forms_buf.push(b' ');
+                } else if !self_close && !is_void {
+                    if open_stack.len() >= 128 {
+                        return None;
+                    }
+                    if let Some(&top) = open_stack.last() {
+                        if top == TagKind::P && (props & TF_BLOCK) != 0 {
+                            return None;
                         }
-                        form_first_input = false;
-                        let typ = get_attr_cow(attr_slice, b"type")?
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or(Cow::Borrowed(tag));
-                        if let Some(name) = get_attr_cow(attr_slice, b"name")? {
-                            forms_buf.extend_from_slice(&name);
+                    }
+                    open_stack.push(kind);
+                    if kind == TagKind::Other {
+                        other_stack.push((tag_buf, tlen as u8));
+                    }
+                }
+            }
+
+            // Raw-text elements (<script>, <style>)
+            if !is_close && is_script_or_style {
+                if in_pre || in_anchor {
+                    return None;
+                }
+                let is_script = kind == TagKind::Script;
+                if !self_close {
+                    let close_pat: &[u8] = if is_script { b"</script" } else { b"</style" };
+                    let body_start = i;
+                    let close_pos = $find_ascii_ci($src, body_start, close_pat)?;
+                    let after = close_pos + close_pat.len();
+                    if after >= n
+                        || (!$src[after].is_ascii_whitespace()
+                            && $src[after] != b'>'
+                            && $src[after] != b'/')
+                    {
+                        return None;
+                    }
+                    if is_script
+                        && $find_subslice(&$src[..close_pos], body_start, b"<!--").is_some()
+                    {
+                        return None;
+                    }
+                    let close_gt = if $src[after] == b'>' {
+                        after
+                    } else {
+                        find_tag_end_only($src, after)?.0
+                    };
+                    if $extract_recon && is_script {
+                        if let Some(s) = $decode_attr($src, sp1, $has_amp)? {
+                            recon.record_script_src(s);
+                        } else {
+                            let body = &$src[body_start..close_pos];
+                            if $find_byte(body, 0, b'/') < body.len() {
+                                $scan_ep(body, 40, &mut ep_scratch);
+                                recon.record_endpoints(body, &ep_scratch);
+                            }
                         }
-                        forms_buf.push(b'(');
-                        forms_buf.extend_from_slice(&typ);
-                        if typ.as_ref() == b"hidden" {
-                            if let Some(v) = get_attr_cow(attr_slice, b"value")? {
-                                if !v.is_empty() {
-                                    forms_buf.push(b'=');
-                                    append_one_line(&mut forms_buf, &v, 60)?;
+                    }
+                    i = close_gt + 1;
+                } else if $extract_recon && is_script {
+                    if let Some(s) = $decode_attr($src, sp1, $has_amp)? {
+                        recon.record_script_src(s);
+                    }
+                }
+                continue;
+            }
+
+            if (props & TF_SKIP) != 0 {
+                if in_anchor {
+                    return None;
+                }
+                if is_close {
+                    if skip_depth == 0 {
+                        return None;
+                    }
+                    skip_depth -= 1;
+                    if kind == TagKind::Svg {
+                        in_svg -= 1;
+                    }
+                } else if !self_close {
+                    skip_depth += 1;
+                    if kind == TagKind::Svg {
+                        in_svg += 1;
+                    }
+                }
+                continue;
+            }
+
+            match kind {
+                TagKind::Title => {
+                    if !is_close {
+                        if in_title || self_close || in_pre || in_anchor {
+                            return None;
+                        }
+                        in_title = true;
+                    } else {
+                        in_title = false;
+                    }
+                }
+                TagKind::Textarea => {
+                    if !is_close {
+                        if in_textarea || self_close || in_pre || in_anchor {
+                            return None;
+                        }
+                        in_textarea = true;
+                    } else {
+                        in_textarea = false;
+                    }
+                }
+                TagKind::Table => {
+                    if !is_close && !self_close {
+                        in_table += 1;
+                    } else if is_close {
+                        if in_table == 0 {
+                            return None;
+                        }
+                        in_table -= 1;
+                    }
+                }
+                TagKind::Td | TagKind::Th => {
+                    if !is_close && !self_close {
+                        in_cell += 1;
+                    } else if is_close {
+                        if in_cell == 0 {
+                            return None;
+                        }
+                        in_cell -= 1;
+                    }
+                }
+                _ => {}
+            }
+
+            let mut shared_a_href: Option<Cow<'_, [u8]>> = None;
+            let mut shared_a_ready = false;
+
+            if $extract_recon {
+                if !is_close {
+                    match kind {
+                        TagKind::Form => {
+                            let method = $decode_attr($src, sp1, $has_amp)?;
+                            let action = $decode_attr($src, sp2, $has_amp)?;
+                            recon.begin_form(self_close, method, action)?;
+                        }
+                        TagKind::Input | TagKind::Textarea | TagKind::Select if recon.in_form => {
+                            let name = $decode_attr($src, sp1, $has_amp)?;
+                            let typ = $decode_attr($src, sp2, $has_amp)?;
+                            let hidden_val = if typ.as_deref() == Some(b"hidden") {
+                                $decode_attr($src, sp3, $has_amp)?
+                            } else {
+                                None
+                            };
+                            recon.record_form_control(tag, name, typ, hidden_val)?;
+                        }
+                        TagKind::Meta => {
+                            let name = $decode_attr($src, sp1, $has_amp)?
+                                .filter(|s| !s.is_empty())
+                                .or($decode_attr($src, sp2, $has_amp)?.filter(|s| !s.is_empty()));
+                            if let Some(nm) = name {
+                                if let Some(ct) =
+                                    $decode_attr($src, sp3, $has_amp)?.filter(|s| !s.is_empty())
+                                {
+                                    recon.record_meta(&nm, &ct)?;
                                 }
                             }
                         }
-                        forms_buf.push(b')');
+                        TagKind::A | TagKind::Link => {
+                            let is_anchor_tag = kind == TagKind::A;
+                            if let Some(h) = $decode_attr($src, sp1, $has_amp)? {
+                                shared_a_href = recon.record_link(h, is_anchor_tag);
+                            }
+                            if is_anchor_tag {
+                                shared_a_ready = true;
+                            }
+                        }
+                        _ => {}
                     }
-                    b"meta" => {
-                        let name = get_attr_cow(attr_slice, b"name")?
-                            .filter(|s| !s.is_empty())
-                            .or(get_attr_cow(attr_slice, b"property")?.filter(|s| !s.is_empty()));
-                        let content = get_attr_cow(attr_slice, b"content")?.filter(|s| !s.is_empty());
-                        if let (Some(nm), Some(ct)) = (name, content) {
-                            metas_buf.extend_from_slice(b"- ");
-                            metas_buf.extend_from_slice(&nm);
-                            metas_buf.push(b'=');
-                            append_one_line(&mut metas_buf, &ct, 120)?;
-                            metas_buf.push(b'\n');
+                } else if kind == TagKind::Form {
+                    recon.end_form()?;
+                }
+            }
+
+            if skip_depth > 0 {
+                continue;
+            }
+
+            if in_pre {
+                if is_close && kind == TagKind::Pre {
+                    in_pre = false;
+                    let trimmed = trim_go_bytes(&pre_buf)?;
+                    md.write_pre_fence();
+                    md.write_bytes(trimmed);
+                    md.write_pre_fence();
+                    pre_buf.clear();
+                } else if !is_close && kind == TagKind::Pre {
+                    return None;
+                }
+                continue;
+            }
+
+            if in_anchor && kind != TagKind::A {
+                if (props & TF_BLOCK) != 0 {
+                    return None;
+                }
+                match kind {
+                    TagKind::Img if !is_close => {
+                        if let Some(src_val) = $decode_attr($src, sp1, $has_amp)? {
+                            if !src_val.is_empty() {
+                                anchor_buf.extend_from_slice(b"![");
+                                if let Some(alt) = $decode_attr($src, sp2, $has_amp)? {
+                                    anchor_buf.extend_from_slice(&alt);
+                                }
+                                anchor_buf.extend_from_slice(b"](");
+                                anchor_buf.extend_from_slice(&src_val);
+                                anchor_buf.push(b')');
+                            }
                         }
                     }
-                    b"a" | b"link" => {
-                        if let Some(h) = get_attr_cow(attr_slice, b"href")? {
-                            if !h.is_empty() && !seen_link.contains(&h) {
-                                unique_link_count += 1;
-                                if unique_link_count <= 100 {
-                                    links_buf.extend_from_slice(b"- ");
-                                    links_buf.extend_from_slice(&h);
-                                    links_buf.push(b'\n');
+                    TagKind::Br if !is_close => anchor_buf.push(b'\n'),
+                    TagKind::Strong | TagKind::B => anchor_buf.extend_from_slice(b"**"),
+                    TagKind::Em | TagKind::I => anchor_buf.push(b'*'),
+                    TagKind::Code => anchor_buf.push(b'`'),
+                    _ => {}
+                }
+                continue;
+            }
+
+            if !is_close {
+                match kind {
+                    TagKind::H1 => md.write_heading(1),
+                    TagKind::H2 => md.write_heading(2),
+                    TagKind::H3 => md.write_heading(3),
+                    TagKind::H4 => md.write_heading(4),
+                    TagKind::H5 => md.write_heading(5),
+                    TagKind::H6 => md.write_heading(6),
+                    TagKind::Title => md.write_heading(1),
+                    TagKind::P
+                    | TagKind::Div
+                    | TagKind::Section
+                    | TagKind::Article
+                    | TagKind::Header
+                    | TagKind::Footer
+                    | TagKind::Main
+                    | TagKind::Ul
+                    | TagKind::Ol
+                    | TagKind::Table
+                    | TagKind::Tr
+                    | TagKind::Blockquote
+                    | TagKind::Br => md.write_nl(),
+                    TagKind::Hr => md.write_hr(),
+                    TagKind::Li => md.write_list_item(),
+                    TagKind::Strong | TagKind::B => md.write_double_star(),
+                    TagKind::Em | TagKind::I => md.write_byte_literal(b'*'),
+                    TagKind::Code => md.write_byte_literal(b'`'),
+                    TagKind::Pre => {
+                        in_pre = true;
+                        pre_buf.clear();
+                    }
+                    TagKind::A => {
+                        if in_anchor || self_close {
+                            return None;
+                        }
+                        in_anchor = true;
+                        anchor_buf.clear();
+                        anchor_href = if shared_a_ready {
+                            shared_a_href.unwrap_or(Cow::Borrowed(&[]))
+                        } else {
+                            $decode_attr($src, sp1, $has_amp)?.unwrap_or(Cow::Borrowed(&[]))
+                        };
+                    }
+                    TagKind::Img => {
+                        if let Some(src_val) = $decode_attr($src, sp1, $has_amp)? {
+                            if !src_val.is_empty() {
+                                let alt = $decode_attr($src, sp2, $has_amp)?;
+                                md.write_byte_literal(b'!');
+                                md.write_byte_literal(b'[');
+                                if let Some(a) = alt {
+                                    md.write_bytes(&a);
                                 }
-                                seen_link.insert(h);
+                                md.write_byte_literal(b']');
+                                md.write_byte_literal(b'(');
+                                md.write_bytes(&src_val);
+                                md.write_byte_literal(b')');
                             }
                         }
                     }
                     _ => {}
                 }
-            } else if tag == b"form" {
-                if !in_form {
-                    return None;
-                }
-                forms_buf.push(b'\n');
-                in_form = false;
-            }
-        }
-
-        if skip_depth > 0 {
-            continue;
-        }
-
-        if in_pre {
-            if is_close && tag == b"pre" {
-                in_pre = false;
-                let trimmed = trim_go_bytes(&pre_buf)?;
-                md_raw.extend_from_slice(b"\n\n```\n");
-                md_raw.extend_from_slice(trimmed);
-                md_raw.extend_from_slice(b"\n```\n\n");
-                pre_buf.clear();
-            } else if !is_close && tag == b"pre" {
-                return None;
-            }
-            continue;
-        }
-
-        if in_anchor && tag != b"a" {
-            if matches!(
-                tag,
-                b"h1" | b"h2" | b"h3" | b"h4" | b"h5" | b"h6" | b"title" | b"p" | b"div" | b"section"
-                    | b"article" | b"header" | b"footer" | b"main" | b"ul" | b"ol" | b"li" | b"table"
-                    | b"tr" | b"td" | b"th" | b"blockquote" | b"pre" | b"hr" | b"form"
-            ) {
-                return None;
-            }
-            match tag {
-                b"img" if !is_close => {
-                    if let Some(src_val) = get_attr_cow(attr_slice, b"src")? {
-                        if !src_val.is_empty() {
-                            anchor_buf.extend_from_slice(b"![");
-                            if let Some(alt) = get_attr_cow(attr_slice, b"alt")? {
-                                anchor_buf.extend_from_slice(&alt);
-                            }
-                            anchor_buf.extend_from_slice(b"](");
-                            anchor_buf.extend_from_slice(&src_val);
-                            anchor_buf.push(b')');
+            } else {
+                match kind {
+                    TagKind::H1
+                    | TagKind::H2
+                    | TagKind::H3
+                    | TagKind::H4
+                    | TagKind::H5
+                    | TagKind::H6
+                    | TagKind::Title
+                    | TagKind::P
+                    | TagKind::Div
+                    | TagKind::Section
+                    | TagKind::Article
+                    | TagKind::Header
+                    | TagKind::Footer
+                    | TagKind::Main
+                    | TagKind::Ul
+                    | TagKind::Ol
+                    | TagKind::Table
+                    | TagKind::Tr
+                    | TagKind::Blockquote => md.write_nl(),
+                    TagKind::Strong | TagKind::B => md.write_double_star(),
+                    TagKind::Em | TagKind::I => md.write_byte_literal(b'*'),
+                    TagKind::Code => md.write_byte_literal(b'`'),
+                    TagKind::A => {
+                        if !in_anchor {
+                            return None;
                         }
+                        in_anchor = false;
+                        let trimmed = trim_go_bytes(&anchor_buf)?;
+                        if !anchor_href.is_empty() && !trimmed.is_empty() {
+                            md.write_byte_literal(b'[');
+                            md.write_bytes(trimmed);
+                            md.write_byte_literal(b']');
+                            md.write_byte_literal(b'(');
+                            md.write_bytes(&anchor_href);
+                            md.write_byte_literal(b')');
+                        } else {
+                            md.write_bytes(trimmed);
+                        }
+                        anchor_buf.clear();
+                        anchor_href = Cow::Borrowed(&[]);
                     }
+                    _ => {}
                 }
-                b"br" if !is_close => anchor_buf.push(b'\n'),
-                b"strong" | b"b" => anchor_buf.extend_from_slice(b"**"),
-                b"em" | b"i" => anchor_buf.push(b'*'),
-                b"code" => anchor_buf.push(b'`'),
-                _ => {}
             }
-            continue;
         }
 
-        if !is_close {
-            match tag {
-                b"h1" => md_raw.extend_from_slice(b"\n\n# "),
-                b"h2" => md_raw.extend_from_slice(b"\n\n## "),
-                b"h3" => md_raw.extend_from_slice(b"\n\n### "),
-                b"h4" => md_raw.extend_from_slice(b"\n\n#### "),
-                b"h5" => md_raw.extend_from_slice(b"\n\n##### "),
-                b"h6" => md_raw.extend_from_slice(b"\n\n###### "),
-                b"title" => md_raw.extend_from_slice(b"\n\n# "),
-                b"p" | b"div" | b"section" | b"article" | b"header" | b"footer" | b"main"
-                | b"ul" | b"ol" | b"table" | b"tr" | b"blockquote" => md_raw.extend_from_slice(b"\n\n"),
-                b"br" => md_raw.push(b'\n'),
-                b"hr" => md_raw.extend_from_slice(b"\n\n---\n\n"),
-                b"li" => md_raw.extend_from_slice(b"\n- "),
-                b"strong" | b"b" => md_raw.extend_from_slice(b"**"),
-                b"em" | b"i" => md_raw.push(b'*'),
-                b"code" => md_raw.push(b'`'),
-                b"pre" => {
-                    in_pre = true;
-                    pre_buf.clear();
-                }
-                b"a" => {
-                    if in_anchor || self_close {
-                        return None;
-                    }
-                    in_anchor = true;
-                    anchor_buf.clear();
-                    anchor_href = get_attr_cow(attr_slice, b"href")?.unwrap_or(Cow::Borrowed(&[]));
-                }
-                b"img" => {
-                    if let Some(src_val) = get_attr_cow(attr_slice, b"src")? {
-                        if !src_val.is_empty() {
-                            md_raw.extend_from_slice(b"![");
-                            if let Some(alt) = get_attr_cow(attr_slice, b"alt")? {
-                                md_raw.extend_from_slice(&alt);
-                            }
-                            md_raw.extend_from_slice(b"](");
-                            md_raw.extend_from_slice(&src_val);
-                            md_raw.push(b')');
-                        }
-                    }
-                }
-                _ => {}
-            }
+        if in_anchor
+            || in_pre
+            || recon.in_form
+            || in_title
+            || in_textarea
+            || skip_depth != 0
+            || !open_stack.is_empty()
+        {
+            return None;
+        }
+
+        let md_out = md.finish()?;
+        let recon_out = if $extract_recon {
+            recon.finish()
         } else {
-            match tag {
-                b"h1" | b"h2" | b"h3" | b"h4" | b"h5" | b"h6" | b"title"
-                | b"p" | b"div" | b"section" | b"article" | b"header" | b"footer" | b"main"
-                | b"ul" | b"ol" | b"table" | b"tr" | b"blockquote" => md_raw.extend_from_slice(b"\n\n"),
-                b"strong" | b"b" => md_raw.extend_from_slice(b"**"),
-                b"em" | b"i" => md_raw.push(b'*'),
-                b"code" => md_raw.push(b'`'),
-                b"a" => {
-                    if !in_anchor {
-                        return None;
-                    }
-                    in_anchor = false;
-                    let trimmed = trim_go_bytes(&anchor_buf)?;
-                    if !anchor_href.is_empty() && !trimmed.is_empty() {
-                        md_raw.push(b'[');
-                        md_raw.extend_from_slice(trimmed);
-                        md_raw.extend_from_slice(b"](");
-                        md_raw.extend_from_slice(&anchor_href);
-                        md_raw.push(b')');
-                    } else {
-                        md_raw.extend_from_slice(trimmed);
-                    }
-                    anchor_buf.clear();
-                    anchor_href = Cow::Borrowed(&[]);
-                }
-                _ => {}
-            }
-        }
-    }
-
-    if in_anchor || in_pre || in_form || in_title || in_textarea || skip_depth != 0 || !open_stack.is_empty() {
-        return None;
-    }
-
-    let md = collapse_markdown_ws(md_raw)?;
-    let recon = if extract_recon {
-        if unique_link_count > 100 {
-            let more = format!("- … ({} more)\n", unique_link_count - 100);
-            links_buf.extend_from_slice(more.as_bytes());
-        }
-        assemble_recon(&comments_buf, &scripts_buf, &endpoints_buf, &forms_buf, &metas_buf, &links_buf)
-    } else {
-        Vec::new()
-    };
-    Some((md, recon))
+            Vec::new()
+        };
+        Some((md_out, recon_out))
+    }};
 }
 
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[target_feature(enable = "avx2")]
+unsafe fn parse_html_body_avx2(
+    src: &[u8],
+    has_amp: bool,
+    extract_recon: bool,
+) -> Option<(Vec<u8>, Vec<u8>)> {
+    parse_html_body_impl!(
+        src,
+        has_amp,
+        extract_recon,
+        find_byte_avx2,
+        find_subslice_avx2,
+        find_ascii_ci_avx2,
+        decode_attr_span_avx2,
+        decode_text_into_avx2,
+        scan_endpoints_vec_avx2
+    )
+}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn endpoint_scan_matches_js_snippets() {
-        let js = br#"fetch("/api/v1/items"); var u = 'https://example.com/auth?x=1'; var s = "/x"; var ok = `/admin/panel`;"#;
-        let mut out = Vec::new();
-        scan_endpoints(js, 40, &mut out);
-        let got: Vec<&str> = out
-            .iter()
-            .map(|&(s, l)| std::str::from_utf8(&js[s as usize..(s + l) as usize]).unwrap())
-            .collect();
-        assert_eq!(got, vec!["/api/v1/items", "https://example.com/auth?x=1", "/admin/panel"]);
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[target_feature(enable = "avx2")]
+unsafe fn parse_html_streaming_avx2(raw: &[u8], extract_recon: bool) -> Option<(Vec<u8>, Vec<u8>)> {
+    let (has_nul, has_cr, has_amp) = prescan_flags_avx2(raw);
+    if has_nul {
+        return None;
     }
+    if has_cr {
+        let norm = normalize_cr_avx2(raw);
+        parse_html_body_avx2(&norm, has_amp, extract_recon)
+    } else {
+        parse_html_body_avx2(raw, has_amp, extract_recon)
+    }
+}
 
-    #[test]
-    fn streaming_html_renders_markdown_and_recon() {
-        let html = br#"<html><head><title>Guide</title><meta name="generator" content="Acme 1.2"></head><body><!-- build 42 --><p>Hello <b>world</b> &amp; <a href="/docs/1">link</a></p><form action="/login" method="post"><input name="u"><input name="csrf" type="hidden" value="abc"></form><script>fetch("/api/v1/items")</script></body></html>"#;
-        let (md, recon) = parse_html_streaming(html, true);
-        let md_s = String::from_utf8(md).unwrap();
-        let recon_s = String::from_utf8(recon).unwrap();
-        assert!(md_s.contains("# Guide"));
-        assert!(md_s.contains("Hello **world** & [link](/docs/1)"));
-        assert!(recon_s.contains("## COMMENTS\n- build 42\n"));
-        assert!(recon_s.contains("## INLINE ENDPOINTS\n- /api/v1/items\n"));
-        assert!(recon_s.contains("## FORMS\n- POST /login → u(input) csrf(hidden=abc)\n"));
-        assert!(recon_s.contains("## META\n- generator=Acme 1.2\n"));
-        assert!(recon_s.contains("## LINKS\n- /docs/1\n"));
+fn parse_html_body_scalar(
+    src: &[u8],
+    has_amp: bool,
+    extract_recon: bool,
+) -> Option<(Vec<u8>, Vec<u8>)> {
+    parse_html_body_impl!(
+        src,
+        has_amp,
+        extract_recon,
+        find_byte_scalar,
+        find_subslice_scalar,
+        find_ascii_ci_scalar,
+        decode_attr_span_scalar,
+        decode_text_into_scalar,
+        scan_endpoints_vec_scalar
+    )
+}
+
+fn parse_html_streaming_scalar(raw: &[u8], extract_recon: bool) -> Option<(Vec<u8>, Vec<u8>)> {
+    let (has_nul, has_cr, has_amp) = prescan_flags_scalar(raw);
+    if has_nul {
+        return None;
+    }
+    if has_cr {
+        let norm = normalize_cr_scalar(raw);
+        parse_html_body_scalar(&norm, has_amp, extract_recon)
+    } else {
+        parse_html_body_scalar(raw, has_amp, extract_recon)
     }
 }

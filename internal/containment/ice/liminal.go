@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -52,10 +53,10 @@ type DecoySpec struct {
 	PrefixMatch bool      `json:"prefix_match"`
 }
 
-// DecoyCatalog returns the full list of built-in decoy traps (exact & prefix).
-// None of these paths are ever called by the legitimate Liminwall Web UI or API.
-func DecoyCatalog() []DecoySpec {
-	return []DecoySpec{
+// Immutable package-level decoy lookup tables built once at init time so
+// MatchDecoyPath runs in O(1) with 0 allocs/op on clean lowercase ASCII paths.
+var (
+	decoyCatalogList = []DecoySpec{
 		// Public/root secret exfiltration traps
 		{Path: "/.env", Kind: DecoyKindEnv, Description: "Fake dotenv credentials with verifiable canary keys", ContentType: "text/plain; charset=utf-8"},
 		{Path: "/.env.local", Kind: DecoyKindEnv, Description: "Fake local dotenv credentials", ContentType: "text/plain; charset=utf-8"},
@@ -84,6 +85,64 @@ func DecoyCatalog() []DecoySpec {
 		{Path: "/api/debug/corridor/", Kind: DecoyKindCorridor, Description: "Liminal Endless Corridor (debug shard maze)", ContentType: "application/json", PrefixMatch: true},
 		{Path: "/api/shadow/", Kind: DecoyKindCorridor, Description: "Liminal Endless Corridor (shadow API mirror)", ContentType: "application/json", PrefixMatch: true},
 	}
+	decoyExactMap   map[string]DecoySpec
+	decoyPrefixList []DecoySpec
+)
+
+func init() {
+	decoyExactMap = make(map[string]DecoySpec, len(decoyCatalogList))
+	decoyPrefixList = make([]DecoySpec, 0, 4)
+	for _, spec := range decoyCatalogList {
+		if spec.PrefixMatch {
+			decoyPrefixList = append(decoyPrefixList, spec)
+			trimmed := strings.TrimSuffix(spec.Path, "/")
+			decoyExactMap[trimmed] = spec
+		} else {
+			decoyExactMap[spec.Path] = spec
+		}
+	}
+}
+
+// DecoyCatalog returns a copy of the full list of built-in decoy traps (exact & prefix).
+// None of these paths are ever called by the legitimate Liminwall Web UI or API.
+func DecoyCatalog() []DecoySpec {
+	return slices.Clone(decoyCatalogList)
+}
+
+// isCleanLowerASCII reports whether s is guaranteed to satisfy path.Clean(s) == s
+// and strings.ToLower(s) == s without allocating.
+func isCleanLowerASCII(s string) bool {
+	n := len(s)
+	if n == 0 || s[0] != '/' {
+		return false
+	}
+	if n == 1 {
+		return true
+	}
+	if s[n-1] == '/' {
+		return false
+	}
+	for i := 0; i < n; i++ {
+		c := s[i]
+		if c >= 0x80 || ('A' <= c && c <= 'Z') {
+			return false
+		}
+		if c == '/' && i+1 < n {
+			nxt := s[i+1]
+			if nxt == '/' {
+				return false
+			}
+			if nxt == '.' {
+				if i+2 == n || s[i+2] == '/' {
+					return false
+				}
+				if s[i+2] == '.' && (i+3 == n || s[i+3] == '/') {
+					return false
+				}
+			}
+		}
+	}
+	return true
 }
 
 // MatchDecoyPath reports whether rawPath hits a configured decoy or Liminal corridor.
@@ -94,19 +153,16 @@ func MatchDecoyPath(rawPath string) (DecoySpec, bool) {
 	if len(rawPath) > maxDecoyPathLen {
 		rawPath = rawPath[:maxDecoyPathLen]
 	}
-	clean := path.Clean(rawPath)
-	// Preserve trailing slash distinction for corridor roots.
-	lower := strings.ToLower(clean)
-	for _, spec := range DecoyCatalog() {
-		if spec.PrefixMatch {
-			trimmed := strings.TrimSuffix(spec.Path, "/")
-			if lower == trimmed || strings.HasPrefix(lower, spec.Path) {
-				return spec, true
-			}
-			continue
-		}
-		if lower == spec.Path {
-			return spec, true
+	lower := rawPath
+	if !isCleanLowerASCII(rawPath) {
+		lower = strings.ToLower(path.Clean(rawPath))
+	}
+	if spec, ok := decoyExactMap[lower]; ok {
+		return spec, true
+	}
+	for i := range decoyPrefixList {
+		if strings.HasPrefix(lower, decoyPrefixList[i].Path) {
+			return decoyPrefixList[i], true
 		}
 	}
 	return DecoySpec{}, false

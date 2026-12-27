@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -52,19 +53,37 @@ type landlockRulesetAttr struct {
 	HandledAccessFS uint64
 }
 
+var (
+	landlockABIOnce sync.Once
+	landlockABIVer  int
+
+	cachedExecOnce sync.Once
+	cachedExecPath string
+	cachedExecErr  error
+)
+
+func cachedExecutable() (string, error) {
+	cachedExecOnce.Do(func() {
+		cachedExecPath, cachedExecErr = os.Executable()
+	})
+	return cachedExecPath, cachedExecErr
+}
+
 // LandlockABI returns the kernel's supported Landlock ABI version, or 0 if
 // Landlock is unavailable or blocked by seccomp.
 func LandlockABI() int {
-	r1, _, errno := unix.Syscall(
-		unix.SYS_LANDLOCK_CREATE_RULESET,
-		0,
-		0,
-		uintptr(landlockCreateRulesetVersion),
-	)
-	if errno != 0 || int(r1) < 1 {
-		return 0
-	}
-	return int(r1)
+	landlockABIOnce.Do(func() {
+		r1, _, errno := unix.Syscall(
+			unix.SYS_LANDLOCK_CREATE_RULESET,
+			0,
+			0,
+			uintptr(landlockCreateRulesetVersion),
+		)
+		if errno == 0 && int(r1) >= 1 {
+			landlockABIVer = int(r1)
+		}
+	})
+	return landlockABIVer
 }
 
 func landlockHandledFS(abi int) uint64 {
