@@ -7,6 +7,7 @@ import (
 	"log"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/Autumn-27/norma/skill"
 	actool "github.com/Autumn-27/norma/tool"
@@ -76,6 +77,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 			mcpIDs, _ := pg.AgentVisible(a.ID, "mcp")
 			want := idSet(mcpIDs)
 			all, _ := pg.ListMCP()
+			candidates := make([]mcpCandidate, 0, len(all))
 			for _, m := range all {
 				if !m.Enabled {
 					continue
@@ -85,24 +87,22 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 				if !directVisible && !skillGated {
 					continue // neither directly visible nor referenced by a visible skill
 				}
-				run, removeRun := mcpForRun(ctx, m, taskBrowser)
-				cl, err := connectMCP(ctx, run)
-				if err != nil {
-					removeRun()
-					log.Printf("[mcp] %s 连接失败: %v", m.Name, err)
+				candidates = append(candidates, mcpCandidate{
+					srv:           m,
+					directVisible: directVisible,
+					skillGated:    skillGated,
+				})
+			}
+			for _, res := range connectMCPServers(ctx, candidates, taskBrowser, connectMCP) {
+				if res.client == nil {
 					continue
 				}
-				closers = append(closers, cl, closeFunc(removeRun)) // the client first, then its files
-				ts, err := cl.Tools(ctx)
-				if err != nil {
-					log.Printf("[mcp] %s tools/list 失败: %v", m.Name, err)
-					continue
-				}
-				for _, t := range ts {
+				closers = append(closers, res.client, closeFunc(res.removeRun)) // the client first, then its files
+				for _, t := range res.tools {
 					extra = append(extra, t)
 					allNames = append(allNames, t.Name())
-					serverTools[m.Name] = append(serverTools[m.Name], t.Name())
-					if directVisible && !skillGated {
+					serverTools[res.name] = append(serverTools[res.name], t.Name())
+					if res.directVisible && !res.skillGated {
 						// directly visible and not gated → available from session start
 						globalNames = append(globalNames, t.Name())
 						globalSet[t.Name()] = true
@@ -187,6 +187,80 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 type closeFunc func()
 
 func (f closeFunc) Close() error { f(); return nil }
+
+const maxParallelMCPConnect = 8
+
+type mcpCandidate struct {
+	srv           *db.MCPServer
+	directVisible bool
+	skillGated    bool
+}
+
+type mcpConnectResult struct {
+	name          string
+	directVisible bool
+	skillGated    bool
+	client        mcpClient
+	removeRun     func()
+	tools         []actool.CoreTool
+}
+
+// connectMCPServers connects and lists tools for each candidate MCP server in
+// parallel (bounded) while preserving deterministic candidate order. Each run
+// still constructs its own per-run MCP config via mcpForRun (RFC 0004: task
+// credentials and runner paths are never shared across tasks or runs).
+func connectMCPServers(
+	ctx context.Context,
+	candidates []mcpCandidate,
+	taskBrowser func(taskID int64) (proxy, dataDir, dir string),
+	dial func(context.Context, *db.MCPServer) (mcpClient, error),
+) []mcpConnectResult {
+	results := make([]mcpConnectResult, len(candidates))
+	if len(candidates) == 0 {
+		return results
+	}
+	connectOne := func(i int, c mcpCandidate) {
+		run, removeRun := mcpForRun(ctx, c.srv, taskBrowser)
+		cl, err := dial(ctx, run)
+		if err != nil {
+			removeRun()
+			log.Printf("[mcp] %s 连接失败: %v", c.srv.Name, err)
+			return
+		}
+		ts, err := cl.Tools(ctx)
+		if err != nil {
+			_ = cl.Close()
+			removeRun()
+			log.Printf("[mcp] %s tools/list 失败: %v", c.srv.Name, err)
+			return
+		}
+		results[i] = mcpConnectResult{
+			name:          c.srv.Name,
+			directVisible: c.directVisible,
+			skillGated:    c.skillGated,
+			client:        cl,
+			removeRun:     removeRun,
+			tools:         ts,
+		}
+	}
+	if len(candidates) == 1 {
+		connectOne(0, candidates[0])
+		return results
+	}
+	sem := make(chan struct{}, min(len(candidates), maxParallelMCPConnect))
+	var wg sync.WaitGroup
+	for i, c := range candidates {
+		sem <- struct{}{}
+		wg.Add(1)
+		go func(idx int, cand mcpCandidate) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			connectOne(idx, cand)
+		}(i, c)
+	}
+	wg.Wait()
+	return results
+}
 
 func idSet(ids []int64) map[int64]bool {
 	m := make(map[int64]bool, len(ids))

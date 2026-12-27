@@ -23,6 +23,10 @@ func (t *ToolSet) graphOverview() actool.CoreTool {
 // the model needn't spend a turn calling the tool — every plan round starts with
 // an empty context and always needs this first).
 func (t *ToolSet) graphOverviewData() map[string]any {
+	return t.graphOverviewDataWithOptions(true)
+}
+
+func (t *ToolSet) graphOverviewDataWithOptions(includeCoverage bool) map[string]any {
 	out := map[string]any{}
 	// goals summary folded in so the planner needn't call list_goals each round.
 	goals, _ := t.ts.ListByKind(db.KindGoal, 100)
@@ -75,8 +79,10 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 	// — hidden() only folds a member out when it is covered AND still cold. Computed
 	// every round (cheap for real graph sizes); nil map degrades safely.
 	var hotAtRender map[int64]bool
-	if cg, _, err := loadColdGraph(t.ts); err == nil {
-		hotAtRender = cg.hotSet()
+	if len(covered) > 0 {
+		if cg, _, err := loadColdGraph(t.ts); err == nil {
+			hotAtRender = cg.hotSet()
+		}
 	}
 	hidden := func(id int64) bool { _, c := covered[id]; return c && !hotAtRender[id] }
 	const openIntentsCap = 30
@@ -158,17 +164,9 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 		if hidden(n.ID) {
 			continue // 已折进 digest 且仍冷 —— 见 cold_digests
 		}
-		m := compactNode(n)
+		m := compactNodeWithConfidence(n)
 		if from := factFrom[n.ID]; from > 0 {
 			m["from_intent"] = from // 本事实由哪个意图产生
-		}
-		// confidence 带进概览：让规划者一眼看出哪条结论只是 inferred（尤其否定结论
-		// 别当铁案）；evidence 较长，留给 node_detail(id)。
-		var fp map[string]any
-		if json.Unmarshal(n.Payload, &fp) == nil {
-			if c, ok := fp["confidence"].(string); ok && c != "" {
-				m["confidence"] = c
-			}
 		}
 		recentFacts = append(recentFacts, m)
 	}
@@ -203,7 +201,7 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 	// 资产覆盖度功能关闭时(coverageDisabled)：只保留 host_count(目标主机数的感知信息)，
 	// 丢弃 denominator/tested/pct/by_type/note 等覆盖度度量，避免污染上下文、也不诱导
 	// 已隐藏的 add_task_scope/list_untested_assets。
-	if t.as != nil && t.ts != nil && t.taskID > 0 {
+	if includeCoverage && t.as != nil && t.ts != nil && t.taskID > 0 {
 		{
 			m := map[string]any{}
 			if !t.coverageDisabled {
@@ -432,16 +430,10 @@ func (t *ToolSet) relatedTaskOverviews() []map[string]any {
 			if hidden(fact.ID) {
 				continue // folded into this source's cold_digests — shown there (§2/§6.2)
 			}
-			m := inheritedMap(compactNode(fact), source.Task.TaskID)
+			m := inheritedMap(compactNodeWithConfidence(fact), source.Task.TaskID)
 			m["summary"] = budget.take(m["summary"], 400)
 			if from := factFrom[fact.ID]; from > 0 && terminalIntent[from] {
 				m["from_intent"] = from
-			}
-			var payload map[string]any
-			if json.Unmarshal(fact.Payload, &payload) == nil {
-				if confidence, ok := payload["confidence"].(string); ok && confidence != "" {
-					m["confidence"] = confidence
-				}
 			}
 			recentFacts = append(recentFacts, m)
 		}
@@ -559,6 +551,21 @@ func compactNode(n *db.Node) map[string]any {
 	m := map[string]any{"id": n.ID, "state": n.State, "summary": p["summary"]}
 	if n.Inherited {
 		inheritedMap(m, n.SourceTaskID)
+	}
+	return m
+}
+
+// compactNodeWithConfidence is compactNode plus optional confidence, decoded in
+// a single JSON unmarshal pass.
+func compactNodeWithConfidence(n *db.Node) map[string]any {
+	var p map[string]any
+	_ = json.Unmarshal(n.Payload, &p)
+	m := map[string]any{"id": n.ID, "state": n.State, "summary": p["summary"]}
+	if n.Inherited {
+		inheritedMap(m, n.SourceTaskID)
+	}
+	if c, ok := p["confidence"].(string); ok && c != "" {
+		m["confidence"] = c
 	}
 	return m
 }

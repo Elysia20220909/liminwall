@@ -11,7 +11,7 @@ import (
 // subscribe per task. Storage (activity table) and the live stream come from the
 // same Publish call, so they never diverge.
 type Broadcaster struct {
-	mu   sync.Mutex
+	mu   sync.RWMutex
 	subs map[string]map[chan db.Activity]struct{} // task id -> set of subscriber channels
 }
 
@@ -51,8 +51,8 @@ func (b *Broadcaster) Subscribe(task string) (<-chan db.Activity, func()) {
 // its last seq cursor and catches up the gap from the DB, so liveness never
 // stalls the engine.
 func (b *Broadcaster) Publish(task string, a db.Activity) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
+	b.mu.RLock()
+	defer b.mu.RUnlock()
 	for ch := range b.subs[task] {
 		select {
 		case ch <- a:

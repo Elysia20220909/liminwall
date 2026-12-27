@@ -13,6 +13,7 @@ import (
 
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Elysia20220909/liminwall/internal/ai/agent"
@@ -206,6 +207,26 @@ func renderBatchJSONLPreview(items []anthropicBatchRequestWire, maxLines int) st
 	return sb.String()
 }
 
+var (
+	directBatchClientOnce sync.Once
+	directBatchClient     *http.Client
+	directBatchClientErr  error
+)
+
+func acquireBatchHTTPClient(proxy, sessionHeaderKey string) (*http.Client, func(), error) {
+	if strings.TrimSpace(proxy) == "" && strings.TrimSpace(sessionHeaderKey) == "" {
+		directBatchClientOnce.Do(func() {
+			directBatchClient, directBatchClientErr = newBatchHTTPClient("", "")
+		})
+		return directBatchClient, func() {}, directBatchClientErr
+	}
+	client, err := newBatchHTTPClient(proxy, sessionHeaderKey)
+	if err != nil {
+		return nil, func() {}, err
+	}
+	return client, client.CloseIdleConnections, nil
+}
+
 func newBatchHTTPClient(proxy, sessionHeaderKey string) (*http.Client, error) {
 	client, err := agent.NewHTTPClient(proxy, sessionHeaderKey)
 	if err != nil {
@@ -275,11 +296,12 @@ func (s *Server) createLLMBatch(w http.ResponseWriter, r *http.Request) {
 	}
 	preview := renderBatchJSONLPreview(items, 5)
 
-	client, err := newBatchHTTPClient(proxy, "")
+	client, cleanupClient, err := acquireBatchHTTPClient(proxy, "")
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	defer cleanupClient()
 	payloadBytes, err := json.Marshal(map[string]any{"requests": items})
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -359,11 +381,12 @@ func (s *Server) pollLLMBatch(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, status, err.Error())
 		return
 	}
-	client, err := newBatchHTTPClient(proxy, "")
+	client, cleanupClient, err := acquireBatchHTTPClient(proxy, "")
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	defer cleanupClient()
 	endpoint := *baseParsed
 	endpoint.Path = "/v1/messages/batches/" + url.PathEscape(batchID)
 	endpoint.RawQuery = ""

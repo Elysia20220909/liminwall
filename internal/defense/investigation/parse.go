@@ -183,6 +183,10 @@ func ParseFiles(files []InputFile, s Scope, m Mapping, coverageConfirmed, target
 	ambiguousSources := 0
 	names := map[string]bool{}
 	hashes := map[string]bool{}
+	scopeHost, scopePort, scopeTargetOK := targetParts(s.Target)
+	scopePathPrefix := strings.TrimRight(s.PathPrefix, "/")
+	scopePathPrefixSlash := scopePathPrefix + "/"
+	fieldsText := [8]string{m.EventID, m.SourceIP, m.User, m.Session, m.Action, m.Status, m.VerificationID, m.EventKind}
 	warn := func(message string) {
 		out.Complete = false
 		if len(out.Warnings) < 25 {
@@ -208,8 +212,14 @@ func ParseFiles(files []InputFile, s Scope, m Mapping, coverageConfirmed, target
 		if !utf8.ValidString(f.Content) || strings.ContainsRune(f.Content, 0) {
 			return out, invalid(locale.T("ファイルは、NUL 文字を含まない UTF-8 テキストである必要があります"))
 		}
-		sum := sha256.Sum256([]byte(f.Content))
-		hash := hex.EncodeToString(sum[:])
+		h := sha256.New()
+		var hashBuf [4096]byte
+		for rem := f.Content; len(rem) > 0; {
+			n := copy(hashBuf[:], rem)
+			_, _ = h.Write(hashBuf[:n])
+			rem = rem[n:]
+		}
+		hash := hex.EncodeToString(h.Sum(nil))
 		if hashes[hash] && strings.TrimSpace(f.Content) != "" {
 			return out, invalid(locale.T("同一の原文ファイルが重複しています"))
 		}
@@ -263,11 +273,12 @@ func ParseFiles(files []InputFile, s Scope, m Mapping, coverageConfirmed, target
 					return nil
 				}
 			} else {
-				if _, _, valid := eventTargetParts(target); !valid {
+				eh, ep, valid := eventTargetParts(target)
+				if !valid {
 					bad(f.Name, line, locale.T("対象のホスト・URL 形式を解釈できません"))
 					return nil
 				}
-				if !MatchTarget(target, s.Target) {
+				if !scopeTargetOK || eh != scopeHost || (scopePort != "" && ep != scopePort) {
 					out.Stats.UnrelatedTarget++
 					return nil
 				}
@@ -282,17 +293,17 @@ func ParseFiles(files []InputFile, s Scope, m Mapping, coverageConfirmed, target
 				return nil
 			}
 			if path != "" {
-				if _, valid := normalizedPath(path); !valid {
+				normPath, valid := normalizedPath(path)
+				if !valid {
 					bad(f.Name, line, locale.T("リクエストパスを解釈できません"))
 					return nil
 				}
-				if !MatchPath(path, s.PathPrefix) {
+				if scopePathPrefix != "" && normPath != scopePathPrefix && !strings.HasPrefix(normPath, scopePathPrefixSlash) {
 					out.Stats.UnrelatedPath++
 					return nil
 				}
 			}
-			fieldsText := []string{m.EventID, m.SourceIP, m.User, m.Session, m.Action, m.Status, m.VerificationID, m.EventKind}
-			values := make([]string, len(fieldsText))
+			var values [8]string
 			for i, key := range fieldsText {
 				values[i], ok = scalar(get(key))
 				if !ok || len(values[i]) > 4096 {
@@ -444,6 +455,9 @@ func lookup(m map[string]any, key string) (any, bool) {
 	if v, ok := m[key]; ok {
 		return v, true
 	}
+	if m == nil || !strings.ContainsRune(key, '.') {
+		return nil, false
+	}
 	var v any = m
 	for _, p := range strings.Split(key, ".") {
 		mm, ok := v.(map[string]any)
@@ -525,27 +539,34 @@ func readRows(f InputFile, visit func(map[string]any, string, int) error) error 
 		if _, e := d.Token(); e != nil {
 			return invalid(locale.T("JSON 配列を読み取れません"))
 		}
+		lineCount := 1
+		lineOffset := int64(0)
 		for d.More() {
 			start := d.InputOffset()
-			var raw json.RawMessage
-			if e := d.Decode(&raw); e != nil {
-				return invalid(locale.T("JSON 配列の項目が正しくありません"))
-			}
-			if len(raw) > MaxRecordBytes {
-				return invalid(locale.T("イベント 1 件は 128 KiB 以下である必要があります"))
-			}
-			fields, e := decodeObject(string(raw))
+			v, e := decodeValue(d, 0)
 			if e != nil {
 				return invalid(e.Error())
 			}
-			prefix := content[:start]
-			line := strings.Count(prefix, "\n") + 1
-			between := content[start:d.InputOffset()]
-			i := strings.Index(between, "{")
-			if i >= 0 {
-				line += strings.Count(between[:i], "\n")
+			fields, ok := v.(map[string]any)
+			if !ok {
+				return invalid(locale.T("イベントは JSON オブジェクトである必要があります"))
 			}
-			if e = visit(fields, string(raw), line); e != nil {
+			end := d.InputOffset()
+			between := content[start:end]
+			targetOffset := start
+			rawStr := between
+			if i := strings.IndexByte(between, '{'); i >= 0 {
+				targetOffset = start + int64(i)
+				rawStr = between[i:]
+			}
+			if len(rawStr) > MaxRecordBytes {
+				return invalid(locale.T("イベント 1 件は 128 KiB 以下である必要があります"))
+			}
+			if targetOffset > lineOffset {
+				lineCount += strings.Count(content[lineOffset:targetOffset], "\n")
+				lineOffset = targetOffset
+			}
+			if e = visit(fields, rawStr, lineCount); e != nil {
 				return e
 			}
 		}
@@ -560,7 +581,7 @@ func readRows(f InputFile, visit func(map[string]any, string, int) error) error 
 	}
 	// A formatted single JSON object is accepted as one record. JSONL remains
 	// line-oriented so file/line evidence refers to the actual original row.
-	if strings.HasPrefix(trim, "{") {
+	if strings.HasPrefix(trim, "{") && !isMultiLineJSONL(trim) {
 		if fields, e := decodeObject(trim); e == nil {
 			if len(trim) > MaxRecordBytes {
 				return invalid(locale.T("イベント 1 件は 128 KiB 以下である必要があります"))
@@ -593,6 +614,20 @@ func readRows(f InputFile, visit func(map[string]any, string, int) error) error 
 		return invalid(locale.T("イベント 1 件は 128 KiB 以下である必要があります"))
 	}
 	return nil
+}
+
+// isMultiLineJSONL detects JSONL (a complete object ending with '}' followed by
+// a newline and another object starting with '{') in O(len(firstLine)) so JSONL
+// inputs do not wastefully attempt a full-file single-object decodeObject call.
+// In RFC 8259 JSON, '{' can never legally follow '}' across whitespace without
+// a separator, so this never rejects a valid pretty-printed single JSON object.
+func isMultiLineJSONL(trim string) bool {
+	first, rest, hasNL := strings.Cut(trim, "\n")
+	if !hasNL {
+		return false
+	}
+	return strings.HasSuffix(strings.TrimRight(first, " \t\r"), "}") &&
+		strings.HasPrefix(strings.TrimLeft(rest, " \t\r\n"), "{")
 }
 func decodeObject(s string) (map[string]any, error) {
 	d := json.NewDecoder(strings.NewReader(s))

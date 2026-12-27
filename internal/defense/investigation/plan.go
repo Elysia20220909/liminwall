@@ -7,6 +7,8 @@ import (
 	"github.com/Elysia20220909/liminwall/internal/core/locale"
 )
 
+var rcePattern = regexp.MustCompile(`\brce\b`)
+
 // BuildPlan uses documented templates. Finding text only selects a family; it
 // cannot issue instructions, introduce new URLs, or establish an attack fact.
 func BuildPlan(f FindingContext) Plan {
@@ -15,7 +17,7 @@ func BuildPlan(f FindingContext) Plan {
 	switch {
 	case containsAny(text, "ssrf", "server-side request", "サーバー側リクエスト", "サーバーサイドリクエスト", "サーバサイドリクエスト"):
 		family = "ssrf"
-	case containsAny(text, "remote code", "command injection", "コード実行", "コマンド実行", "コマンドインジェクション", "コマンド注入") || regexp.MustCompile(`\brce\b`).MatchString(text):
+	case containsAny(text, "remote code", "command injection", "コード実行", "コマンド実行", "コマンドインジェクション", "コマンド注入") || rcePattern.MatchString(text):
 		family = "code_execution"
 	case containsAny(text, "authentication", "credential", "認証回避", "認証バイパス", "認証失敗", "アカウント乗っ取り", "アカウント奪取", "brute force"):
 		family = "authentication"

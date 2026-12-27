@@ -190,9 +190,24 @@ func investigationEpoch(t time.Time) string {
 	return strconv.FormatInt(t.Unix(), 10) + "." + fmt.Sprintf("%09d", t.Nanosecond())
 }
 
+type investigationExportRow struct {
+	Result   json.RawMessage `json:"result"`
+	Preview  bool            `json:"preview"`
+	LastRow  bool            `json:"lastrow"`
+	Messages []struct {
+		Type string `json:"type"`
+	} `json:"messages"`
+	Error json.RawMessage `json:"error"`
+}
+
 // The exact stream is retained separately. We extract RawMessage result bytes
 // without decoding and re-encoding numbers or rewriting upstream field values.
 func parseInvestigationExport(body []byte) ([]byte, int, bool, []string, error) {
+	results, rows, complete, _, warnings, err := parseInvestigationExportState(body)
+	return results, rows, complete, warnings, err
+}
+
+func parseInvestigationExportState(body []byte) ([]byte, int, bool, bool, []string, error) {
 	var result bytes.Buffer
 	rows, complete := 0, true
 	warnings := []string{}
@@ -208,30 +223,27 @@ func parseInvestigationExport(body []byte) ([]byte, int, bool, []string, error) 
 	scan := bufio.NewScanner(bytes.NewReader(body))
 	scan.Buffer(make([]byte, 4096), maxResponseBytes)
 	lastResultComplete, sawTerminal := false, false
+	lastLineTerminal, sawPreview := false, false
 	for scan.Scan() {
 		line := bytes.TrimSpace(scan.Bytes())
 		if len(line) == 0 {
 			continue
 		}
-		var row struct {
-			Result   json.RawMessage `json:"result"`
-			Preview  bool            `json:"preview"`
-			LastRow  bool            `json:"lastrow"`
-			Messages []struct {
-				Type string `json:"type"`
-			} `json:"messages"`
-			Error json.RawMessage `json:"error"`
+		var row investigationExportRow
+		if err := decodeInvestigationRow(line, &row); err != nil {
+			return nil, 0, false, false, nil, errors.New(locale.T("Splunk の過去ログ応答の形式が正しくありません"))
 		}
-		if err := decodeInvestigationEnvelope(line, &row); err != nil {
-			return nil, 0, false, nil, errors.New(locale.T("Splunk の過去ログ応答の形式が正しくありません"))
+		if row.Preview {
+			sawPreview = true
 		}
+		lastLineTerminal = row.LastRow
 		if len(row.Error) != 0 && string(row.Error) != "null" {
-			return nil, 0, false, nil, errors.New(locale.T("Splunk の過去ログ検索に失敗しました"))
+			return nil, 0, false, false, nil, errors.New(locale.T("Splunk の過去ログ検索に失敗しました"))
 		}
 		for _, message := range row.Messages {
 			switch strings.ToUpper(message.Type) {
 			case "ERROR", "FATAL":
-				return nil, 0, false, nil, errors.New(locale.T("Splunk の過去ログ検索が完了しませんでした"))
+				return nil, 0, false, false, nil, errors.New(locale.T("Splunk の過去ログ検索が完了しませんでした"))
 			case "WARN", "WARNING":
 				warn(locale.T("Splunk が検索警告を返しました。検索漏れ・検索上限を確認してください"))
 			case "INFO", "DEBUG":
@@ -252,7 +264,7 @@ func parseInvestigationExport(body []byte) ([]byte, int, bool, []string, error) 
 			continue
 		}
 		if row.Result[0] != '{' {
-			return nil, 0, false, nil, errors.New(locale.T("Splunk の過去ログイベントの形式が正しくありません"))
+			return nil, 0, false, false, nil, errors.New(locale.T("Splunk の過去ログイベントの形式が正しくありません"))
 		}
 		rows++
 		sawTerminal = false
@@ -269,25 +281,26 @@ func parseInvestigationExport(body []byte) ([]byte, int, bool, []string, error) 
 		result.WriteByte('\n')
 	}
 	if err := scan.Err(); err != nil {
-		return nil, 0, false, nil, errors.New(locale.T("Splunk の過去ログ検索の応答が切り詰められました"))
+		return nil, 0, false, false, nil, errors.New(locale.T("Splunk の過去ログ検索の応答が切り詰められました"))
 	}
 	if rows > 0 && !lastResultComplete && !sawTerminal {
 		warn(locale.T("Splunk 検索の最終結果の表示がないため、検索の完了を確認できませんでした"))
 	}
 	// A successful empty export is a valid zero-result search. It is not a
 	// claim about retained logs, sensor coverage, or whether compromise occurred.
-	return result.Bytes(), rows, complete, warnings, nil
+	return result.Bytes(), rows, complete, lastLineTerminal && !sawPreview, warnings, nil
 }
 
-func decodeInvestigationEnvelope(data []byte, value any) error {
-	// Reject ambiguous duplicate envelope keys before normal decoding; source
-	// event duplicate-field handling is the shared domain parser's job.
+// decodeInvestigationRow rejects ambiguous duplicate top-level envelope keys
+// and decodes the known envelope fields in a single JSON pass. Source event
+// duplicate-field handling remains the shared domain parser's job.
+func decodeInvestigationRow(data []byte, row *investigationExportRow) error {
 	d := json.NewDecoder(bytes.NewReader(data))
 	start, err := d.Token()
 	if err != nil || start != json.Delim('{') {
 		return errors.New("invalid envelope")
 	}
-	seen := map[string]bool{}
+	seen := make(map[string]bool, 6)
 	for d.More() {
 		key, err := d.Token()
 		if err != nil {
@@ -298,8 +311,22 @@ func decodeInvestigationEnvelope(data []byte, value any) error {
 			return errors.New("duplicate envelope key")
 		}
 		seen[name] = true
-		var raw json.RawMessage
-		if err = d.Decode(&raw); err != nil {
+		switch {
+		case name == "result" || strings.EqualFold(name, "result"):
+			err = d.Decode(&row.Result)
+		case name == "preview" || strings.EqualFold(name, "preview"):
+			err = d.Decode(&row.Preview)
+		case name == "lastrow" || strings.EqualFold(name, "lastrow"):
+			err = d.Decode(&row.LastRow)
+		case name == "messages" || strings.EqualFold(name, "messages"):
+			err = d.Decode(&row.Messages)
+		case name == "error" || strings.EqualFold(name, "error"):
+			err = d.Decode(&row.Error)
+		default:
+			var discard json.RawMessage
+			err = d.Decode(&discard)
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -309,5 +336,5 @@ func decodeInvestigationEnvelope(data []byte, value any) error {
 	if _, err = d.Token(); err != io.EOF {
 		return errors.New("trailing response")
 	}
-	return json.Unmarshal(data, value)
+	return nil
 }

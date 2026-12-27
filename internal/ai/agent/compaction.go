@@ -31,14 +31,32 @@ import (
 	"github.com/Elysia20220909/liminwall/internal/core/db"
 )
 
+const defaultCompactorMaxParallel = 3
+
+// compactionStore abstracts the subset of *db.ExplorationStore needed by
+// Compactor so concurrency and liveness invariants can be verified without PG.
+type compactionStore interface {
+	ID() int64
+	RoundNo() (int64, error)
+	Nodes(limit int) ([]*db.Node, error)
+	Edges(limit int) ([]db.Edge, error)
+	ColdStamps() (map[int64]*int64, error)
+	ContentVersions() (map[int64]int, error)
+	CoveredMembers() (map[int64]int64, error)
+	ActiveDigests() ([]*db.Node, error)
+	SupersedeDigests(ids []int64) error
+	AddDigest(payload map[string]any, members []int64) (int64, error)
+}
+
 // Compactor performs background cold-node compaction for many explorations.
 type Compactor struct {
-	prov     llm.Provider
-	model    string
-	params   coldParams
-	n, m     int           // minor / major thresholds (§7 N=20, M=8)
-	cooldown time.Duration // min gap between compactions per task (§7 60s)
-	maxDur   time.Duration // hard cap on one background compaction
+	prov        llm.Provider
+	model       string
+	params      coldParams
+	n, m        int           // minor / major thresholds (§7 N=20, M=8)
+	cooldown    time.Duration // min gap between compactions per task (§7 60s)
+	maxDur      time.Duration // hard cap on one background compaction
+	maxParallel int           // bounded concurrent foldBlock LLM calls (default 3)
 
 	mu      sync.Mutex
 	running map[int64]bool
@@ -49,15 +67,16 @@ type Compactor struct {
 // (same model the agent runs on, per §4). A nil Compactor is a safe no-op.
 func NewCompactor(prov llm.Provider, model string) *Compactor {
 	return &Compactor{
-		prov:     prov,
-		model:    model,
-		params:   defaultColdParams(),
-		n:        20,
-		m:        8,
-		cooldown: 60 * time.Second,
-		maxDur:   5 * time.Minute,
-		running:  map[int64]bool{},
-		lastRun:  map[int64]time.Time{},
+		prov:        prov,
+		model:       model,
+		params:      defaultColdParams(),
+		n:           20,
+		m:           8,
+		cooldown:    60 * time.Second,
+		maxDur:      5 * time.Minute,
+		maxParallel: defaultCompactorMaxParallel,
+		running:     map[int64]bool{},
+		lastRun:     map[int64]time.Time{},
 	}
 }
 
@@ -145,7 +164,7 @@ func (c *Compactor) maintain(ts *db.ExplorationStore) (round int64, uncompressed
 
 // minor folds the not-yet-covered eligible-cold set into new digest segments
 // (tiered append, §5). Existing digests are untouched.
-func (c *Compactor) minor(ctx context.Context, ts *db.ExplorationStore) {
+func (c *Compactor) minor(ctx context.Context, ts compactionStore) {
 	round, err := ts.RoundNo()
 	if err != nil {
 		return
@@ -178,9 +197,7 @@ func (c *Compactor) minor(ctx context.Context, ts *db.ExplorationStore) {
 	if len(blocks) == 0 {
 		return // this batch has no ≥2 connected/shared-parent block — nothing to fold (§7)
 	}
-	for _, b := range blocks {
-		c.foldBlock(ctx, ts, g, b, nodeByID, cvers, c.generationFor(b, nil))
-	}
+	c.foldBlocks(ctx, ts, g, blocks, nodeByID, cvers, nil)
 	// A minor may have pushed the segment count over M → merge in the same run.
 	if ad, e := ts.ActiveDigests(); e == nil && len(ad) >= c.m {
 		c.major(ctx, ts)
@@ -192,7 +209,7 @@ func (c *Compactor) minor(ctx context.Context, ts *db.ExplorationStore) {
 // unchanged blocks keep their digest (no LLM), stale digests are superseded, and
 // new/changed blocks are compressed afresh. This is where tiered fragments of one
 // direction merge and where "later became connected" blocks unify (§5.2).
-func (c *Compactor) major(ctx context.Context, ts *db.ExplorationStore) {
+func (c *Compactor) major(ctx context.Context, ts compactionStore) {
 	round, err := ts.RoundNo()
 	if err != nil {
 		return
@@ -244,16 +261,62 @@ func (c *Compactor) major(ctx context.Context, ts *db.ExplorationStore) {
 	if err := ts.SupersedeDigests(stale); err != nil {
 		log.Printf("[compaction] supersede exp=%d: %v", ts.ID(), err)
 	}
-	for _, b := range toCreate {
-		c.foldBlock(ctx, ts, g, b, nodeByID, cvers, c.generationFor(b, active))
+	c.foldBlocks(ctx, ts, g, toCreate, nodeByID, cvers, active)
+}
+
+func (c *Compactor) foldConcurrency() int {
+	if c.maxParallel > 0 {
+		return c.maxParallel
 	}
+	return defaultCompactorMaxParallel
+}
+
+// foldBlocks compresses and commits disjoint blocks with bounded concurrency.
+// Callers must supersede stale digests before invoking this (§5.1); each
+// foldBlock rechecks commit-time hotness before persisting (§6).
+func (c *Compactor) foldBlocks(ctx context.Context, ts compactionStore, g *coldGraph, blocks []block, nodeByID map[int64]*db.Node, cvers map[int64]int, active []*db.Node) {
+	if len(blocks) == 0 {
+		return
+	}
+	workers := min(c.foldConcurrency(), len(blocks))
+	if workers <= 1 {
+		for _, b := range blocks {
+			if ctx.Err() != nil {
+				return
+			}
+			c.foldBlock(ctx, ts, g, b, nodeByID, cvers, c.generationFor(b, active))
+		}
+		return
+	}
+	sem := make(chan struct{}, workers)
+	var wg sync.WaitGroup
+	for _, b := range blocks {
+		select {
+		case <-ctx.Done():
+			wg.Wait()
+			return
+		case sem <- struct{}{}:
+		}
+		blk := b
+		gen := c.generationFor(blk, active)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			if ctx.Err() != nil {
+				return
+			}
+			c.foldBlock(ctx, ts, g, blk, nodeByID, cvers, gen)
+		}()
+	}
+	wg.Wait()
 }
 
 // foldBlock compresses one block and writes its digest — with a commit-time
 // liveness recheck (§ concurrency): between grouping and write the graph may have
 // changed, so any member that has since gone hot (revived) is dropped from the
 // covers set. If the block dissolves below K it is skipped.
-func (c *Compactor) foldBlock(ctx context.Context, ts *db.ExplorationStore, g *coldGraph, b block, nodeByID map[int64]*db.Node, cvers map[int64]int, generation int) {
+func (c *Compactor) foldBlock(ctx context.Context, ts compactionStore, g *coldGraph, b block, nodeByID map[int64]*db.Node, cvers map[int64]int, generation int) {
 	body, err := c.compress(ctx, g, b, nodeByID)
 	if err != nil {
 		log.Printf("[compaction] compress exp=%d block=%v: %v", ts.ID(), b.Members, err)
@@ -332,7 +395,12 @@ func (c *Compactor) finish(expID int64) {
 
 // loadColdGraph reads the exploration's nodes + edges and builds the cold-graph
 // view plus an id→node index (for summaries/payload during compression).
-func loadColdGraph(ts *db.ExplorationStore) (*coldGraph, map[int64]*db.Node, error) {
+type coldGraphSource interface {
+	Nodes(limit int) ([]*db.Node, error)
+	Edges(limit int) ([]db.Edge, error)
+}
+
+func loadColdGraph(ts coldGraphSource) (*coldGraph, map[int64]*db.Node, error) {
 	// Compaction must see the WHOLE graph, not the default row caps — pass a very
 	// high limit so the LIMIT clause is effectively unbounded for real task sizes.
 	const allRows = 1 << 30

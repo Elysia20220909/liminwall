@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -35,6 +36,9 @@ type investigatorRun struct {
 	report             InvestigatorReport
 	provider           *investigatorProvider
 	events             map[string]investigation.Event
+	sortedEvents       []investigation.Event
+	eventKinds         map[string]int
+	eventIndexBuilt    bool
 	seen               map[string]bool
 	rawSeen            map[string]bool
 	stage              string
@@ -104,6 +108,7 @@ func RunInvestigation(ctx context.Context, opts InvestigatorOptions) (Investigat
 		}
 		r.events[event.Ref] = event
 	}
+	r.rebuildEventIndexLocked()
 	r.report.Gaps = append(r.report.Gaps, opts.Collection.Warnings...)
 	if !opts.Collection.Complete {
 		r.report.Gaps = append(r.report.Gaps, locale.T("元のログ収集の完全性が確認されていません。未観測は、侵害がないという意味ではありません。"))
@@ -274,4 +279,32 @@ func certStrings(values []string, maxItems, maxLen int) error {
 		}
 	}
 	return nil
+}
+
+// rebuildEventIndexLocked refreshes the derived sorted slice and kind histogram
+// from r.events. Callers must hold r.mu (or run before concurrent tool calls).
+func (r *investigatorRun) rebuildEventIndexLocked() {
+	sorted := make([]investigation.Event, 0, len(r.events))
+	kinds := make(map[string]int)
+	for _, e := range r.events {
+		sorted = append(sorted, e)
+		if e.EventKind != "" {
+			kinds[e.EventKind]++
+		}
+	}
+	sort.Slice(sorted, func(i, j int) bool {
+		if sorted[i].Timestamp.Equal(sorted[j].Timestamp) {
+			return sorted[i].Ref < sorted[j].Ref
+		}
+		return sorted[i].Timestamp.Before(sorted[j].Timestamp)
+	})
+	r.sortedEvents = sorted
+	r.eventKinds = kinds
+	r.eventIndexBuilt = true
+}
+
+func (r *investigatorRun) ensureEventIndexLocked() {
+	if !r.eventIndexBuilt || len(r.sortedEvents) != len(r.events) {
+		r.rebuildEventIndexLocked()
+	}
 }

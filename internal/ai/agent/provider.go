@@ -361,7 +361,9 @@ func (t quotaAwareTransport) RoundTrip(req *http.Request) (*http.Response, error
 	// them: norma builds the request body internally and decodes the SSE response
 	// before either reaches the recorder.
 	capt := llmrec.CaptureFrom(req.Context())
-	capt.SetRequest(requestBodySnapshot(req))
+	if capt != nil && !capt.HasRequest() {
+		capt.SetRequest(requestBodySnapshot(req))
+	}
 
 	resp, err := t.base.RoundTrip(req)
 	if err != nil || resp == nil {
@@ -370,7 +372,9 @@ func (t quotaAwareTransport) RoundTrip(req *http.Request) (*http.Response, error
 	// Tee rather than read: a 200 is an SSE stream that must keep streaming. The
 	// 429 branch below reads through this wrapper, so its body lands in the
 	// capture before being replaced.
-	resp.Body = capt.TeeResponse(resp.StatusCode, resp.Body)
+	if capt != nil {
+		resp.Body = capt.TeeResponse(resp.StatusCode, resp.Body)
+	}
 
 	if resp.StatusCode != http.StatusTooManyRequests {
 		return resp, nil
@@ -387,6 +391,14 @@ func (t quotaAwareTransport) RoundTrip(req *http.Request) (*http.Response, error
 		resp.Status = "402 Payment Required"
 	}
 	return resp, nil
+}
+
+// CloseIdleConnections forwards http.Client.CloseIdleConnections to the wrapped
+// transport so disposable HTTP clients do not leak keep-alive sockets.
+func (t quotaAwareTransport) CloseIdleConnections() {
+	if closer, ok := t.base.(interface{ CloseIdleConnections() }); ok {
+		closer.CloseIdleConnections()
+	}
 }
 
 // requestBodySnapshot copies an outgoing request body without consuming it.

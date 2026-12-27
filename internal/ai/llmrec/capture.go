@@ -54,6 +54,16 @@ func CaptureFrom(ctx context.Context) *Capture {
 	return c
 }
 
+// HasRequest reports whether a request body has already been captured.
+func (c *Capture) HasRequest() bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.request != ""
+}
+
 // SetRequest stores the outgoing request body. Retries re-send identical bytes,
 // so only the first attempt's body is kept.
 func (c *Capture) SetRequest(body string) {

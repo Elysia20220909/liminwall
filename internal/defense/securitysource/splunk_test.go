@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -41,7 +42,7 @@ func resultLine(t time.Time, correlation, action string) string {
 
 func TestPurpleSourceFetchPinnedTLSAndRealQuery(t *testing.T) {
 	q := sourceQuery()
-	calls := 0
+	var calls atomic.Int32
 	c, a := sourceFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/services/search/v2/jobs/export" || r.Method != "POST" {
 			t.Errorf("unexpected operation %s %s", r.Method, r.URL.Path)
@@ -66,7 +67,7 @@ func TestPurpleSourceFetchPinnedTLSAndRealQuery(t *testing.T) {
 		if strings.Contains(search, " | fields ") || strings.Contains(search, "mvindex(") {
 			t.Error("search discarded native fields or selected one ambiguous value")
 		}
-		calls++
+		calls.Add(1)
 		_, _ = w.Write([]byte(resultLine(q.Start.Add(time.Second), testCorrelation, "blocked")))
 	})
 	t.Setenv("HTTPS_PROXY", "http://192.0.2.1:1")
@@ -74,7 +75,7 @@ func TestPurpleSourceFetchPinnedTLSAndRealQuery(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if calls != 2 || !out.Complete || len(out.Events) != 2 || out.Events[0].Kind != "audit" || out.Events[1].Kind != "alert" || out.Events[0].Action != "blocked" || len(out.Events[0].Raw) == 0 || out.CollectedAt.IsZero() {
+	if calls.Load() != 2 || !out.Complete || len(out.Events) != 2 || out.Events[0].Kind != "audit" || out.Events[1].Kind != "alert" || out.Events[0].Action != "blocked" || len(out.Events[0].Raw) == 0 || out.CollectedAt.IsZero() {
 		t.Fatalf("evidence: %+v", out)
 	}
 	if out.Events[0].CorrelationID != testCorrelation || out.WindowStart != q.Start || out.WindowEnd != q.End {
@@ -223,9 +224,9 @@ func TestPurpleSourceUnknownActionDoesNotInferFromHTTPStatus(t *testing.T) {
 
 func TestPurpleSourceCompletedZeroAlertExportIsComplete(t *testing.T) {
 	q := sourceQuery()
-	calls := 0
+	var calls atomic.Int32
 	c, auth := sourceFixture(t, func(w http.ResponseWriter, r *http.Request) {
-		calls++
+		calls.Add(1)
 		if err := r.ParseForm(); err != nil {
 			t.Fatal(err)
 		}
@@ -236,7 +237,7 @@ func TestPurpleSourceCompletedZeroAlertExportIsComplete(t *testing.T) {
 		}
 	})
 	out, err := Fetch(t.Context(), c, auth, q)
-	if err != nil || calls != 2 || !out.Complete || len(out.Warnings) != 0 || len(out.Events) != 1 || out.Events[0].Kind != "audit" {
+	if err != nil || calls.Load() != 2 || !out.Complete || len(out.Warnings) != 0 || len(out.Events) != 1 || out.Events[0].Kind != "audit" {
 		t.Fatal("completed zero-alert response lost its search completeness")
 	}
 	for _, body := range []string{`{"preview":false,"lastrow":false}`, `{"preview":true,"lastrow":true}`, `{"unexpected":true}`} {

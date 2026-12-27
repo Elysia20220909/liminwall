@@ -71,6 +71,8 @@ type Task struct {
 	quarantineUnsaved atomic.Bool
 
 	notify      chan struct{}
+	wakeMu      sync.Mutex
+	wakeCh      chan struct{}
 	lifecycleMu sync.RWMutex
 	llmMu       sync.RWMutex
 
@@ -101,6 +103,38 @@ type taskLifecycleState struct {
 	CompanyIDs    []int64
 	CategoryID    *int64
 	CategoryName  string
+}
+
+func (t *Task) statusFast() string {
+	if t == nil {
+		return ""
+	}
+	t.lifecycleMu.RLock()
+	status := t.Status
+	t.lifecycleMu.RUnlock()
+	return status
+}
+
+func (t *Task) workerWakeCh() <-chan struct{} {
+	t.wakeMu.Lock()
+	defer t.wakeMu.Unlock()
+	if t.wakeCh == nil {
+		t.wakeCh = make(chan struct{})
+	}
+	return t.wakeCh
+}
+
+func (t *Task) wakeWorkers() {
+	if t == nil {
+		return
+	}
+	t.wakeMu.Lock()
+	ch := t.wakeCh
+	t.wakeCh = make(chan struct{})
+	t.wakeMu.Unlock()
+	if ch != nil {
+		close(ch)
+	}
 }
 
 func (t *Task) lifecycleSnapshot() taskLifecycleState {
@@ -252,6 +286,7 @@ type Manager struct {
 	mu          sync.RWMutex
 	tasks       map[string]*Task
 	active      string
+	agentCache  agentCache
 	listGen     atomic.Uint64
 	listCacheMu sync.Mutex
 	listCached  struct {

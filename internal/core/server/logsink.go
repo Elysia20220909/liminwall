@@ -5,6 +5,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -24,20 +25,24 @@ type LogLine struct {
 
 // dbWriteReq carries a log line to the async DB writer.
 type dbWriteReq struct {
-	seq int64
-	ll  LogLine
+	seq  int64
+	slot int
+	ll   LogLine
 }
 
-// logSinkT tees the standard logger into an in-memory ring buffer and fans new
-// lines out to SSE subscribers, so the UI can show a live backend log stream.
+// logSinkT tees the standard logger into a fixed-length circular buffer and fans
+// new lines out to SSE subscribers, so the UI can show a live backend log stream.
 // It still passes everything through to stderr (the terminal keeps working).
 type logSinkT struct {
-	mu   sync.Mutex
-	ring []LogLine
-	cap  int
-	seq  int64
-	subs map[chan LogLine]struct{}
-	out  io.Writer // passthrough (stderr)
+	mu           sync.RWMutex
+	ring         []LogLine // fixed-length circular buffer of length cap
+	head         int       // index of oldest element in ring
+	count        int       // number of valid elements (0..cap)
+	cap          int
+	seq          int64
+	nonMonoUntil int64 // >0 while prepended startup history breaks seq monotonicity
+	subs         map[chan LogLine]struct{}
+	out          io.Writer // passthrough (stderr)
 
 	dbOnce sync.Once
 	dbCh   chan dbWriteReq // buffered async channel; nil until SetDB is called
@@ -59,11 +64,9 @@ func (s *logSinkT) SetDB(ctx context.Context, pg *db.DB) {
 	}
 	s.dbOnce.Do(func() {
 		ch := make(chan dbWriteReq, 2000)
-		s.mu.Lock()
-		s.dbCh = ch
-		s.mu.Unlock()
 
-		// Restore last 100 rows from DB → prepend to ring as history context.
+		// Restore last 100 rows from DB → prepend to ring as history context BEFORE
+		// wiring dbCh so every dbWriteReq's circular-buffer slot stays immutable.
 		if logs, err := pg.RecentLogs(100); err == nil && len(logs) > 0 {
 			s.mu.Lock()
 			restored := make([]LogLine, 0, len(logs))
@@ -78,11 +81,12 @@ func (s *logSinkT) SetDB(ctx context.Context, pg *db.DB) {
 					Text:  l.Text,
 				})
 			}
-			// Prepend history before any in-memory startup logs already in ring.
-			s.ring = append(restored, s.ring...)
-			if len(s.ring) > s.cap {
-				s.ring = s.ring[len(s.ring)-s.cap:]
-			}
+			s.prependLocked(restored)
+			s.dbCh = ch
+			s.mu.Unlock()
+		} else {
+			s.mu.Lock()
+			s.dbCh = ch
 			s.mu.Unlock()
 		}
 
@@ -100,21 +104,64 @@ func (s *logSinkT) SetDB(ctx context.Context, pg *db.DB) {
 						_, _ = os.Stderr.Write([]byte("[logsink] db write: " + err.Error() + "\n"))
 						continue
 					}
-					// Stamp DBID back into the ring entry so history pagination works.
-					s.mu.Lock()
-					for i := range s.ring {
-						if s.ring[i].Seq == req.seq {
-							s.ring[i].DBID = id
-							break
-						}
-					}
-					s.mu.Unlock()
+					// Stamp DBID back into the ring entry in O(1) via its slot index.
+					s.stampDBID(req.seq, req.slot, id)
 				case <-ctx.Done():
 					return
 				}
 			}
 		}()
 	})
+}
+
+func (s *logSinkT) ensureRingLocked() {
+	if s.cap <= 0 {
+		s.cap = 3000
+	}
+	if len(s.ring) != s.cap {
+		s.ring = make([]LogLine, s.cap)
+		s.head = 0
+		s.count = 0
+	}
+}
+
+func (s *logSinkT) atLocked(i int) LogLine {
+	return s.ring[(s.head+i)%s.cap]
+}
+
+func (s *logSinkT) isMonotonicLocked() bool {
+	return s.nonMonoUntil == 0 || s.seq >= s.nonMonoUntil
+}
+
+func (s *logSinkT) prependLocked(restored []LogLine) {
+	if len(restored) == 0 {
+		return
+	}
+	s.ensureRingLocked()
+	hadExisting := s.count > 0
+	total := len(restored) + s.count
+	combined := make([]LogLine, 0, total)
+	combined = append(combined, restored...)
+	for i := 0; i < s.count; i++ {
+		combined = append(combined, s.atLocked(i))
+	}
+	if len(combined) > s.cap {
+		combined = combined[len(combined)-s.cap:]
+	}
+	copy(s.ring, combined)
+	s.head = 0
+	s.count = len(combined)
+	if hadExisting {
+		s.nonMonoUntil = s.seq + int64(s.cap)
+	}
+}
+
+func (s *logSinkT) stampDBID(seq int64, slot int, dbID int64) {
+	s.mu.Lock()
+	if slot >= 0 && slot < len(s.ring) && s.ring[slot].Seq == seq {
+		s.ring[slot].DBID = dbID
+	}
+	s.mu.Unlock()
 }
 
 // Write implements io.Writer for the log package: one call per log.Printf line.
@@ -127,25 +174,34 @@ func (s *logSinkT) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (s *logSinkT) add(l LogLine) {
+func (s *logSinkT) add(l LogLine) (int64, int) {
 	s.mu.Lock()
+	s.ensureRingLocked()
 	s.seq++
 	l.Seq = s.seq
-	s.ring = append(s.ring, l)
-	if len(s.ring) > s.cap {
-		s.ring = s.ring[len(s.ring)-s.cap:]
+	var slot int
+	if s.count < s.cap {
+		slot = (s.head + s.count) % s.cap
+		s.count++
+	} else {
+		slot = s.head
+		s.head = (s.head + 1) % s.cap
 	}
+	s.ring[slot] = l
 	ch := s.dbCh
-	subs := make([]chan LogLine, 0, len(s.subs))
-	for sub := range s.subs {
-		subs = append(subs, sub)
+	var subs []chan LogLine
+	if len(s.subs) > 0 {
+		subs = make([]chan LogLine, 0, len(s.subs))
+		for sub := range s.subs {
+			subs = append(subs, sub)
+		}
 	}
 	s.mu.Unlock()
 
 	// Async DB write (non-blocking; drops if channel is full under extreme load).
 	if ch != nil {
 		select {
-		case ch <- dbWriteReq{seq: l.Seq, ll: l}:
+		case ch <- dbWriteReq{seq: l.Seq, slot: slot, ll: l}:
 		default:
 		}
 	}
@@ -156,18 +212,46 @@ func (s *logSinkT) add(l LogLine) {
 		default:
 		}
 	}
+	return l.Seq, slot
 }
 
 // recent returns ring lines with Seq > since (capped to limit), and the latest seq.
 func (s *logSinkT) recent(since int64, limit int) (lines []LogLine, cursor int64) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	cursor = s.seq
+	if s.count == 0 || since >= s.seq {
+		return nil, cursor
+	}
 	if limit <= 0 || limit > s.cap {
 		limit = s.cap
 	}
-	for _, l := range s.ring {
-		if l.Seq > since {
+	if s.isMonotonicLocked() {
+		first := 0
+		if since > 0 {
+			first = sort.Search(s.count, func(i int) bool {
+				return s.atLocked(i).Seq > since
+			})
+		}
+		avail := s.count - first
+		if avail <= 0 {
+			return nil, cursor
+		}
+		if avail > limit {
+			first += avail - limit
+			avail = limit
+		}
+		lines = make([]LogLine, avail)
+		startIdx := (s.head + first) % s.cap
+		firstChunk := min(avail, s.cap-startIdx)
+		copy(lines, s.ring[startIdx:startIdx+firstChunk])
+		if firstChunk < avail {
+			copy(lines[firstChunk:], s.ring[:avail-firstChunk])
+		}
+		return lines, cursor
+	}
+	for i := 0; i < s.count; i++ {
+		if l := s.atLocked(i); l.Seq > since {
 			lines = append(lines, l)
 		}
 	}

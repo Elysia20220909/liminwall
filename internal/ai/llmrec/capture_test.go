@@ -21,7 +21,13 @@ func TestCaptureFromNilAndMissing(t *testing.T) {
 // request, so they must all be no-ops rather than panics.
 func TestNilCaptureIsInert(t *testing.T) {
 	var c *Capture
+	if c.HasRequest() {
+		t.Fatal("nil capture HasRequest() must be false")
+	}
 	c.SetRequest("body")
+	if c.HasRequest() {
+		t.Fatal("nil capture HasRequest() must remain false after SetRequest")
+	}
 	if got := c.RawRequest(); got != "" {
 		t.Fatalf("RawRequest()=%q want empty", got)
 	}
@@ -39,7 +45,13 @@ func TestCaptureSingleAttemptKeepsBytesVerbatim(t *testing.T) {
 	if CaptureFrom(ctx) != c {
 		t.Fatal("capture not retrievable from its own context")
 	}
+	if c.HasRequest() {
+		t.Fatal("fresh capture HasRequest() must be false")
+	}
 	c.SetRequest(`{"model":"x"}`)
+	if !c.HasRequest() {
+		t.Fatal("capture HasRequest() must be true after SetRequest")
+	}
 	// Retries re-send identical bytes; only the first is kept.
 	c.SetRequest(`{"model":"ignored"}`)
 

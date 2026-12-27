@@ -22,18 +22,41 @@ type investigatorProvider struct {
 	limit     bool
 }
 
+type countingWriter struct {
+	n int
+}
+
+func (w *countingWriter) Write(p []byte) (int, error) {
+	w.n += len(p)
+	return len(p), nil
+}
+
+// jsonEncodedLen returns the exact byte length json.Marshal(v) would produce
+// without allocating a retained copy of the serialized buffer. json.NewEncoder
+// matches json.Marshal's HTML-escaping rules and appends a single trailing '\n'.
+func jsonEncodedLen(v any) (int, error) {
+	var w countingWriter
+	if err := json.NewEncoder(&w).Encode(v); err != nil {
+		return 0, err
+	}
+	if w.n > 0 {
+		return w.n - 1, nil
+	}
+	return 0, nil
+}
+
 func (p *investigatorProvider) reserve(req *llm.CompletionRequest) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if req.MaxTokens <= 0 || req.MaxTokens > p.maxOutput {
 		req.MaxTokens = p.maxOutput
 	}
-	b, err := json.Marshal(req)
+	size, err := jsonEncodedLen(req)
 	if err != nil {
 		return err
 	}
-	reserved := len(b) + req.MaxTokens + 256
-	if p.limit || len(b) > 64000 || p.usage.ModelCalls >= p.budget.MaxModelCalls || p.usage.ReservedTokens+reserved > p.budget.MaxTokens {
+	reserved := size + req.MaxTokens + 256
+	if p.limit || size > 64000 || p.usage.ModelCalls >= p.budget.MaxModelCalls || p.usage.ReservedTokens+reserved > p.budget.MaxTokens {
 		p.limit = true
 		return ErrInvestigationBudget
 	}

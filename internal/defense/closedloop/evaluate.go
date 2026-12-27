@@ -4,16 +4,12 @@
 package closedloop
 
 import (
-	"bufio"
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -37,6 +33,12 @@ type Event struct {
 	OccurredAt       string                     `json:"occurred_at,omitempty"`
 	BaselineAlertAt  string                     `json:"baseline_alert_at,omitempty"`
 	CandidateAlertAt string                     `json:"candidate_alert_at,omitempty"`
+
+	scalars            map[string]string
+	contentDigest      string
+	occurredTime       time.Time
+	baselineAlertTime  time.Time
+	candidateAlertTime time.Time
 }
 type Condition struct {
 	Field         string `json:"field"`
@@ -136,224 +138,6 @@ func invalidMsg(msg string) error {
 }
 func Hash(raw []byte) string    { h := sha256.Sum256(raw); return hex.EncodeToString(h[:]) }
 func ruleHash(rule Rule) string { raw, _ := json.Marshal(rule); return Hash(raw) }
-func scalar(raw json.RawMessage) (string, bool) {
-	var value any
-	d := json.NewDecoder(bytes.NewReader(raw))
-	d.UseNumber()
-	if d.Decode(&value) != nil {
-		return "", false
-	}
-	switch v := value.(type) {
-	case string:
-		return v, true
-	case json.Number:
-		return v.String(), true
-	case bool:
-		return strconv.FormatBool(v), true
-	}
-	return "", false
-}
-func strictDecode(raw []byte, target any) error {
-	if err := uniqueJSONKeys(raw); err != nil {
-		return err
-	}
-	d := json.NewDecoder(bytes.NewReader(raw))
-	d.DisallowUnknownFields()
-	if err := d.Decode(target); err != nil {
-		return err
-	}
-	var extra any
-	if err := d.Decode(&extra); err != io.EOF {
-		return errors.New("trailing JSON value")
-	}
-	return nil
-}
-
-// Reject duplicate keys (including case-folded duplicates, since Go's encoding/json
-// matches struct fields with EqualFold) so conflicting labels/IDs cannot be silently overridden.
-func uniqueJSONKeys(raw []byte) error {
-	d := json.NewDecoder(bytes.NewReader(raw))
-	var walk func(int) error
-	walk = func(depth int) error {
-		if depth > 8 {
-			return errors.New("JSON nesting limit")
-		}
-		token, err := d.Token()
-		if err != nil {
-			return err
-		}
-		delimiter, isDelimiter := token.(json.Delim)
-		if !isDelimiter {
-			return nil
-		}
-		switch delimiter {
-		case '{':
-			keys := map[string]bool{}
-			var seen []string
-			hasNonASCII := false
-			for d.More() {
-				keyToken, err := d.Token()
-				if err != nil {
-					return err
-				}
-				key, ok := keyToken.(string)
-				if !ok {
-					return errors.New("duplicate JSON key")
-				}
-				lower := strings.ToLower(key)
-				if keys[lower] {
-					return errors.New("duplicate JSON key")
-				}
-				nonASCII := !isASCIIString(key)
-				if nonASCII || hasNonASCII {
-					for _, prev := range seen {
-						if strings.EqualFold(prev, key) {
-							return errors.New("duplicate JSON key")
-						}
-					}
-					if nonASCII {
-						hasNonASCII = true
-					}
-				}
-				keys[lower] = true
-				seen = append(seen, key)
-				if err := walk(depth + 1); err != nil {
-					return err
-				}
-			}
-		case '[':
-			for d.More() {
-				if err := walk(depth + 1); err != nil {
-					return err
-				}
-			}
-		default:
-			return errors.New("invalid JSON delimiter")
-		}
-		_, err = d.Token()
-		return err
-	}
-	return walk(0)
-}
-
-func isASCIIString(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] >= utf8.RuneSelf {
-			return false
-		}
-	}
-	return true
-}
-func reservedField(field string) bool {
-	switch strings.ToLower(field) {
-	case "label", "event_id", "ground_truth", "occurred_at", "baseline_alert_at", "candidate_alert_at":
-		return true
-	}
-	return false
-}
-
-func validateTimestamp(value string) bool {
-	if value == "" {
-		return true
-	}
-	t, err := time.Parse(time.RFC3339Nano, value)
-	return err == nil && !t.IsZero()
-}
-
-func ParseDataset(raw string) (*Dataset, error) {
-	if !utf8.ValidString(raw) || len(raw) == 0 || len(raw) > MaxCombinedBytes {
-		return nil, invalidMsg(locale.T("ログは空でない UTF-8 の JSONL で、2 MiB 以下にしてください"))
-	}
-	out := &Dataset{Events: []Event{}, Provenance: Provenance{SHA256: Hash([]byte(raw))}}
-	ids, contents := map[string]bool{}, map[string]bool{}
-	scanner := bufio.NewScanner(strings.NewReader(raw))
-	scanner.Buffer(make([]byte, 4096), 64<<10)
-	line := 0
-	for scanner.Scan() {
-		line++
-		b := bytes.TrimSpace(scanner.Bytes())
-		if line == 1 {
-			b = bytes.TrimSpace(bytes.TrimPrefix(b, []byte{0xef, 0xbb, 0xbf}))
-		}
-		if len(b) == 0 {
-			continue
-		}
-		if len(out.Events) >= MaxEvents {
-			return nil, invalid(locale.T("各データセットは最大%d件のイベントです"), MaxEvents)
-		}
-		var e Event
-		if err := strictDecode(b, &e); err != nil {
-			return nil, invalid(locale.T("%d行目の JSON またはフィールドを確認してください"), line)
-		}
-		if e.EventID == "" || len(e.EventID) > 128 || strings.TrimSpace(e.EventID) != e.EventID {
-			return nil, invalid(locale.T("%d行目の event_id は、空白を含まない1~128バイトの識別子にしてください"), line)
-		}
-		if ids[e.EventID] {
-			return nil, invalid(locale.T("event_id が重複しています: %s"), e.EventID)
-		}
-		ids[e.EventID] = true
-		if e.Label != "attack" && e.Label != "benign" {
-			return nil, invalid(locale.T("%d行目の label は attack または benign にしてください"), line)
-		}
-		if len(e.Fields) == 0 || len(e.Fields) > 64 {
-			return nil, invalid(locale.T("%d行目の fields は、1~64個のスカラーフィールドにしてください"), line)
-		}
-		for field, value := range e.Fields {
-			if len(field) == 0 || len(field) > 128 || strings.TrimSpace(field) != field || reservedField(field) {
-				return nil, invalid(locale.T("%d行目のフィールド名を確認してください"), line)
-			}
-			text, ok := scalar(value)
-			if !ok || len(text) > 4096 {
-				return nil, invalid(locale.T("%d行目の %s の値は、4096バイト以下の文字列・数値・ブール値にしてください"), line, field)
-			}
-		}
-		if !validateTimestamp(e.OccurredAt) || !validateTimestamp(e.BaselineAlertAt) || !validateTimestamp(e.CandidateAlertAt) {
-			return nil, invalid(locale.T("%d行目の時刻は RFC3339 形式にしてください"), line)
-		}
-		for _, at := range []string{e.BaselineAlertAt, e.CandidateAlertAt} {
-			if at != "" {
-				if e.OccurredAt == "" {
-					return nil, invalid(locale.T("%d行目のアラート時刻には occurred_at が必要です"), line)
-				}
-				start, _ := time.Parse(time.RFC3339Nano, e.OccurredAt)
-				end, _ := time.Parse(time.RFC3339Nano, at)
-				if end.Before(start) {
-					return nil, invalid(locale.T("%d行目のアラート時刻は、攻撃の時刻より前にできません"), line)
-				}
-			}
-		}
-		key := contentHash(e)
-		if contents[key] {
-			return nil, invalid(locale.T("%d行目は、同じ fields の内容を持つ重複イベントです"), line)
-		}
-		contents[key] = true
-		out.Events = append(out.Events, e)
-		if e.Label == "attack" {
-			out.Provenance.Attacks++
-		} else {
-			out.Provenance.Benign++
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		return nil, invalidMsg(locale.T("JSONL の1行は 64 KiB 以下にしてください"))
-	}
-	if len(out.Events) == 0 {
-		return nil, invalidMsg(locale.T("ログにイベントがありません"))
-	}
-	out.Provenance.Events = len(out.Events)
-	return out, nil
-}
-
-// Canonical searchable scalar values ignore IDs, labels and observation times.
-// Relabeling/reidentifying the same log cannot turn tuning data into held-out data.
-func contentHash(e Event) string {
-	normalized := map[string]string{}
-	for key, raw := range e.Fields {
-		normalized[key], _ = scalar(raw)
-	}
-	b, _ := json.Marshal(normalized)
-	return Hash(b)
-}
 func ValidateRule(rule Rule) error {
 	if len(rule.Name) == 0 || utf8.RuneCountInString(rule.Name) > 120 {
 		return invalidMsg(locale.T("ルール名は1~120文字にしてください"))
@@ -379,48 +163,122 @@ func ValidateRule(rule Rule) error {
 	}
 	return nil
 }
+
+type compiledCondition struct {
+	field         string
+	expected      string
+	isContains    bool
+	caseSensitive bool
+}
+type compiledBranch struct {
+	all []compiledCondition
+}
+type compiledRule struct {
+	any []compiledBranch
+}
+
+func compileCondition(c Condition) compiledCondition {
+	expected := c.Value
+	if !c.CaseSensitive {
+		expected = strings.ToLower(expected)
+	}
+	return compiledCondition{field: c.Field, expected: expected, isContains: c.Op == "contains", caseSensitive: c.CaseSensitive}
+}
+func compileRule(rule Rule) compiledRule {
+	branches := make([]compiledBranch, len(rule.Any))
+	for i, branch := range rule.Any {
+		conds := make([]compiledCondition, len(branch.All))
+		for j, c := range branch.All {
+			conds[j] = compileCondition(c)
+		}
+		branches[i] = compiledBranch{all: conds}
+	}
+	return compiledRule{any: branches}
+}
+func cloneRule(rule Rule) Rule {
+	out := Rule{Name: rule.Name}
+	if rule.Any != nil {
+		out.Any = make([]Branch, len(rule.Any))
+		for i, b := range rule.Any {
+			if b.All != nil {
+				out.Any[i].All = make([]Condition, len(b.All))
+				copy(out.Any[i].All, b.All)
+			}
+		}
+	}
+	return out
+}
+func eventScalar(e Event, field string) (string, bool) {
+	if e.scalars != nil {
+		v, ok := e.scalars[field]
+		return v, ok
+	}
+	raw, ok := e.Fields[field]
+	if !ok {
+		return "", false
+	}
+	v, _ := scalar(raw)
+	return v, true
+}
 func match(e Event, rule Rule) (string, []string) {
+	return matchCompiled(e, compileRule(rule), true)
+}
+func matchCompiled(e Event, rule compiledRule, needMissing bool) (string, []string) {
 	unknown := false
-	missing := map[string]bool{}
-	for _, branch := range rule.Any {
+	var missing map[string]bool
+	for _, branch := range rule.any {
 		branchUnknown, branchFalse := false, false
-		for _, c := range branch.All {
-			raw, ok := e.Fields[c.Field]
+		for _, c := range branch.all {
+			value, ok := eventScalar(e, c.field)
 			if !ok {
 				branchUnknown = true
-				missing[c.Field] = true
+				if needMissing {
+					if missing == nil {
+						missing = map[string]bool{}
+					}
+					missing[c.field] = true
+				}
 				continue
 			}
-			value, _ := scalar(raw)
-			expected := c.Value
-			if !c.CaseSensitive {
-				value = strings.ToLower(value)
-				expected = strings.ToLower(expected)
+			if !c.caseSensitive {
+				value = toLowerFast(value)
 			}
-			hit := value == expected
-			if c.Op == "contains" {
-				hit = strings.Contains(value, expected)
+			hit := value == c.expected
+			if c.isContains {
+				hit = strings.Contains(value, c.expected)
 			}
 			if !hit {
 				branchFalse = true
+				if !needMissing {
+					break
+				}
 			}
 		}
 		if !branchFalse && !branchUnknown {
-			return "match", []string{}
+			if needMissing {
+				return "match", []string{}
+			}
+			return "match", nil
 		}
 		if !branchFalse && branchUnknown {
 			unknown = true
 		}
 	}
-	list := make([]string, 0, len(missing))
-	for field := range missing {
-		list = append(list, field)
-	}
-	sort.Strings(list)
 	if unknown {
+		if !needMissing {
+			return "unknown", nil
+		}
+		list := make([]string, 0, len(missing))
+		for field := range missing {
+			list = append(list, field)
+		}
+		sort.Strings(list)
 		return "unknown", list
 	}
-	return "no_match", []string{}
+	if needMissing {
+		return "no_match", []string{}
+	}
+	return "no_match", nil
 }
 func ratio(n, d int) *float64 {
 	if d == 0 {
@@ -429,43 +287,57 @@ func ratio(n, d int) *float64 {
 	value := float64(n) / float64(d)
 	return &value
 }
-func summarize(events []Event, rule Rule, kind string, timestampsConfirmed bool) Metrics {
-	out := Metrics{}
-	totalDelay := float64(0)
-	for _, e := range events {
-		state, _ := match(e, rule)
-		if e.Label == "attack" {
-			switch state {
-			case "match":
-				out.TP++
-			case "no_match":
-				out.FN++
-			default:
-				out.UnknownAttack++
-			}
-		} else {
-			switch state {
-			case "match":
-				out.FP++
-			case "no_match":
-				out.TN++
-			default:
-				out.UnknownBenign++
-			}
+func detectionDelay(e Event, kind string) (float64, bool) {
+	if e.scalars != nil {
+		occ := e.occurredTime
+		at := e.baselineAlertTime
+		if kind == "candidate" {
+			at = e.candidateAlertTime
 		}
-		if timestampsConfirmed && e.Label == "attack" && state == "match" {
-			at := e.BaselineAlertAt
-			if kind == "candidate" {
-				at = e.CandidateAlertAt
-			}
-			if e.OccurredAt != "" && at != "" {
-				start, _ := time.Parse(time.RFC3339Nano, e.OccurredAt)
-				end, _ := time.Parse(time.RFC3339Nano, at)
-				totalDelay += end.Sub(start).Seconds()
-				out.TimedDetections++
-			}
+		if !occ.IsZero() && !at.IsZero() {
+			return at.Sub(occ).Seconds(), true
+		}
+		return 0, false
+	}
+	at := e.BaselineAlertAt
+	if kind == "candidate" {
+		at = e.CandidateAlertAt
+	}
+	if e.OccurredAt != "" && at != "" {
+		start, _ := time.Parse(time.RFC3339Nano, e.OccurredAt)
+		end, _ := time.Parse(time.RFC3339Nano, at)
+		return end.Sub(start).Seconds(), true
+	}
+	return 0, false
+}
+func recordMetric(out *Metrics, totalDelay *float64, e Event, state, kind string, timestampsConfirmed bool) {
+	if e.Label == "attack" {
+		switch state {
+		case "match":
+			out.TP++
+		case "no_match":
+			out.FN++
+		default:
+			out.UnknownAttack++
+		}
+	} else {
+		switch state {
+		case "match":
+			out.FP++
+		case "no_match":
+			out.TN++
+		default:
+			out.UnknownBenign++
 		}
 	}
+	if timestampsConfirmed && e.Label == "attack" && state == "match" {
+		if delay, ok := detectionDelay(e, kind); ok {
+			*totalDelay += delay
+			out.TimedDetections++
+		}
+	}
+}
+func finalizeMetrics(out *Metrics, totalDelay float64, total int, timestampsConfirmed bool) {
 	out.Precision = ratio(out.TP, out.TP+out.FP)
 	if out.UnknownAttack == 0 {
 		out.Recall = ratio(out.TP, out.TP+out.FN)
@@ -474,17 +346,58 @@ func summarize(events []Event, rule Rule, kind string, timestampsConfirmed bool)
 		out.FalsePositiveRate = ratio(out.FP, out.FP+out.TN)
 	}
 	if out.UnknownAttack+out.UnknownBenign == 0 {
-		out.Accuracy = ratio(out.TP+out.TN, len(events))
+		out.Accuracy = ratio(out.TP+out.TN, total)
 	}
 	// Partial timestamp samples must not masquerade as a full MTTD estimate.
 	if timestampsConfirmed && out.TP > 0 && out.TimedDetections == out.TP {
 		value := totalDelay / float64(out.TP)
 		out.MTTDSeconds = &value
 	}
-	return out
 }
-func compare(events []Event, baseline, candidate Rule, confirmed bool) Comparison {
-	return Comparison{Baseline: summarize(events, baseline, "baseline", confirmed), Candidate: summarize(events, candidate, "candidate", confirmed)}
+func compareCompiled(events []Event, baseline, candidate compiledRule, confirmed bool) Comparison {
+	var baseM, candM Metrics
+	var baseDelay, candDelay float64
+	for _, e := range events {
+		bState, _ := matchCompiled(e, baseline, false)
+		cState, _ := matchCompiled(e, candidate, false)
+		recordMetric(&baseM, &baseDelay, e, bState, "baseline", confirmed)
+		recordMetric(&candM, &candDelay, e, cState, "candidate", confirmed)
+	}
+	finalizeMetrics(&baseM, baseDelay, len(events), confirmed)
+	finalizeMetrics(&candM, candDelay, len(events), confirmed)
+	return Comparison{Baseline: baseM, Candidate: candM}
+}
+func evaluateHeldOut(events []Event, baseline, candidate compiledRule, confirmed bool) (Comparison, []Evidence, []Priority) {
+	var baseM, candM Metrics
+	var baseDelay, candDelay float64
+	evidence := make([]Evidence, 0, len(events))
+	var missingFieldsIDs, missedAttackIDs, falsePositiveIDs []string
+	for _, e := range events {
+		bState, _ := matchCompiled(e, baseline, false)
+		cState, missing := matchCompiled(e, candidate, true)
+		recordMetric(&baseM, &baseDelay, e, bState, "baseline", confirmed)
+		recordMetric(&candM, &candDelay, e, cState, "candidate", confirmed)
+		evidence = append(evidence, Evidence{EventID: e.EventID, Label: e.Label, Baseline: bState, Candidate: cState, MissingFields: missing})
+		if cState == "unknown" {
+			missingFieldsIDs = append(missingFieldsIDs, e.EventID)
+		} else if e.Label == "attack" && cState == "no_match" {
+			missedAttackIDs = append(missedAttackIDs, e.EventID)
+		} else if e.Label == "benign" && cState == "match" {
+			falsePositiveIDs = append(falsePositiveIDs, e.EventID)
+		}
+	}
+	finalizeMetrics(&baseM, baseDelay, len(events), confirmed)
+	finalizeMetrics(&candM, candDelay, len(events), confirmed)
+	priorities := []Priority{}
+	for _, p := range []struct {
+		kind string
+		ids  []string
+	}{{"missing_fields", missingFieldsIDs}, {"missed_attack", missedAttackIDs}, {"false_positive", falsePositiveIDs}} {
+		if len(p.ids) > 0 {
+			priorities = append(priorities, Priority{Kind: p.kind, EventIDs: p.ids})
+		}
+	}
+	return Comparison{Baseline: baseM, Candidate: candM}, evidence, priorities
 }
 func Evaluate(in Input) (*Result, error) {
 	if strings.TrimSpace(in.Scenario) == "" || utf8.RuneCountInString(in.Scenario) > 200 || utf8.RuneCountInString(in.Notes) > 4000 || in.FindingID < 0 || in.CaseID < 0 {
@@ -507,7 +420,8 @@ func Evaluate(in Input) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	ids, contents := map[string]bool{}, map[string]bool{}
+	ids := make(map[string]bool, len(tuning.Events))
+	contents := make(map[string]bool, len(tuning.Events))
 	for _, event := range tuning.Events {
 		ids[event.EventID] = true
 		contents[contentHash(event)] = true
@@ -517,25 +431,11 @@ func Evaluate(in Input) (*Result, error) {
 			return nil, invalid(locale.T("改善用と評価用のデータが重なっています: %s"), event.EventID)
 		}
 	}
-	out := &Result{Engine: EngineVersion, Scope: "offline_labeled_rule_evaluation", Tuning: tuning.Provenance, Evaluation: evaluation.Provenance, BaselineRuleSHA256: ruleHash(in.BaselineRule), CandidateRuleSHA256: ruleHash(in.CandidateRule), TuningComparison: compare(tuning.Events, in.BaselineRule, in.CandidateRule, in.TimestampProvenanceConfirmed), EvaluationComparison: compare(evaluation.Events, in.BaselineRule, in.CandidateRule, in.TimestampProvenanceConfirmed), Evidence: []Evidence{}, NextValidationPriorities: []Priority{}, Warnings: []string{"offline_only", "labels_supplied_by_uploader", "held_out_status_declared_by_uploader", "candidate_requires_independent_live_validation"}}
-	priorities := map[string][]string{"missed_attack": {}, "false_positive": {}, "missing_fields": {}}
-	for _, event := range evaluation.Events {
-		baseline, _ := match(event, in.BaselineRule)
-		candidate, missing := match(event, in.CandidateRule)
-		out.Evidence = append(out.Evidence, Evidence{EventID: event.EventID, Label: event.Label, Baseline: baseline, Candidate: candidate, MissingFields: missing})
-		if candidate == "unknown" {
-			priorities["missing_fields"] = append(priorities["missing_fields"], event.EventID)
-		} else if event.Label == "attack" && candidate == "no_match" {
-			priorities["missed_attack"] = append(priorities["missed_attack"], event.EventID)
-		} else if event.Label == "benign" && candidate == "match" {
-			priorities["false_positive"] = append(priorities["false_positive"], event.EventID)
-		}
-	}
-	for _, kind := range []string{"missing_fields", "missed_attack", "false_positive"} {
-		if len(priorities[kind]) > 0 {
-			out.NextValidationPriorities = append(out.NextValidationPriorities, Priority{Kind: kind, EventIDs: priorities[kind]})
-		}
-	}
+	compiledBaseline := compileRule(in.BaselineRule)
+	compiledCandidate := compileRule(in.CandidateRule)
+	tuningComp := compareCompiled(tuning.Events, compiledBaseline, compiledCandidate, in.TimestampProvenanceConfirmed)
+	evalComp, evidence, priorities := evaluateHeldOut(evaluation.Events, compiledBaseline, compiledCandidate, in.TimestampProvenanceConfirmed)
+	out := &Result{Engine: EngineVersion, Scope: "offline_labeled_rule_evaluation", Tuning: tuning.Provenance, Evaluation: evaluation.Provenance, BaselineRuleSHA256: ruleHash(in.BaselineRule), CandidateRuleSHA256: ruleHash(in.CandidateRule), TuningComparison: tuningComp, EvaluationComparison: evalComp, Evidence: evidence, NextValidationPriorities: priorities, Warnings: []string{"offline_only", "labels_supplied_by_uploader", "held_out_status_declared_by_uploader", "candidate_requires_independent_live_validation"}}
 	if evaluation.Provenance.Attacks == 0 || evaluation.Provenance.Benign == 0 {
 		out.Warnings = append(out.Warnings, "evaluation_missing_attack_or_benign_class")
 	}
@@ -559,14 +459,13 @@ func Suggest(tuningLogs string, baseline Rule) (*Suggestion, error) {
 	if err != nil {
 		return nil, err
 	}
-	raw, _ := json.Marshal(baseline)
-	var candidate Rule
-	_ = json.Unmarshal(raw, &candidate)
+	candidate := cloneRule(baseline)
+	compiledCandidate := compileRule(candidate)
 	out := &Suggestion{CandidateRule: candidate, Tuning: tuning.Provenance, AddedConditions: []Condition{}, UnresolvedEventIDs: []string{}, Warnings: []string{"tuning_only", "exact_value_proposals_can_overfit", "review_candidate_before_held_out_evaluation"}}
 	if tuning.Provenance.Benign == 0 {
 		out.Warnings = append(out.Warnings, "tuning_has_no_benign_controls")
 		for _, event := range tuning.Events {
-			state, _ := match(event, baseline)
+			state, _ := matchCompiled(event, compiledCandidate, false)
 			if event.Label == "attack" && state != "match" {
 				out.UnresolvedEventIDs = append(out.UnresolvedEventIDs, event.EventID)
 			}
@@ -579,8 +478,7 @@ func Suggest(tuningLogs string, baseline Rule) (*Suggestion, error) {
 		if event.Label != "benign" {
 			continue
 		}
-		for field, raw := range event.Fields {
-			value, _ := scalar(raw)
+		for field, value := range event.scalars {
 			if controlValues[field] == nil {
 				controlValues[field] = map[string]bool{}
 			}
@@ -589,17 +487,20 @@ func Suggest(tuningLogs string, baseline Rule) (*Suggestion, error) {
 		}
 	}
 	for _, event := range tuning.Events {
-		state, _ := match(event, out.CandidateRule)
-		if event.Label != "attack" || state == "match" {
+		if event.Label != "attack" {
+			continue
+		}
+		state, _ := matchCompiled(event, compiledCandidate, false)
+		if state == "match" {
 			continue
 		}
 		if len(out.CandidateRule.Any) >= MaxBranches || len(out.AddedConditions) >= 8 {
 			out.UnresolvedEventIDs = append(out.UnresolvedEventIDs, event.EventID)
 			continue
 		}
-		fields := make([]string, 0, len(event.Fields))
-		for field := range event.Fields {
-			lower := strings.ToLower(field)
+		fields := make([]string, 0, len(event.scalars))
+		for field := range event.scalars {
+			lower := toLowerFast(field)
 			if lower == "label" || lower == "event_id" || strings.Contains(lower, "timestamp") || strings.HasSuffix(lower, "_id") || lower == "id" {
 				continue
 			}
@@ -608,7 +509,7 @@ func Suggest(tuningLogs string, baseline Rule) (*Suggestion, error) {
 		sort.Strings(fields)
 		added := false
 		for _, field := range fields {
-			value, _ := scalar(event.Fields[field])
+			value := event.scalars[field]
 			if value == "" || len(value) > 1024 {
 				continue
 			}
@@ -618,6 +519,7 @@ func Suggest(tuningLogs string, baseline Rule) (*Suggestion, error) {
 			safe := controlPresence[field] == tuning.Provenance.Benign && !controlValues[field][value]
 			if safe && len(out.CandidateRule.Any) < MaxBranches && len(out.AddedConditions) < 8 {
 				out.CandidateRule.Any = append(out.CandidateRule.Any, Branch{All: []Condition{condition}})
+				compiledCandidate.any = append(compiledCandidate.any, compiledBranch{all: []compiledCondition{compileCondition(condition)}})
 				out.AddedConditions = append(out.AddedConditions, condition)
 				added = true
 				break
@@ -633,9 +535,6 @@ func Suggest(tuningLogs string, baseline Rule) (*Suggestion, error) {
 			out.CandidateRule.Name = string([]rune(out.CandidateRule.Name)[:110])
 		}
 		out.CandidateRule.Name += " candidate"
-	}
-	if tuning.Provenance.Benign == 0 {
-		out.Warnings = append(out.Warnings, "tuning_has_no_benign_controls")
 	}
 	return out, nil
 }

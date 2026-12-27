@@ -616,11 +616,18 @@ func (s *Server) syncTaskLLMState(pt *db.Task) {
 		return
 	}
 	id := fmt.Sprintf("%d", pt.ID)
+	var woken *Task
 	s.m.mu.Lock()
 	if task := s.m.tasks[id]; task != nil {
 		task.setLLMState(pt.LLMProfileID, pt.ActiveLLMProfileID, pt.LLMProfileIDs, pt.LLMChainRevision, pt.LLMFailoverState, pt.LLMFailoverReason)
+		if pt.ActiveLLMProfileID != nil {
+			woken = task
+		}
 	}
 	s.m.mu.Unlock()
+	if woken != nil {
+		woken.wakeWorkers()
+	}
 }
 
 func (s *Server) emitTaskLLMTransition(t *Task, transition db.TaskLLMTransition, cause error) {
