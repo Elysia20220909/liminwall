@@ -2,10 +2,12 @@ package secretbox
 
 import (
 	"bytes"
+	"crypto/cipher"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"math"
 	"strings"
 	"testing"
 )
@@ -339,3 +341,119 @@ func TestSealedFormatV2DomainSeparationAndDeterminism(t *testing.T) {
 }
 
 var knownAnswerDigest = []string{"20f7b77a", "102d7095", "3841ab23", "edb474d2", "de92ed3d", "23b30156", "518d706d", "dddd5bc2"}
+
+type overflowMetaAEAD struct {
+	nonceSize int
+	overhead  int
+}
+
+var _ cipher.AEAD = overflowMetaAEAD{}
+
+func (a overflowMetaAEAD) NonceSize() int { return a.nonceSize }
+func (a overflowMetaAEAD) Overhead() int  { return a.overhead }
+func (a overflowMetaAEAD) Seal(dst, nonce, plaintext, additionalData []byte) []byte {
+	return append(dst, plaintext...)
+}
+func (a overflowMetaAEAD) Open(dst, nonce, ciphertext, additionalData []byte) ([]byte, error) {
+	return nil, ErrOpen
+}
+
+// Invariant: Seal must fail closed with ErrTooLarge (without panicking or wrapping
+// allocation capacities) when nonce + len(plaintext) + overhead or base64 encoding
+// length overflows int, and errors must not carry the plaintext.
+func TestSealRejectsAllocationSizeOverflow(t *testing.T) {
+	cases := []struct {
+		name      string
+		nonceSize int
+		overhead  int
+		plain     []byte
+	}{
+		{
+			name:      "raw slice cap overflow",
+			nonceSize: 12,
+			overhead:  math.MaxInt - 15,
+			plain:     []byte("secret-overflow-probe"),
+		},
+		{
+			name:      "base64 encoded length overflow",
+			nonceSize: 12,
+			overhead:  ((math.MaxInt - len(PrefixV2)) / 4 * 3) - 10,
+			plain:     []byte("secret-encodedlen-probe"),
+		},
+		{
+			name:      "negative nonce metadata fails closed",
+			nonceSize: -1,
+			overhead:  16,
+			plain:     []byte("probe-negative-nonce-payload"),
+		},
+		{
+			name:      "negative overhead metadata fails closed",
+			nonceSize: 12,
+			overhead:  -1,
+			plain:     []byte("probe-negative-overhead-payload"),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			b := &Box{
+				aeadV2: overflowMetaAEAD{nonceSize: tc.nonceSize, overhead: tc.overhead},
+				aeadV1: overflowMetaAEAD{nonceSize: 12, overhead: 16},
+			}
+			out, err := b.Seal(tc.plain, nil)
+			if !errors.Is(err, ErrTooLarge) || out != "" {
+				t.Fatalf("Seal(%s) = (%q, %v), want empty string and ErrTooLarge", tc.name, out, err)
+			}
+			if strings.Contains(err.Error(), string(tc.plain)) {
+				t.Fatalf("ErrTooLarge leaked plaintext: %q", err.Error())
+			}
+		})
+	}
+}
+
+func TestMaxPlaintextBoundPreventsSliceAndBase64Overflow(t *testing.T) {
+	max32 := maxPlaintextLenFor(math.MaxInt32, len(PrefixV2), 12, 16)
+	if max32 <= 0 {
+		t.Fatalf("maxPlaintextLenFor(MaxInt32) = %d, want > 0", max32)
+	}
+	raw32 := 12 + max32 + 16
+	enc32 := base64.RawURLEncoding.EncodedLen(raw32)
+	if raw32 > math.MaxInt32 || enc32 > math.MaxInt32-len(PrefixV2) {
+		t.Fatalf("32-bit bound exceeded MaxInt32: raw=%d enc=%d prefix=%d", raw32, enc32, len(PrefixV2))
+	}
+	// At max32 + 1, raw32+1=1610612731 -> EncodedLen = 2147483642 -> +7 = 2147483649 > MaxInt32!
+	overflowRaw := 12 + (max32 + 1) + 16
+	overflowDst := int64(len(PrefixV2)) + int64(base64.RawURLEncoding.EncodedLen(overflowRaw))
+	if overflowDst <= math.MaxInt32 {
+		t.Fatalf("expected max32+1 to cross MaxInt32 boundary, got dst=%d", overflowDst)
+	}
+
+	if got := maxPlaintextLenFor(math.MaxInt, len(PrefixV2), 12, 16); int64(got) != maxGCMPlaintextBytes {
+		t.Fatalf("64-bit bound = %d, want RFC 5116 limit %d", got, maxGCMPlaintextBytes)
+	}
+	if got := maxPlaintextLenFor(math.MaxInt, len(PrefixV2), 12, math.MaxInt); got != -1 {
+		t.Fatalf("overflow overhead should yield -1, got %d", got)
+	}
+}
+
+// TestSealPrefixedRejectsExpandedAEADOutput ensures sealPrefixed fails closed even if
+// an AEAD produces output larger than rawCap + base64 budget.
+func TestSealPrefixedRejectsExpandedAEADOutput(t *testing.T) {
+	b := &Box{
+		aeadV2: overflowMetaAEAD{nonceSize: 12, overhead: 16},
+		aeadV1: overflowMetaAEAD{nonceSize: 12, overhead: 16},
+	}
+	raw := make([]byte, 12, 32)
+	// maxInt=16 with PrefixV2 (len 7) allows at most maxOut=(9/4)*3=6 bytes, so len(out)=12 must fail closed.
+	out, err := sealPrefixedWithLimit(
+		16,
+		b.aeadV2,
+		PrefixV2,
+		raw,
+		raw,
+		nil,
+		nil,
+	)
+	if !errors.Is(err, ErrTooLarge) || out != "" {
+		t.Fatalf("sealPrefixed huge prefix = (%q, %v), want empty and ErrTooLarge", out, err)
+	}
+}
