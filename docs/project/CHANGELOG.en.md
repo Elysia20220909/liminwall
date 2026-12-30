@@ -18,6 +18,7 @@ This document tracks changes in **Liminwall** (formerly Kurogaki), following [Ke
 ### Fixed
 
 - **Fixed `update.sh` missing a container that already uses the key volume (PR #21):** When the container's list of mount destinations was too long to fit in a pipe buffer (usually 64 KiB on Linux), the script decided that the container did not use the key volume even though `/app/keys` was in the list. The cause was `printf ... | grep -qx` under `set -o pipefail`; the list is now passed as a here-string. Nothing changes for ordinary setups with a handful of mounts.
+- **Fixed a crash that could stop the server when a log page was closed:** If a page closed while a log line was being delivered to it, the server sent on a closed channel, which could stop the whole process. Closing a page now only removes it from the subscribers and leaves the channel open.
 
 ### Security
 
