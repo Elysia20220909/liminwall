@@ -291,9 +291,6 @@ func EncryptStream(dst io.Writer, src io.Reader, pub *PublicKey, chunkSize int) 
 			return err
 		}
 		frameLen := chunkHeaderLen + len(ct)
-		if frameLen > len(frameBuf) {
-			frameBuf = make([]byte, frameLen)
-		}
 		binary.BigEndian.PutUint32(frameBuf[0:4], uint32(len(ct)))
 		frameBuf[4] = flags
 		copy(frameBuf[chunkHeaderLen:frameLen], ct)

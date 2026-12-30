@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/norma/llm"
+	"github.com/Elysia20220909/liminwall/internal/ai/llmpool"
 	"github.com/Elysia20220909/liminwall/internal/core/db"
 )
 
@@ -183,6 +184,23 @@ func TestCompactorFoldBlocksBoundedParallelAndSupersedeOrder(t *testing.T) {
 	}
 	if len(st.events) == 0 || st.events[0] != "supersede" {
 		t.Fatalf("§5.1 violation: stale digests must be superseded before AddDigest; events=%v", st.events)
+	}
+}
+
+// Every task shares one breaker per LLM profile. If a single round of parallel
+// folds reaches its threshold, one short provider hiccup during background
+// compaction takes the profile away from all tasks.
+func TestCompactorParallelFoldsStayBelowBreakerThreshold(t *testing.T) {
+	health := llmpool.NewRegistry(nil, nil)
+	threshold := 1
+	for !health.Trip(1, "status 429", false) {
+		threshold++
+		if threshold > 100 {
+			t.Fatal("the breaker never opened on transient failures")
+		}
+	}
+	if got := NewCompactor(nil, "test-model").foldConcurrency(); got >= threshold {
+		t.Fatalf("compactor folds %d blocks at once, want fewer than the %d failures that open the breaker", got, threshold)
 	}
 }
 

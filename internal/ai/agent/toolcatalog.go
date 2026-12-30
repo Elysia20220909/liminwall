@@ -137,13 +137,10 @@ func (o *overriddenTool) Call(ctx context.Context, in json.RawMessage, tc *actoo
 	return o.CoreTool.Call(ctx, injectPreparedDefaults(in, o.defaults), tc)
 }
 
-// injectDefaults fills scalar parameter defaults declared in the (possibly edited)
-// schema into the input JSON whenever the model omitted the field or left it empty/
-// null. Structure (names/types/required) is untouched — only缺省值 are merged in.
-func injectDefaults(in json.RawMessage, schema map[string]any) json.RawMessage {
-	return injectPreparedDefaults(in, scalarDefaults(schema))
-}
-
+// injectPreparedDefaults fills the scalar parameter defaults declared in the
+// (possibly edited) schema into the input JSON whenever the model omitted the field
+// or left it empty/null. Structure (names/types/required) is untouched — only缺省值
+// are merged in.
 func injectPreparedDefaults(in json.RawMessage, defs map[string]json.RawMessage) json.RawMessage {
 	if len(defs) == 0 {
 		return in

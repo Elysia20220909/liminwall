@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"math"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -427,8 +428,13 @@ func TestMaxPlaintextBoundPreventsSliceAndBase64Overflow(t *testing.T) {
 		t.Fatalf("expected max32+1 to cross MaxInt32 boundary, got dst=%d", overflowDst)
 	}
 
-	if got := maxPlaintextLenFor(math.MaxInt, len(PrefixV2), 12, 16); int64(got) != maxGCMPlaintextBytes {
-		t.Fatalf("64-bit bound = %d, want RFC 5116 limit %d", got, maxGCMPlaintextBytes)
+	// The RFC 5116 limit does not fit a 32-bit int; there the allocation bound is the lower one.
+	want := maxGCMPlaintextBytes
+	if strconv.IntSize == 32 {
+		want = int64(max32)
+	}
+	if got := maxPlaintextLenFor(math.MaxInt, len(PrefixV2), 12, 16); int64(got) != want {
+		t.Fatalf("%d-bit bound = %d, want %d", strconv.IntSize, got, want)
 	}
 	if got := maxPlaintextLenFor(math.MaxInt, len(PrefixV2), 12, math.MaxInt); got != -1 {
 		t.Fatalf("overflow overhead should yield -1, got %d", got)

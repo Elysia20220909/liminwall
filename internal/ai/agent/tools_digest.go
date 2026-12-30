@@ -80,11 +80,23 @@ func coldDigestsRecent(store *db.ExplorationStore, cap int) (shown []map[string]
 // store has no digests.
 func hiddenMembersFor(store *db.ExplorationStore) func(int64) bool {
 	covered, err := store.CoveredMembers()
-	if err != nil || len(covered) == 0 {
+	if err != nil {
+		return func(int64) bool { return false }
+	}
+	return hiddenMembers(store, covered)
+}
+
+// hiddenMembers is the folding rule every overview shares: a covered member is
+// hidden only while it is still cold. One that became hot again (a new intent
+// derived from it) must reappear in this very render (§6 revival check). The hot
+// set is computed from the whole graph, so it is only loaded when something is
+// covered; if that load fails, covered members stay folded.
+func hiddenMembers(src coldGraphSource, covered map[int64]int64) func(int64) bool {
+	if len(covered) == 0 {
 		return func(int64) bool { return false }
 	}
 	var hot map[int64]bool
-	if cg, _, err := loadColdGraph(store); err == nil {
+	if cg, _, err := loadColdGraph(src); err == nil {
 		hot = cg.hotSet()
 	}
 	return func(id int64) bool { _, c := covered[id]; return c && !hot[id] }
