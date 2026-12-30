@@ -168,22 +168,17 @@ type Interceptor struct {
 	prefilter    *rulesetPrefilter // cross-rule batch prefilter compiled alongside cached
 	enabledTools map[string]bool   // nil means not loaded yet
 	pending      *pendingManager
-	reviewer     Reviewer // nil = LLM fallback judge not wired
-	reviewerPtr  atomic.Pointer[Reviewer]
-	judgeCfg     atomic.Pointer[JudgeConfig]
+	reviewerPtr  atomic.Pointer[Reviewer]        // nil = LLM fallback judge not wired
+	judgeCfg     atomic.Pointer[judgeCacheEntry] // nil = not used yet
 }
 
 // SetReviewer installs the LLM fallback judge callback. Passing nil disables it.
 func (i *Interceptor) SetReviewer(r Reviewer) {
-	i.mu.Lock()
-	i.reviewer = r
 	if r == nil {
 		i.reviewerPtr.Store(nil)
-	} else {
-		p := r
-		i.reviewerPtr.Store(&p)
+		return
 	}
-	i.mu.Unlock()
+	i.reviewerPtr.Store(&r)
 }
 
 // defaultEnabledTools is the hard-coded set of tools that enter the intercept
@@ -209,7 +204,7 @@ func (i *Interceptor) Invalidate() {
 	i.prefilter = nil
 	i.enabledTools = nil
 	i.mu.Unlock()
-	i.judgeCfg.Store(nil)
+	i.dropJudgeConfig()
 }
 
 // loadLocked fills both caches. It fails closed: what it cannot read or compile is an error (the
@@ -422,9 +417,12 @@ func (i *Interceptor) GetJudgeConfig() JudgeConfig { return i.judgeConfig() }
 // SetJudgeConfig persists the judge configuration. An empty Prompt clears the
 // override (the built-in template is used again).
 func (i *Interceptor) SetJudgeConfig(c JudgeConfig) (err error) {
+	// What the database holds is what is in use, also after a save that stored only some of the
+	// settings or overlapped with another one. So read it back instead of caching c.
 	defer func() {
-		if err != nil {
-			i.judgeCfg.Store(nil)
+		i.dropJudgeConfig()
+		if err == nil {
+			i.judgeConfig() // load now, so that the next tool call does not have to
 		}
 	}()
 	if err = i.db.SetBool(settingJudgeEnabled, c.Enabled); err != nil {
@@ -451,12 +449,7 @@ func (i *Interceptor) SetJudgeConfig(c JudgeConfig) (err error) {
 	if err = i.db.SetSetting(settingJudgeAskTimeoutSecs, strconv.Itoa(c.AskTimeoutSeconds)); err != nil {
 		return err
 	}
-	if err = i.db.SetSetting(settingJudgeAskTimeoutAction, c.AskTimeoutAction); err != nil {
-		return err
-	}
-	norm := normalizeJudgeConfig(c)
-	i.judgeCfg.Store(&norm)
-	return nil
+	return i.db.SetSetting(settingJudgeAskTimeoutAction, c.AskTimeoutAction)
 }
 
 // Judge runs the LLM fallback judge for a tool call that matched no rule. It

@@ -13,7 +13,6 @@
 package guard
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"regexp"
@@ -98,7 +97,7 @@ func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 		return g.block(ev.ToolName, systemBlockMessage(reason), "")
 	}
 	g.record(ev.ToolName, "allow", "", cmd)
-	if bytes.Equal(input, ev.Input) {
+	if string(input) == string(ev.Input) {
 		return g.applyIntercept(ctx, ev)
 	}
 	// 遮断ルールにも、ツールが実際に開くパスを見せる。

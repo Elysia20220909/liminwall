@@ -128,6 +128,20 @@ func testInterceptor(rules []compiledRule) *Interceptor {
 	return &Interceptor{cached: rules, enabledTools: map[string]bool{"Bash": true, "Write": true}, pending: newPendingManager()}
 }
 
+// These rules span JSON punctuation and a character that json.Marshal escapes, so they match only
+// the whole input written without those escapes: not the raw text, and not a single value.
+func TestMatchSeesWholeInputWithoutHTMLEscapes(t *testing.T) {
+	for _, tc := range []struct{ pattern, input string }{
+		{`(?i)"a":"<script>`, `{"a":"\u003cscript\u003e"}`},
+		{`(?i)"command":"&& rm`, `{"command":"\u0026\u0026 rm -rf /"}`},
+	} {
+		ic := testInterceptor([]compiledRule{inputRegexRule(tc.pattern)})
+		if _, matched := ic.Match("Bash", []byte(tc.input)); !matched {
+			t.Errorf("rule %q does not match %s", tc.pattern, tc.input)
+		}
+	}
+}
+
 // matchCorpus is tool input that hits, nearly hits and misses the rules above.
 func matchCorpus() []string {
 	u := string(rune(92)) + "u00"
