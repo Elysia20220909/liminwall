@@ -84,7 +84,10 @@ func TestThreeWayEntitiesAndWin1252ExactMatch(t *testing.T) {
 	for i, ent := range entities {
 		fmt.Fprintf(&b, "[%d:%s]\r\n", i, ent)
 	}
-	b.WriteString(`</p><a href="/q?a=1&b=2&page=3&copy=4&reg=5&amp=6&lt=7&a1=8&amp;z=9">q</a></body></html>`)
+	b.WriteString(`</p><a href="/q?a=1&b=2&amp;page=3&amp;copy=4&amp;reg=5&amp;amp=6&amp;lt=7&amp;a1=8&amp;z=9">q</a>`)
+	// A script with an empty src is an inline script, so its endpoints are listed.
+	b.WriteString(`<script src="">fetch("/api/empty-src")</script>`)
+	b.WriteString("<script\rsrc>fetch(\"/api/bare-src\")</script></body></html>")
 	raw := []byte(b.String())
 
 	domMD, domRecon := parseHTMLAndReconDOM(raw, true)

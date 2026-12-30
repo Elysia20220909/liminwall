@@ -357,7 +357,9 @@ macro_rules! parse_html_body_impl {
                         find_tag_end_only($src, after)?.0
                     };
                     if $extract_recon && is_script {
-                        if let Some(s) = $decode_attr($src, sp1, $has_amp)? {
+                        if let Some(s) =
+                            $decode_attr($src, sp1, $has_amp)?.filter(|s| !s.is_empty())
+                        {
                             recon.record_script_src(s);
                         } else {
                             let body = &$src[body_start..close_pos];

@@ -1,9 +1,10 @@
 //! RECON section accumulator for the zero-DOM streaming HTML parser.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::io::Write;
 
-use super::html_helpers::{append_one_line, assemble_recon, FxHashSet};
+use super::html_helpers::{append_one_line, assemble_recon};
 
 pub(super) struct ReconState<'a> {
     comments_buf: Vec<u8>,
@@ -12,9 +13,11 @@ pub(super) struct ReconState<'a> {
     forms_buf: Vec<u8>,
     metas_buf: Vec<u8>,
     links_buf: Vec<u8>,
-    seen_script: FxHashSet<Cow<'a, [u8]>>,
-    seen_endpoint: FxHashSet<&'a [u8]>,
-    seen_link: FxHashSet<Cow<'a, [u8]>>,
+    // The page chooses these values, so the sets keep std's randomly seeded hash. With a
+    // predictable one, a page could make every insert compare against the whole set.
+    seen_script: HashSet<Cow<'a, [u8]>>,
+    seen_endpoint: HashSet<&'a [u8]>,
+    seen_link: HashSet<Cow<'a, [u8]>>,
     unique_link_count: usize,
     pub(super) in_form: bool,
     form_first_input: bool,
@@ -25,9 +28,9 @@ impl<'a> ReconState<'a> {
     pub(super) fn new(src_len: usize, enabled: bool) -> Self {
         let seen_link = if enabled {
             let cap = (src_len / 256).clamp(64, 4096);
-            FxHashSet::with_capacity_and_hasher(cap, Default::default())
+            HashSet::with_capacity(cap)
         } else {
-            FxHashSet::default()
+            HashSet::new()
         };
         let forms_cap = if enabled && src_len >= 16384 {
             (src_len / 8).min(65536)
@@ -41,8 +44,8 @@ impl<'a> ReconState<'a> {
             forms_buf: Vec::with_capacity(forms_cap),
             metas_buf: Vec::new(),
             links_buf: Vec::new(),
-            seen_script: FxHashSet::default(),
-            seen_endpoint: FxHashSet::default(),
+            seen_script: HashSet::new(),
+            seen_endpoint: HashSet::new(),
             seen_link,
             unique_link_count: 0,
             in_form: false,
@@ -254,5 +257,44 @@ impl<'a> ReconState<'a> {
             &self.metas_buf,
             &self.links_buf,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::hash::BuildHasher;
+
+    /// Distinct 16-byte values that a fixed rotate-xor-multiply hash maps to one result:
+    /// for any first word, the second word is solved for the same output.
+    fn crafted_values(n: u64) -> Vec<[u8; 16]> {
+        const K: u64 = 0x517cc1b727220a95;
+        let mut inverse = K;
+        for _ in 0..6 {
+            inverse = inverse.wrapping_mul(2u64.wrapping_sub(K.wrapping_mul(inverse)));
+        }
+        let seed = 16u64.wrapping_mul(K).rotate_left(5);
+        (0..n)
+            .map(|first| {
+                let second = (seed ^ first).wrapping_mul(K).rotate_left(5) ^ inverse;
+                let mut value = [0u8; 16];
+                value[..8].copy_from_slice(&first.to_le_bytes());
+                value[8..].copy_from_slice(&second.to_le_bytes());
+                value
+            })
+            .collect()
+    }
+
+    #[test]
+    fn crafted_page_values_do_not_share_a_hash() {
+        fn distinct_hashes(hasher: &impl BuildHasher, values: &[[u8; 16]]) -> usize {
+            let hashes: HashSet<u64> = values.iter().map(|v| hasher.hash_one(&v[..])).collect();
+            hashes.len()
+        }
+        let state = ReconState::new(0, true);
+        let values = crafted_values(1000);
+        assert_eq!(distinct_hashes(state.seen_link.hasher(), &values), 1000);
+        assert_eq!(distinct_hashes(state.seen_script.hasher(), &values), 1000);
+        assert_eq!(distinct_hashes(state.seen_endpoint.hasher(), &values), 1000);
     }
 }

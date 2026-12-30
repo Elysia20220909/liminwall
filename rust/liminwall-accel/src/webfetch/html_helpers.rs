@@ -1,56 +1,7 @@
 use std::borrow::Cow;
-use std::collections::HashSet;
-use std::hash::{BuildHasherDefault, Hasher};
 
 use super::entities::decode_entities_with_amp;
 use super::tags::RawAttrSpan;
-
-/// Fast zero-dependency multiplicative hasher (FxHash) for short byte slices.
-#[derive(Default)]
-pub(super) struct FxHasher {
-    hash: u64,
-}
-
-impl Hasher for FxHasher {
-    #[inline(always)]
-    fn finish(&self) -> u64 {
-        self.hash ^ (self.hash >> 32)
-    }
-
-    #[inline(always)]
-    fn write(&mut self, mut bytes: &[u8]) {
-        const K: u64 = 0x517cc1b727220a95;
-        let mut h = self.hash;
-        while bytes.len() >= 8 {
-            let chunk = u64::from_le_bytes(bytes[..8].try_into().unwrap());
-            h = (h.rotate_left(5) ^ chunk).wrapping_mul(K);
-            bytes = &bytes[8..];
-        }
-        if bytes.len() >= 4 {
-            let chunk = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as u64;
-            h = (h.rotate_left(5) ^ chunk).wrapping_mul(K);
-            bytes = &bytes[4..];
-        }
-        for &b in bytes {
-            h = (h.rotate_left(5) ^ (b as u64)).wrapping_mul(K);
-        }
-        self.hash = h;
-    }
-
-    #[inline(always)]
-    fn write_usize(&mut self, i: usize) {
-        const K: u64 = 0x517cc1b727220a95;
-        self.hash = (self.hash.rotate_left(5) ^ (i as u64)).wrapping_mul(K);
-    }
-
-    #[inline(always)]
-    fn write_u8(&mut self, i: u8) {
-        const K: u64 = 0x517cc1b727220a95;
-        self.hash = (self.hash.rotate_left(5) ^ (i as u64)).wrapping_mul(K);
-    }
-}
-
-pub(super) type FxHashSet<T> = HashSet<T, BuildHasherDefault<FxHasher>>;
 
 pub(super) fn assemble_recon(
     comments: &[u8],

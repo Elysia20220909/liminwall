@@ -1,10 +1,13 @@
 package webfetch
 
 import (
+	"encoding/binary"
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestStreamingDispatchMatchesDOMOnAllFixtures(t *testing.T) {
@@ -71,7 +74,7 @@ func FuzzStreamingDispatchMatchesDOM(f *testing.F) {
 }
 
 // generateRealWorldHTML builds deterministic real-world HTML documents combining CRLF/CR/LF,
-// query-string URLs (?a=1&b=2&page=3), numeric & named entities, multi-attribute & duplicate-attr
+// query-string URLs (?a=1&b=2&amp;page=3), numeric & named entities, multi-attribute & duplicate-attr
 // tags, 24-byte custom tags, and >100 links with duplicates.
 func generateRealWorldHTML(rng *rand.Rand, linkCount int) string {
 	nls := []string{"\n", "\r\n", "\r"}
@@ -91,7 +94,7 @@ func generateRealWorldHTML(rng *rand.Rand, linkCount int) string {
 	b.WriteString(`<meta charset="utf-8">`)
 	b.WriteString(`<meta data-x="1" NAME="description" name="ignored-dup" CONTENT="Hello   world ` + nl() + ` &amp; more">`)
 	b.WriteString(`<meta property="og:title" content="OG ` + entities[rng.IntN(len(entities))] + ` title">`)
-	b.WriteString(`<script src="/static/app.js?v=1&mode=prod&copy=2"></script>`)
+	b.WriteString(`<script src="/static/app.js?v=1&amp;mode=prod&amp;copy=2"></script>`)
 	b.WriteString(`</head><body>`)
 	b.WriteString("<!-- build " + nl() + " info 42 -->")
 	b.WriteString(`<custom-element-name-24b data-a="1" class="wrap">` + nl())
@@ -102,7 +105,7 @@ func generateRealWorldHTML(rng *rand.Rand, linkCount int) string {
 		b.WriteString(fmt.Sprintf(`<section id="s%d" data-z="x" class="sec"><h2>Sec %d %s</h2>`, s, s, e1))
 		b.WriteString(fmt.Sprintf(`<p class="lead">Text %s & 100%% %s <b>bold</b> <i>em</i> <code>x &lt; y</code>`+nl()+`next line</p>`, e1, e2))
 		b.WriteString(fmt.Sprintf(`<img class="pic" alt="pic %d &amp; ok" data-lazy="1" src="/img/%d.png?w=10&h=20" src="/dup.png">`, s, s))
-		b.WriteString(fmt.Sprintf(`<form id="f%d" data-csrf="y" Method="pOsT" method="get" Action="/submit?step=%d&mode=fast&amp;ok=1" action="/dup">`, s, s))
+		b.WriteString(fmt.Sprintf(`<form id="f%d" data-csrf="y" Method="pOsT" method="get" Action="/submit?step=%d&amp;mode=fast&amp;ok=1" action="/dup">`, s, s))
 		b.WriteString(`<input class="in" name="user" name="dup" data-k="v" TYPE="text" type="email">`)
 		b.WriteString(`<input data-h="1" type="hidden" name="tok" value="v1  ` + nl() + `  v2 &amp; tok" value="ignored">`)
 		b.WriteString(`<select name="role" data-s="1"><option>a</option></select><textarea name="bio">raw <0> text</textarea></form>`)
@@ -116,7 +119,7 @@ func generateRealWorldHTML(rng *rand.Rand, linkCount int) string {
 		if i > 10 && rng.IntN(3) == 0 {
 			id = rng.IntN(i) // inject duplicates both before and after the 100-link cap
 		}
-		href := fmt.Sprintf(`/items/%d?a=1&b=%d&page=2&copy=1&amp;ref=top`, id, id%7)
+		href := fmt.Sprintf(`/items/%d?a=1&b=%d&amp;page=2&amp;copy=1&amp;ref=top`, id, id%7)
 		if rng.IntN(2) == 0 {
 			b.WriteString(fmt.Sprintf(`<li><a data-i="%d" class="lnk" HREF="%s" href="/dup-ignored"> Item %d <b>#</b> </a></li>`+nl(), i, href, id))
 		} else {
@@ -147,7 +150,7 @@ func TestStreamingEntitiesMatchDOM(t *testing.T) {
 	for i, ent := range entities {
 		fmt.Fprintf(&b, "[%d:%s] ", i, ent)
 	}
-	b.WriteString(`</p><a href="/q?a=1&b=2&page=3&copy=4&reg=5&amp=6&lt=7&a1=8&amp;z=9">q</a></body></html>`)
+	b.WriteString(`</p><a href="/q?a=1&b=2&amp;page=3&amp;copy=4&amp;reg=5&amp;amp=6&amp;lt=7&amp;a1=8&amp;z=9">q</a></body></html>`)
 	raw := []byte(b.String())
 
 	wantMD, wantRecon := parseHTMLAndReconDOM(raw, true)
@@ -181,5 +184,124 @@ func TestPBTStreamingMatchesDOMRealWorldHTML(t *testing.T) {
 				t.Fatalf("iter %d (recon=%v): Recon mismatch\n got: %.300q\nwant: %.300q", iter, withRecon, gotRecon, wantRecon)
 			}
 		}
+	}
+}
+
+func TestStreamingHiddenInputKeepsDecodedName(t *testing.T) {
+	src := []byte(`<form method="post" action="/s"><input type="hidden" name="user&#91;role&#93;" value="a&amp;b"></form>`)
+	_, wantRecon := parseHTMLAndReconDOM(src, true)
+	_, gotRecon, ok := parseHTMLAndReconStreamingGo(src, true)
+	if !ok {
+		t.Fatal("Pure-Go streaming unexpectedly fell back to DOM")
+	}
+	if gotRecon != wantRecon {
+		t.Fatalf("hidden input recorded differently\n got: %q\nwant: %q", gotRecon, wantRecon)
+	}
+}
+
+// Streaming and DOM read these constructs differently, so a page that has one of them next to an
+// unescaped query-string '&' must not start streaming.
+func TestDispatchMatchesDOMOnPagesWithUnescapedQueryAmpersand(t *testing.T) {
+	const link = `<p><a href="/search?q=a&page=2">next</a></p>`
+	for _, tc := range []struct{ name, src string }{
+		{"noscript_stylesheet", `<html><head><title>Shop</title><noscript><link rel="stylesheet" href="/noscript.css"></noscript></head><body>` + link + `<noscript><img src="https://t.test/p.gif" alt="px"></noscript></body></html>`},
+		{"noscript_form", `<html><body>` + link + `<noscript><form action="/login-nojs" method="post"><input name="user"></form></noscript></body></html>`},
+		{"comment_with_entity", `<html><body>` + link + `<!-- TODO: remove /admin?x=1&amp;debug=1 --></body></html>`},
+		{"iframe_fallback", `<html><body>` + link + `<iframe src="/w"><p>Your browser does not support iframes.</p></iframe></body></html>`},
+		{"paragraph_closed_by_address", `<html><body>` + link + `<p>a<address>b</address></p></body></html>`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wantMD, wantRecon := parseHTMLAndReconDOM([]byte(tc.src), true)
+			gotMD, gotRecon := parseHTMLAndReconDispatch([]byte(tc.src), true)
+			if gotMD != wantMD {
+				t.Errorf("markdown differs\n got: %q\nwant: %q", gotMD, wantMD)
+			}
+			if gotRecon != wantRecon {
+				t.Errorf("recon differs\n got: %q\nwant: %q", gotRecon, wantRecon)
+			}
+		})
+	}
+}
+
+func TestStreamingAcceptsOnlyUnambiguousAmpersands(t *testing.T) {
+	for _, tc := range []struct {
+		src  string
+		want bool
+	}{
+		{`<p>a & b && c &</p>`, true},
+		{`<a href="/q?a=1&b=2">x</a>`, true},
+		{`<a href="/q?a=1&page=2">x</a>`, false},
+		{`<a href="/q?a=1&copy=2">x</a>`, false},
+		{`<a href="/q?a=1&2">x</a>`, false},
+		{`<p>a &1 b</p>`, false},
+		{`<p>a &- b</p>`, false},
+		{`<p>a&b</p>`, false},
+		{`<p>&#0000000065;</p>`, true},
+		{`<p>&#000000000065;</p>`, false},
+	} {
+		if _, _, got := parseHTMLAndReconStreamingGo([]byte(tc.src), true); got != tc.want {
+			t.Errorf("streaming accepted %q = %v, want %v", tc.src, got, tc.want)
+		}
+	}
+}
+
+// craftedLinks returns distinct 16-byte links that a fixed multiply-xor hash maps to one value:
+// for any first word, the second word is solved for the same result.
+func craftedLinks(n int) [][]byte {
+	mul := uint64(0x517cc1b727220a95)
+	inverse := mul
+	for range 6 {
+		inverse *= 2 - mul*inverse
+	}
+	links := make([][]byte, n)
+	for i := range links {
+		link := fmt.Appendf(nil, "/i%06d", i)
+		h := (16*mul ^ binary.LittleEndian.Uint64(link)) * mul
+		links[i] = binary.LittleEndian.AppendUint64(link, h^inverse)
+	}
+	return links
+}
+
+func TestLinkSetSpreadsCraftedLinks(t *testing.T) {
+	const n = 2000
+	var set linkByteSet
+	for _, link := range craftedLinks(n) {
+		if !set.insert(nil, link, 0, false) {
+			t.Fatalf("distinct link %q reported as a duplicate", link)
+		}
+	}
+	mask := uint64(len(set.slots) - 1)
+	probes := uint64(0)
+	for i, sl := range set.slots {
+		if sl.length != 0 {
+			probes += (uint64(i)-sl.hash)&mask + 1
+		}
+	}
+	if limit := uint64(20 * n); probes > limit {
+		t.Fatalf("finding %d links takes %d probes, want at most %d", n, probes, limit)
+	}
+}
+
+// One long text must cost about as much as the same bytes split over many short pages. When every
+// '&' searches the rest of the text for a ';', the long text costs many times more.
+func TestStreamingBareAmpersandsScaleLinearly(t *testing.T) {
+	const parts, perPart = 64, 2048
+	fastest := func(pages, ampersands int) time.Duration {
+		src := []byte("<p>" + strings.Repeat("& ", ampersands) + "</p>")
+		best := time.Duration(math.MaxInt64)
+		for range 5 {
+			start := time.Now()
+			for range pages {
+				if _, _, ok := parseHTMLAndReconStreamingGo(src, false); !ok {
+					t.Fatal("Pure-Go streaming unexpectedly fell back to DOM")
+				}
+			}
+			best = min(best, time.Since(start))
+		}
+		return best
+	}
+	split, whole := fastest(parts, perPart), fastest(1, parts*perPart)
+	if whole > 4*split {
+		t.Fatalf("one text costs %v, the same bytes in %d pages cost %v", whole, parts, split)
 	}
 }

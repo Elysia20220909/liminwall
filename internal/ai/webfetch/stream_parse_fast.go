@@ -2,7 +2,7 @@ package webfetch
 
 import (
 	"bytes"
-	"encoding/binary"
+	"hash/maphash"
 	"sync"
 )
 
@@ -75,38 +75,37 @@ const (
 	tfTableStruct
 	tfBlock
 	tfSkip
-	tfBlockNL
 )
 
 var tagProps = [64]uint8{
-	tagH1:         tfBlock | tfBlockNL,
-	tagH2:         tfBlock | tfBlockNL,
-	tagH3:         tfBlock | tfBlockNL,
-	tagH4:         tfBlock | tfBlockNL,
-	tagH5:         tfBlock | tfBlockNL,
-	tagH6:         tfBlock | tfBlockNL,
-	tagTitle:      tfBlock | tfBlockNL,
-	tagP:          tfBlock | tfBlockNL,
-	tagDiv:        tfBlock | tfBlockNL,
-	tagSection:    tfBlock | tfBlockNL,
-	tagArticle:    tfBlock | tfBlockNL,
-	tagHeader:     tfBlock | tfBlockNL,
-	tagFooter:     tfBlock | tfBlockNL,
-	tagMain:       tfBlock | tfBlockNL,
-	tagUl:         tfBlock | tfBlockNL,
-	tagOl:         tfBlock | tfBlockNL,
+	tagH1:         tfBlock,
+	tagH2:         tfBlock,
+	tagH3:         tfBlock,
+	tagH4:         tfBlock,
+	tagH5:         tfBlock,
+	tagH6:         tfBlock,
+	tagTitle:      tfBlock,
+	tagP:          tfBlock,
+	tagDiv:        tfBlock,
+	tagSection:    tfBlock,
+	tagArticle:    tfBlock,
+	tagHeader:     tfBlock,
+	tagFooter:     tfBlock,
+	tagMain:       tfBlock,
+	tagUl:         tfBlock,
+	tagOl:         tfBlock,
 	tagLi:         tfBlock,
-	tagTable:      tfTableStruct | tfBlock | tfBlockNL,
+	tagTable:      tfTableStruct | tfBlock,
 	tagThead:      tfTableStruct,
 	tagTbody:      tfTableStruct,
 	tagTfoot:      tfTableStruct,
-	tagTr:         tfTableStruct | tfBlock | tfBlockNL,
+	tagTr:         tfTableStruct | tfBlock,
 	tagTd:         tfTableStruct | tfBlock,
 	tagTh:         tfTableStruct | tfBlock,
 	tagCaption:    tfTableStruct,
 	tagColgroup:   tfTableStruct,
 	tagCol:        tfVoid | tfTableStruct,
-	tagBlockquote: tfBlock | tfBlockNL,
+	tagBlockquote: tfBlock,
 	tagPre:        tfBlock,
 	tagBr:         tfVoid,
 	tagHr:         tfVoid | tfBlock,
@@ -336,6 +335,15 @@ func (w *mdStreamWriter) writeHR() {
 	w.pendingSpace = false
 }
 
+func (w *mdStreamWriter) writePreFence() {
+	w.writeNL()
+	w.flushPending()
+	w.buf = append(w.buf, '`', '`', '`')
+	w.hasOut = true
+	w.pendingNL = true
+	w.pendingSpace = false
+}
+
 // writeBytes writes arbitrary bytes applying exact collapseMarkdownWS rules.
 func (w *mdStreamWriter) writeBytes(s []byte) {
 	n := len(s)
@@ -433,6 +441,7 @@ type streamParseScratch struct {
 	anchorHref   []byte
 	attrTmp      []byte
 	attrTmp2     []byte
+	attrTmp3     []byte
 	textTmp      []byte
 	seenLink     linkByteSet
 }
@@ -464,6 +473,7 @@ func (sc *streamParseScratch) resetForReturn() bool {
 	sc.anchorHref = sc.anchorHref[:0]
 	sc.attrTmp = sc.attrTmp[:0]
 	sc.attrTmp2 = sc.attrTmp2[:0]
+	sc.attrTmp3 = sc.attrTmp3[:0]
 	sc.textTmp = sc.textTmp[:0]
 	sc.seenLink.reset()
 	return true
@@ -477,19 +487,9 @@ func (s *linkByteSet) reset() {
 	}
 }
 
-func hashLinkBytes(b []byte) uint64 {
-	const k uint64 = 0x517cc1b727220a95
-	h := uint64(len(b)) * k
-	i := 0
-	for i+8 <= len(b) {
-		h = (h ^ binary.LittleEndian.Uint64(b[i:])) * k
-		i += 8
-	}
-	for ; i < len(b); i++ {
-		h = (h ^ uint64(b[i])) * k
-	}
-	return h ^ (h >> 32)
-}
+// linkHashSeed differs in every process. The page chooses its links, so with a predictable hash
+// one page could put them all in the same probe chain and make insert scan the whole set.
+var linkHashSeed = maphash.MakeSeed()
 
 func (s *linkByteSet) grow() {
 	newCap := len(s.slots) * 2
@@ -517,7 +517,7 @@ func (s *linkByteSet) insert(src, val []byte, srcOff int, inSrc bool) bool {
 	if (s.count+1)*10 >= len(s.slots)*7 {
 		s.grow()
 	}
-	h := hashLinkBytes(val)
+	h := maphash.Bytes(linkHashSeed, val)
 	mask := uint64(len(s.slots) - 1)
 	idx := h & mask
 	for {
@@ -575,7 +575,7 @@ var attrNameStop = func() [256]bool {
 	return t
 }()
 
-// findTagEndAndAttrs validates HTML tag attributes identically to findTagEnd
+// findTagEndAndAttrs finds the '>' that ends a tag and validates its attributes
 // while simultaneously capturing up to three first-occurrence raw attribute
 // value spans in a single pass. Passing k1 == "" performs validation only.
 func findTagEndAndAttrs(src []byte, i int, k1, k2, k3 string) (gt int, selfClose bool, a1, a2, a3 rawAttrSpan, ok bool) {
