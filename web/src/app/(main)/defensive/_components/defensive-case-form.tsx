@@ -16,6 +16,12 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
+import {
+  DETECTION_PRESET_OPTIONS,
+  type DetectionPreset,
+  fromDetectionPresetSelectValue,
+  toDetectionPresetSelectValue,
+} from "@/lib/defensive-preset";
 import type { InvestigationMapping, InvestigationPreview } from "@/lib/investigation-api";
 import type { SecuritySource } from "@/lib/security-api";
 
@@ -26,6 +32,8 @@ export function DefensiveCaseForm({
   hasCases,
   sourceKind,
   onChangeMode,
+  detectionPreset,
+  onChangeDetectionPreset,
   sourceId,
   onSelectSource,
   sources,
@@ -67,6 +75,8 @@ export function DefensiveCaseForm({
   hasCases: boolean;
   sourceKind: "file" | "splunk";
   onChangeMode: (next: "file" | "splunk") => void;
+  detectionPreset: DetectionPreset;
+  onChangeDetectionPreset: (next: DetectionPreset) => void;
   sourceId: string;
   onSelectSource: (id: string) => void;
   sources: SecuritySource[];
@@ -153,6 +163,26 @@ export function DefensiveCaseForm({
                 </SelectContent>
               </Select>
             </div>
+          </div>
+
+          <div className="min-w-0 space-y-2">
+            <Label htmlFor={`${fieldId}-preset`}>{t("detectionPreset")}</Label>
+            <Select
+              value={toDetectionPresetSelectValue(detectionPreset)}
+              disabled={!!busy}
+              onValueChange={(value) => onChangeDetectionPreset(fromDetectionPresetSelectValue(value))}
+            >
+              <SelectTrigger id={`${fieldId}-preset`} className="h-9 w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {DETECTION_PRESET_OPTIONS.map((option) => (
+                  <SelectItem key={option} value={option}>
+                    {t(`detectionPresetOptions.${option}`)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </div>
 
           <div className="min-w-0 space-y-2">

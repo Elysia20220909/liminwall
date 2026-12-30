@@ -4674,7 +4674,15 @@
     },
     "openDefense": "防御検証へ移動",
     "defenseHelp": "調査で見つけた行動を検知ルールに反映してから、実際の再検証で効果を確認してください。",
-    "historyTruncated": "直近の調査30件を表示しています。以前の調査の元データも引き続き保管されます。"
+    "historyTruncated": "直近の調査30件を表示しています。以前の調査の元データも引き続き保管されます。",
+    "detectionPreset": "オフライン検知プリセット · 任意",
+    "detectionPresetSaved": "適用したオフライン検知プリセット：{preset}",
+    "detectionPresetOptions": {
+      "none": "なし（標準の基礎分析のみ）",
+      "artex_splunk_v1": "統合検知 — Web・アカウント相関・Linux auditd（20ルール）",
+      "artex_web_v1": "Web・アカウント相関のみ（17ルール）",
+      "artex_audit_v1": "Linux auditd 実行監査のみ（3ルール）"
+    }
   },
   "investigationAgent": {
     "title": "2. Liminwall エージェントによる侵害調査",

@@ -1,4 +1,5 @@
 import { http } from "@/lib/api";
+import type { DetectionPreset } from "@/lib/defensive-preset";
 
 export interface InvestigationScope {
   target: string;
@@ -106,6 +107,7 @@ export interface InvestigationCollection {
     truncated: number;
   };
   query?: string;
+  detection_preset?: DetectionPreset;
 }
 
 export interface InvestigationAnalysis {
@@ -191,6 +193,7 @@ export interface InvestigationInput {
   target_scope_confirmed: boolean;
   expected_evidence_version: number;
   expected_source_fingerprint: string;
+  detection_preset?: Exclude<DetectionPreset, "">;
 }
 
 export interface InvestigationPreview {
