@@ -9,7 +9,7 @@ import { ExplorationGraph } from "@/components/exploration-graph";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import { useVisibilityPoll } from "@/hooks/use-visibility-poll";
+import { useVisibilityPoll, type VisibilityPollCallbackContext } from "@/hooks/use-visibility-poll";
 import { api } from "@/lib/api";
 import type { Edge, TaskNode } from "@/lib/types";
 
@@ -25,13 +25,13 @@ export function GraphTab({ taskId }: { taskId: string }) {
   const sigRef = React.useRef("");
 
   const loadGraph = React.useCallback(
-    async ({ isActive }: { isActive: () => boolean }) => {
+    async ({ isActive, signal }: VisibilityPollCallbackContext) => {
       if (lastTaskIdRef.current !== taskId) {
         lastTaskIdRef.current = taskId;
         lastResponseRef.current = null;
         sigRef.current = "";
       }
-      const g = await api.explorationGraph(taskId);
+      const g = await api.explorationGraph(taskId, signal);
       if (!isActive()) return;
       setLoadError("");
       if (g === lastResponseRef.current) return;

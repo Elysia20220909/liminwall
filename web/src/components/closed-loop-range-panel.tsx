@@ -24,7 +24,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
-import { useVisibilityPoll } from "@/hooks/use-visibility-poll";
+import { useVisibilityPoll, type VisibilityPollCallbackContext } from "@/hooks/use-visibility-poll";
 import {
   isChainRule,
   type RangeCycle,
@@ -176,9 +176,9 @@ export function ClosedLoopRangePanel({
 
   const activeCycleId = selected?.id;
   const pollRangeCycle = React.useCallback(
-    async ({ isActive }: { isActive: () => boolean }) => {
+    async ({ isActive, signal }: VisibilityPollCallbackContext) => {
       if (!activeCycleId) return false;
-      const cycle = await rangeLoopApi.get(activeCycleId);
+      const cycle = await rangeLoopApi.get(activeCycleId, signal);
       if (!isActive() || selectedID.current !== cycle.id) return false;
       adopt(cycle, false, false);
       setErrors([]);

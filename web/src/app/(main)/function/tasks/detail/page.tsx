@@ -39,8 +39,9 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { useVisibilityPoll } from "@/hooks/use-visibility-poll";
+import { useVisibilityPoll, type VisibilityPollCallbackContext } from "@/hooks/use-visibility-poll";
 import { api, HttpError } from "@/lib/api";
+import { updatePendingIntercepts } from "@/lib/pending-intercepts";
 import { toneClasses } from "@/lib/status";
 import type { InterceptApprovalRow, LLMProfile, Task } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -307,10 +308,10 @@ function TaskDetailInner() {
   // Shared task intercept poll: feeds both the tab badge and SessionsTab so
   // api.interceptTask(id) is never double-polled every 5s.
   const loadIntercepts = React.useCallback(
-    async ({ isActive }: { isActive: () => boolean }) => {
+    async ({ isActive, signal }: VisibilityPollCallbackContext) => {
       try {
-        const rows = await api.interceptTask(id);
-        if (isActive()) setPendingIntercepts(rows.filter((r) => r.status === "pending"));
+        const rows = await api.interceptTask(id, signal);
+        if (isActive()) setPendingIntercepts((previous) => updatePendingIntercepts(previous, rows));
       } catch {
         // Polling is best-effort; the next interval retries automatically.
       }
@@ -320,9 +321,9 @@ function TaskDetailInner() {
   useVisibilityPoll(loadIntercepts, { intervalMs: 5000 });
 
   const loadTask = React.useCallback(
-    async ({ isActive }: { isActive: () => boolean }) => {
+    async ({ isActive, signal }: VisibilityPollCallbackContext) => {
       try {
-        const [taskResp, s] = await Promise.all([api.task(id), api.stats(id).catch(() => null)]);
+        const [taskResp, s] = await Promise.all([api.task(id, signal), api.stats(id, signal).catch(() => null)]);
         if (!isActive()) return;
         const base = { ...taskResp };
         const at = s?.active_task;

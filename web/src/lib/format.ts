@@ -2,7 +2,39 @@ import { DATE_LOCALE } from "@/i18n/config";
 
 const EMPTY_VALUE = "—";
 
-const DEFAULT_DATE_TIME_FORMATTER = new Intl.DateTimeFormat(DATE_LOCALE, {
+type DateFormatter = Pick<Intl.DateTimeFormat, "format">;
+
+function browserTimeZone(): string {
+  return new Intl.DateTimeFormat().resolvedOptions().timeZone;
+}
+
+// It can change while the page is open, for example on a journey. Looking when the tab is shown is enough.
+let timeZone = browserTimeZone();
+if (typeof document !== "undefined") {
+  document.addEventListener("visibilitychange", () => {
+    timeZone = browserTimeZone();
+  });
+}
+
+/**
+ * Formats dates in `DATE_LOCALE`. Building an `Intl.DateTimeFormat` is slow, so it is kept; but it stays
+ * in the time zone it was built in, so it is built again once the browser's zone has changed.
+ */
+export function createDateFormatter(options: Intl.DateTimeFormatOptions): DateFormatter {
+  let formatter: Intl.DateTimeFormat | undefined;
+  let formatterZone: string | undefined;
+  return {
+    format(date) {
+      if (!formatter || formatterZone !== timeZone) {
+        formatter = new Intl.DateTimeFormat(DATE_LOCALE, options);
+        formatterZone = timeZone;
+      }
+      return formatter.format(date);
+    },
+  };
+}
+
+const DEFAULT_DATE_TIME_FORMATTER = createDateFormatter({
   year: "numeric",
   month: "2-digit",
   day: "2-digit",
@@ -10,10 +42,10 @@ const DEFAULT_DATE_TIME_FORMATTER = new Intl.DateTimeFormat(DATE_LOCALE, {
   minute: "2-digit",
 });
 
-const CUSTOM_DATE_TIME_FORMATTERS = new Map<string, Intl.DateTimeFormat>();
+const CUSTOM_DATE_TIME_FORMATTERS = new Map<string, DateFormatter>();
 const MAX_CUSTOM_FORMATTERS = 32;
 
-function getDateTimeFormatter(options?: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
+function getDateTimeFormatter(options?: Intl.DateTimeFormatOptions): DateFormatter {
   if (!options) return DEFAULT_DATE_TIME_FORMATTER;
   const key = Object.keys(options)
     .sort()
@@ -21,7 +53,7 @@ function getDateTimeFormatter(options?: Intl.DateTimeFormatOptions): Intl.DateTi
     .join("|");
   const cached = CUSTOM_DATE_TIME_FORMATTERS.get(key);
   if (cached) return cached;
-  const formatter = new Intl.DateTimeFormat(DATE_LOCALE, options);
+  const formatter = createDateFormatter(options);
   if (CUSTOM_DATE_TIME_FORMATTERS.size >= MAX_CUSTOM_FORMATTERS) {
     const oldest = CUSTOM_DATE_TIME_FORMATTERS.keys().next().value;
     if (oldest !== undefined) CUSTOM_DATE_TIME_FORMATTERS.delete(oldest);

@@ -15,6 +15,7 @@ import { api } from "@/lib/api";
 import { useChatSendMode } from "@/lib/chat-send-mode";
 import type { Activity, ChatAttachment, InterceptApprovalRow, Session, TaskNode } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { updateWorkerHeader } from "@/lib/worker-header";
 
 import {
   buildSessionMeta,
@@ -135,9 +136,7 @@ export function SessionsTab({
     intents,
     intentAssets,
     olderIntents,
-    firstIntentsHasMore,
-    olderIntentsHasMore,
-    hasLoadedOlderIntentsPage,
+    intentsHasMore,
     loadingOlderIntents,
     mainChatRunning,
     setMainChatRunning,
@@ -253,7 +252,6 @@ export function SessionsTab({
 
   const intentAssetsByID = React.useMemo(() => groupIntentAssets(intentAssets), [intentAssets]);
   const workerSessions = React.useMemo(() => allIntents.map(intentToSession), [allIntents]);
-  const intentsHasMore = hasLoadedOlderIntentsPage ? olderIntentsHasMore : firstIntentsHasMore;
   const sessionMeta = React.useMemo(() => buildSessionMeta(allIntents), [allIntents]);
 
   const hasPendingForSession = React.useCallback(
@@ -321,8 +319,6 @@ export function SessionsTab({
   const side = useSideQuestions(sideEndpoint);
 
   const isMain = active.role === "mainagent";
-  const isPlanner = active.role === "planner";
-  const isSystem = active.role === "system";
   const activeKey = keyForSession(active);
   const activeState = store[activeKey];
   const activeItems = activeState?.items ?? EMPTY_ACTIVITY;
@@ -374,31 +370,15 @@ export function SessionsTab({
     if (approvalFocus.state) atBottomRef.current = false;
   }, [approvalFocus.state, atBottomRef]);
 
-  // Keep the synthetic worker intent header (seq: -1) referentially stable across
-  // live SSE appends so updateGroupedSteps' isStrictPrefix fast path hits O(k) (#243).
-  const isWorker = !isMain && !isPlanner && !isSystem;
-  const intentTitle = isWorker ? (sessionMeta.get(active.id)?.title ?? active.title) : "";
-  const firstItemWorker = activeItems[0]?.worker;
-  const intentMsg = React.useMemo<Activity | null>(() => {
-    if (!isWorker) return null;
-    return {
-      seq: -1,
-      worker: firstItemWorker ?? active.id,
-      ts: active.last_activity || "",
-      kind: "intent",
-      summary: intentTitle,
-      source_task_id: active.source_task_id,
-      inherited: active.inherited,
-    };
-  }, [
-    isWorker,
-    firstItemWorker,
-    active.id,
-    active.last_activity,
-    intentTitle,
-    active.source_task_id,
-    active.inherited,
-  ]);
+  // Kept in state so that live appends see the header object of the last render.
+  const [lastHeader, setLastHeader] = React.useState<Activity | null>(null);
+  const intentMsg = updateWorkerHeader(
+    lastHeader,
+    active,
+    sessionMeta.get(active.id)?.title ?? active.title,
+    activeItems,
+  );
+  if (intentMsg !== lastHeader) setLastHeader(intentMsg);
 
   // No optimistic echo for main-agent or worker turns: backend persists + broadcasts over SSE.
   const activity = React.useMemo(() => {

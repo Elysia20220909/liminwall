@@ -15,6 +15,9 @@ export interface VisibilityPollerTimer {
 
 export interface VisibilityPollCallbackContext {
   readonly isActive: () => boolean;
+  // Aborted when the run exceeds its time limit. Pass it to the request: a browser opens only six
+  // connections to one server, and a request without an answer would keep one of them.
+  readonly signal: AbortSignal;
 }
 
 export type VisibilityPollFn =
@@ -39,6 +42,9 @@ export interface VisibilityPoller {
   trigger: () => void;
 }
 
+// Runs never overlap, so a request without an answer would otherwise end its poll for good.
+const RUN_TIMEOUT_MS = 30_000;
+
 const DEFAULT_TIMERS: VisibilityPollerTimer = {
   setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
   clearTimeout: (id) => globalThis.clearTimeout(id),
@@ -49,8 +55,8 @@ function isThenable(value: unknown): value is PromiseLike<unknown> {
 }
 
 // Visibility-aware polling controller: pauses timers while the tab is hidden,
-// immediately re-syncs once when the tab becomes visible, and prevents overlapping
-// in-flight executions.
+// immediately re-syncs once when the tab becomes visible, prevents overlapping
+// in-flight executions, and gives up on a run that takes too long.
 export function createVisibilityPoller(fn: VisibilityPollFn, options: VisibilityPollerOptions): VisibilityPoller {
   const {
     intervalMs,
@@ -67,6 +73,7 @@ export function createVisibilityPoller(fn: VisibilityPollFn, options: Visibility
   let generation = 0;
   let activeRunGen: number | null = null;
   let timerId: ReturnType<typeof setTimeout> | null = null;
+  let timeoutId: ReturnType<typeof setTimeout> | null = null;
 
   const isVisible = () => doc?.visibilityState !== "hidden";
 
@@ -74,6 +81,13 @@ export function createVisibilityPoller(fn: VisibilityPollFn, options: Visibility
     if (timerId !== null) {
       timers.clearTimeout(timerId);
       timerId = null;
+    }
+  };
+
+  const clearRunTimeout = () => {
+    if (timeoutId !== null) {
+      timers.clearTimeout(timeoutId);
+      timeoutId = null;
     }
   };
 
@@ -86,21 +100,30 @@ export function createVisibilityPoller(fn: VisibilityPollFn, options: Visibility
     }, delayMs);
   };
 
+  // False when the run no longer counts: the poller was stopped, or it gave up on the run.
+  const finish = (runGen: number) => {
+    if (generation !== runGen) return false;
+    activeRunGen = null;
+    clearRunTimeout();
+    return true;
+  };
+
   const finishSuccess = (runGen: number, value: unknown) => {
-    if (activeRunGen === runGen) activeRunGen = null;
-    if (!running || generation !== runGen) return;
+    if (!finish(runGen)) return;
     if (value === false) {
       stoppedByCallback = true;
       return;
     }
-    if (isVisible()) schedule(intervalMs);
+    schedule(intervalMs);
+  };
+
+  const fail = (error: unknown) => {
+    onError?.(error);
+    schedule(errorIntervalMs ?? intervalMs);
   };
 
   const finishError = (runGen: number, error: unknown) => {
-    if (activeRunGen === runGen) activeRunGen = null;
-    if (!running || generation !== runGen) return;
-    onError?.(error);
-    if (isVisible()) schedule(errorIntervalMs ?? intervalMs);
+    if (finish(runGen)) fail(error);
   };
 
   const run = () => {
@@ -109,10 +132,18 @@ export function createVisibilityPoller(fn: VisibilityPollFn, options: Visibility
     const runGen = generation;
     activeRunGen = runGen;
     const isActive = () => running && generation === runGen;
+    const controller = new AbortController();
+    timeoutId = timers.setTimeout(() => {
+      timeoutId = null;
+      generation++;
+      const error = new Error("タイムアウトしました");
+      controller.abort(error);
+      fail(error);
+    }, RUN_TIMEOUT_MS);
 
     let result: unknown;
     try {
-      result = fn({ isActive });
+      result = fn({ isActive, signal: controller.signal });
     } catch (error) {
       finishError(runGen, error);
       return;
@@ -136,7 +167,6 @@ export function createVisibilityPoller(fn: VisibilityPollFn, options: Visibility
       return;
     }
     if (stoppedByCallback) return;
-    clearTimer();
     run();
   };
 
@@ -156,6 +186,7 @@ export function createVisibilityPoller(fn: VisibilityPollFn, options: Visibility
     running = false;
     generation++;
     clearTimer();
+    clearRunTimeout();
     doc?.removeEventListener("visibilitychange", onVisibilityChange);
   };
 
