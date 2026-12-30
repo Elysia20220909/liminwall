@@ -296,6 +296,46 @@ Notes for using this template:
 - Processes bound internally to `:8787` (the management UI) or `127.0.0.1:8788` (the recording proxy).
 - A DNS/HTTP enrichment pattern that looks up a large number of external assets in a short time with the `liminwall-enrich/1.0` UA.
 
+### 4.5 Offline detection presets (internal/defense/logdetect)
+
+Liminwall includes `internal/defense/logdetect`, a pure-Go offline evaluation package with zero network I/O and no external datasets or images, that derives defensive triage signals from normalized in-memory observations (`Observation`; see [NOTICE](../../NOTICE) item 5 and `internal/defense/logdetect/LICENSE-MIT`). Operators opt in explicitly via `detection_preset` on defensive investigation case creation (`POST /api/defensive/cases`) or `investigation.ParseFilesWithPreset` / `Collection.DetectionPreset`. When the preset is left unspecified (`""` / `PresetNone`), preset evaluation stays disabled to preserve legacy behavior; unknown preset names fail closed at `ValidatePreset` and at the evaluation entrypoint without echoing untrusted input.
+
+#### Available presets
+
+| Preset identifier | Scope | Registered rules | Behavior |
+| :--- | :--- | :---: | :--- |
+| `""` (default / unset) | None | 0 | Runs no preset rules and preserves legacy defense evaluation behavior. |
+| `artex_web_v1` | Web requests, account naming, sliding-window correlation | 17 | Enables only the Web, account-classification, and 10-minute correlation rules. |
+| `artex_audit_v1` | Linux `auditd` process execution auditing | 3 | Enables only the `SYSCALL`/`EXECVE` process-execution audit rules. |
+| `artex_splunk_v1` | Web/account correlation + `auditd` execution auditing | 20 | Evaluates all 20 rules (`artex_web_v1` plus `artex_audit_v1`). |
+
+#### Core detection categories and design contracts
+
+- **ARTEX-derived account classification and embedded-epoch delta (`art_account`, `art_typed_account_candidate`, `art_account_epoch`)**:
+  - Classifies normalized `AuthAccount` and `JWTAccount` values while ignoring placeholders (`""`, `"-"`, `"none"`, `"invalid"`, `"admin"`, `"bearer"`, `"basic"`, `"digest"`, and `"other"`).
+  - Names matching `artex` or `redteam` prefixes, or lab domains (`lab.local`, `lab.test`, single-label subdomains `*.lab.local` / `*.lab.test`, `test.local`, and `test.lab`), emit `art_account` (`observed`). Role-typed names followed by digits (`coupon`, `crypto`, `pay`, `acl`, `bac`, `bact`, `ssrf`, `gdpr`, `csrf`, `nosql`, `adm`, `cim` plus digits) emit `art_typed_account_candidate` (`manual_review`) so generic test or user identifiers undergo manual review rather than being assumed hostile.
+  - When a 10-digit Unix epoch in the `1700000000`–`1899999999` range appears in the account name alongside a valid observation timestamp, `art_account_epoch` records `DeltaSeconds` (`Timestamp.Unix() - epoch`) and sets `NearEvent = true` when `0 <= DeltaSeconds <= 300` (raw account strings are never copied into output signals).
+- **Same-IP 10-minute sliding-window correlation (`art_multi_account`, `web_ua_rotation`)**:
+  - Aggregates observations with valid `SourceIP`, `Source`, `Target`, and non-zero `Timestamp` (when `SourceAmbiguous` is false, unmapping IPv4-mapped IPv6 addresses) by `(Source, Target, SourceIP)` across a 10-minute sliding window.
+  - Emits `art_multi_account` (`suspicious`) when `>= 3` distinct non-placeholder accounts appear in a window, and `web_ua_rotation` (`suspicious`) when `>= 51` distinct non-empty User-Agents (excluding `"-"`) appear in a window.
+- **Web request and HTTP status spike detection (12 rules)**:
+  - `URI` and `ReqBody` undergo at most a single-pass normalization decode (`decodeOnce`). Fields exceeding `64 KiB` (`65536` bytes) are excluded from scanning to bound per-event cost and remain `insufficient_data` rather than claiming negative coverage (`not_observed`).
+  - Separates SQL injection markers (`web_sqli`, `suspicious`) from low-confidence single-quote probes (`web_sqli_quote_probe`, `manual_review`), and detects XSS (`web_xss`), path traversal (`web_traversal`), and command-parameter markers (`web_cmd_webshell`, explicitly noting that a text match alone does not establish command execution).
+  - Distinguishes explicit `JWTAlg` values `none` (`web_jwt_none`) and `invalid` (`web_jwt_invalid`).
+  - Evaluates normalized `RequestedHost` values for cloud metadata SSRF targets (`169.254.169.254`, `100.100.100.200` via `web_ssrf_metadata`) and out-of-band callback hosts containing `.oast.` (`web_oast_host`).
+  - Separates CR/LF control-character checks on raw request URIs and query strings (`web_uri_crlf`, including `%0d`/`%0a`; note that `investigation` log ingestion rejects paths containing raw control characters at parse time and marks the collection incomplete, so ingested events primarily evaluate query strings and raw URI fields) from `web_log_forgery`, which inspects `AuthAccount` and `JWTAccount` for control newlines, `\r`/`\n`, `%0d`/`%0a`, and `\x0a`/`\u000a` escapes while exempting `DOMAIN\user` account names and never inspecting `ReqBody` so ordinary JSON escape sequences or Active Directory accounts do not cause false positives.
+  - `web_http500_spike` evaluates 10-minute buckets per `(Source, Target)` only when data is complete and untruncated, the current bucket has at least `5` HTTP `500` responses, all 6 immediately preceding 10-minute buckets have observed baselines (no missing intervals), and the current count is at least `3x` the median of those 6 preceding buckets (`2 * count >= 3 * (prev[2] + prev[3])`). Because it is a positive-only spike indicator, it remains `insufficient_data` rather than `not_observed` whenever no spike fires.
+- **Linux `auditd` process execution auditing (`audit_web_exec_www`, `audit_web_exec_nonroot`, `audit_user_exec`)**:
+  - Joins `SYSCALL` and `EXECVE` records by `(Source, Host, AuditSerial)` only when `SourceAmbiguous` is false, exactly one `SYSCALL` and at least one `EXECVE` record are present, and `Success == true`.
+  - Recognizes `execve` / `execveat` by name, or numeric syscall IDs only for verified ABIs (`c000003e` x86_64: `59`/`322`; `40000003` x86: `11`/`358`); unknown ABIs supply neither positive nor negative evidence.
+  - Emits `observed` indicators for web-service UID `33` (`audit_web_exec_www`), non-root container UID `65532` (`audit_web_exec_nonroot`), and user-attributed execution with `auid >= 1000` (`audit_user_exec`) while explicitly excluding unset sentinel values (`unset`, `-1`, `4294967295`, and unparseable strings).
+
+#### Operational caveats and limits (false positives and the `insufficient_data` contract)
+
+- **Indicators are investigative leads, not proof of compromise or automatic-blocking triggers**: All emitted signals (`observed`, `suspicious`, `manual_review`) are triage candidates. A single rule match never establishes compromise or command execution and must not unconditionally trigger automated blocking or isolation under Section 6; corroborate signals with independent host and network evidence. Observations flagged `KnownLiminwall == true` are skipped.
+- **Shared NAT and proxy false positives**: Because `art_multi_account` and especially `web_ua_rotation` aggregate by `SourceIP`, traffic from multiple legitimate clients behind a shared corporate NAT gateway, CDN, or reverse proxy can appear as multiple accounts or User-Agents from a single IP. Set `SourceAmbiguous` wherever source attribution is unreliable, and never treat a threshold exceedance alone as proof of a single actor.
+- **`insufficient_data` contract and `investigation` response projection**: Every enabled rule initializes as `insufficient_data`. A rule transitions to `not_observed` only when `complete == true && truncated == false`, no sibling observation carried an unreadable/oversized value for that rule, **and** usable fields for that specific rule were actually observed (`web_http500_spike` is positive-only). When integrated into `investigation.Analyze`, Liminwall reads `uri` / `request_uri` / `uri_query`, `req_body` / `request_body`, `useragent` / `user_agent` / `http_user_agent`, `auth`, `jwt_user`, `jwt_alg`, `vhost` / `requested_host`, and `auditd` `_raw` / `msg` / `type` / `arch` / `syscall` / `uid` / `auid` / `success` from retained JSON/CSV records, projecting matched groups into `signals` (capped at 20 per rule) and undecided rule IDs plus excluded alert counts into `limitations` (when `Mapping.Target` is `vhost` or `requested_host`, non-target hosts are filtered upstream so `web_ssrf_metadata` and `web_oast_host` remain undecided).
+
 ---
 
 ## 5. Hardening checklist

@@ -45,3 +45,12 @@ Upstream & Third-Party Attributions
    - Copyright (c) 2024 Mohammed Arham Khan
    - License: MIT License (see web/LICENSE)
    - Preserved in web/LICENSE as the foundational UI template for web/.
+
+5. artex__x_splunk (Defensive Detection Logic)
+   - Repository: https://github.com/papa-anniekey/artex__x_splunk
+   - Copyright (c) 2026 papa-anniekey
+   - License: MIT License, Section 1 of upstream LICENSE (commit df1d4bdd303491cf7649bd6b617716520fdc9449)
+   - Complete MIT notice preserved in internal/defense/logdetect/LICENSE-MIT.
+   - Adapted SPL detection rules, field semantics, and auditd criteria into
+     pure-Go offline evaluation under internal/defense/logdetect/; no CC BY-NC 4.0
+     raw logs, datasets, archives, or images are included.

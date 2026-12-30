@@ -139,6 +139,7 @@ type Collection struct {
 	Warnings             []string       `json:"warnings"`
 	Stats                Stats          `json:"stats"`
 	Query                string         `json:"query,omitempty"`
+	DetectionPreset      string         `json:"detection_preset,omitempty"`
 }
 type HypothesisResult struct {
 	HypothesisID string   `json:"hypothesis_id"`

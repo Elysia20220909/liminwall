@@ -1,6 +1,9 @@
 package db
 
 import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Elysia20220909/liminwall/internal/defense/investigation"
+	"github.com/Elysia20220909/liminwall/internal/defense/logdetect"
 )
 
 func defensiveDB(t *testing.T) *DB {
@@ -78,6 +82,84 @@ func TestDefensiveCaseNoFindingIndependentSnapshot(t *testing.T) {
 	}
 	if _, err = d.GetDefensiveCase(t.Context(), c.ID+99999999); !errors.Is(err, ErrDefensiveCaseNotFound) {
 		t.Fatal("missing case accepted", err)
+	}
+}
+
+var errNoTestDatabase = errors.New("connection attempted")
+
+// refusedConnector counts attempts to reach the database and allows none.
+type refusedConnector struct{ attempts int }
+
+func (c *refusedConnector) Connect(context.Context) (driver.Conn, error) {
+	c.attempts++
+	return nil, errNoTestDatabase
+}
+func (c *refusedConnector) Driver() driver.Driver { return nil }
+
+func TestDefensiveCaseUnknownPresetRejectedBeforeDatabase(t *testing.T) {
+	connector := &refusedConnector{}
+	d := &DB{DB: sql.OpenDB(connector)}
+	t.Cleanup(func() { d.Close() })
+	const unknown = "synthetic-unknown-preset"
+	in := defensiveCaseInput(t)
+	in.Collection.DetectionPreset = unknown
+	_, err := d.SaveDefensiveCase(t.Context(), in)
+	if !errors.Is(err, ErrDefenseInvalid) || strings.Contains(err.Error(), unknown) || connector.attempts != 0 {
+		t.Fatal("unknown preset reached the database or was echoed", err, connector.attempts)
+	}
+	in.Collection.DetectionPreset = logdetect.PresetArtexSplunkV1
+	if _, err = d.SaveDefensiveCase(t.Context(), in); !errors.Is(err, errNoTestDatabase) {
+		t.Fatal("known preset did not pass validation", err)
+	}
+}
+
+func defensivePresetInput(t *testing.T) DefensiveCase {
+	t.Helper()
+	in := defensiveCaseInput(t)
+	content := fmt.Sprintf(`{"timestamp":%q,"target":"app.example","path":"/login","jwt_alg":"none"}`, in.Scope.Start.Add(time.Minute).Format(time.RFC3339Nano))
+	var err error
+	in.Collection, err = investigation.ParseFilesWithPreset([]investigation.InputFile{{Name: "source.jsonl", Content: content}}, in.Scope, in.Mapping, true, false, nil, logdetect.PresetArtexWebV1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return in
+}
+
+func assertStoredPreset(t *testing.T, d *DB, in DefensiveCase) *DefensiveCase {
+	t.Helper()
+	c, err := d.SaveDefensiveCase(t.Context(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Exec(`DELETE FROM defensive_cases WHERE id=$1`, c.ID) })
+	restored, err := d.GetDefensiveCase(t.Context(), c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signals := restored.Analysis.Signals
+	if restored.Collection.DetectionPreset != logdetect.PresetArtexWebV1 || len(signals) != 1 || signals[0].Kind != "web_jwt_none" || signals[0].EvidenceRefs[0] != restored.Collection.Events[0].Ref {
+		t.Fatalf("preset result not stored: %q %+v", restored.Collection.DetectionPreset, signals)
+	}
+	return restored
+}
+
+func TestDefensiveCasePresetStoredWithAnalysis(t *testing.T) {
+	d := defensiveDB(t)
+	in := defensivePresetInput(t)
+	in.Analysis.Signals = []investigation.Signal{{Kind: "client-supplied"}}
+	assertStoredPreset(t, d, in)
+}
+
+func TestDefensiveCasePresetSurvivesFindingPlan(t *testing.T) {
+	d, id := purpleDB(t)
+	overview, err := d.GetInvestigationOverview(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := defensivePresetInput(t)
+	in.FindingID, in.EvidenceVersion, in.SourceFingerprint = id, overview.EvidenceVersion, overview.SourceFingerprint
+	if c := assertStoredPreset(t, d, in); c.Plan.Family == "defensive" {
+		t.Fatal("fixture did not replace the plan")
 	}
 }
 func TestDefensiveCaseOptionalFindingSurvivesDelete(t *testing.T) {
