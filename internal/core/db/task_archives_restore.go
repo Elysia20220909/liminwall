@@ -109,7 +109,7 @@ WHERE relation.source_task_id=$1 LIMIT 1`, taskID).Scan(&dependent)
 	if len(snapshot.ExclusiveAssetIDs) > 0 {
 		if _, err := tx.Exec(`DELETE FROM assets asset
 WHERE asset.id=ANY($2::bigint[]) AND asset.company_id IS NULL
-AND NOT EXISTS (SELECT 1 FROM tasks task WHERE task.id<>$1 AND task.deleted_at IS NULL AND asset.task_ids @> ARRAY[task.id])
+AND NOT EXISTS (SELECT 1 FROM tasks task WHERE task.id<>$1 AND task.deleted_at IS NULL AND task.id=ANY(asset.task_ids))
 AND NOT EXISTS (
  SELECT 1 FROM exploration_anchors anchor JOIN exploration_nodes node ON node.id=anchor.node_id
  JOIN tasks task ON task.exploration_id=node.exploration_id
@@ -402,7 +402,7 @@ func insertArchiveRows(tx *sql.Tx, table string, raw json.RawMessage) error {
 	if !allowed[table] {
 		return fmt.Errorf("archive restore table %q is not allowed", table)
 	}
-	if rawRowCount(raw) == 0 {
+	if !hasArchiveRows(raw) {
 		return nil
 	}
 	_, err := tx.Exec(`INSERT INTO `+table+` SELECT * FROM json_populate_recordset(NULL::`+table+`,$1::json)`, string(raw))
@@ -443,7 +443,7 @@ func restoreFindingDefenseTx(tx *sql.Tx, snapshot *TaskArchiveSnapshot) error {
 			return err
 		}
 	}
-	if rawRowCount(snapshot.Tables["finding_defense_executions"]) > 0 {
+	if hasArchiveRows(snapshot.Tables["finding_defense_executions"]) {
 		var invalid bool
 		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM finding_defense_executions e JOIN findings f ON f.id=e.finding_id
 		LEFT JOIN finding_defense_executions b ON b.id=e.baseline_id AND b.finding_id=e.finding_id

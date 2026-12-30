@@ -146,17 +146,19 @@ func quotePostgresIdent(ident string) string {
 }
 
 const (
-	defaultMaxOpenConns    = 25
 	defaultMaxIdleConns    = 10
 	defaultConnMaxLifetime = 30 * time.Minute
 	defaultConnMaxIdleTime = 5 * time.Minute
 )
 
+// configurePool tunes how connections are kept for reuse. It must not limit how
+// many are open: a task archive restore holds the evidence lock on one connection
+// and needs others to finish, and everyone waiting for that lock occupies one
+// too, so a limit could leave the restore without a connection.
 func configurePool(sqlDB *sql.DB) {
 	if sqlDB == nil {
 		return
 	}
-	sqlDB.SetMaxOpenConns(defaultMaxOpenConns)
 	sqlDB.SetMaxIdleConns(defaultMaxIdleConns)
 	sqlDB.SetConnMaxLifetime(defaultConnMaxLifetime)
 	sqlDB.SetConnMaxIdleTime(defaultConnMaxIdleTime)

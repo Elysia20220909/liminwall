@@ -78,7 +78,9 @@ func (s *AssetStore) Companies() *CompanyStore { return s.company }
 
 // withCompanyScopeMutation serializes scope resolution and every asset write
 // that consumes its result in one transaction. Nested asset side effects reuse
-// the same transaction through the scoped store.
+// the same transaction through the scoped store. Upserts must exclude each other
+// too: they lock the root domain, subdomain and IP rows of their host in an order
+// that depends on the asset, so overlapping upserts would deadlock.
 func (s *AssetStore) withCompanyScopeMutation(fn func(*AssetStore) (int64, error)) (int64, error) {
 	if s.tx != nil {
 		return fn(s)
@@ -88,7 +90,7 @@ func (s *AssetStore) withCompanyScopeMutation(fn func(*AssetStore) (int64, error
 		return 0, err
 	}
 	defer tx.Rollback() //nolint:errcheck
-	if err := lockCompanyScopeShared(tx); err != nil {
+	if err := lockCompanyScopeMutation(tx); err != nil {
 		return 0, err
 	}
 	scoped := &AssetStore{db: s.db, company: s.company, tx: tx}

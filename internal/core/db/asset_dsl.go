@@ -393,7 +393,7 @@ func (b *whereBuilder) buildLeaf(e Expr) (string, error) {
 		return "(" + strings.Join(parts, " OR ") + ")", nil
 	}
 
-	// task_id: task_ids @> ARRAY[$N::bigint] (uses GIN index idx_assets_task_ids)
+	// task_id: task_ids @> ARRAY[$N::bigint] (uses GIN index idx_av2_task_ids)
 	if f == "task_id" {
 		n, err := strconv.ParseInt(e.Value, 10, 64)
 		if err != nil {

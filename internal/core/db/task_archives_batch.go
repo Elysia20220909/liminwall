@@ -36,13 +36,12 @@ func (d *DB) GetTaskArchivesByIDs(ids []int64) (map[int64]*TaskArchive, error) {
 	return out, rows.Err()
 }
 
-func rawRowCount(raw json.RawMessage) int64 {
+// hasArchiveRows reports whether raw is a JSON array with at least one element,
+// without decoding the elements.
+func hasArchiveRows(raw json.RawMessage) bool {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	tok, err := dec.Token()
-	if err != nil || tok != json.Delim('[') || !dec.More() {
-		return 0
-	}
-	return 1
+	return err == nil && tok == json.Delim('[') && dec.More()
 }
 
 func hasEffectiveAssetRemap(mapping map[int64]int64) bool {

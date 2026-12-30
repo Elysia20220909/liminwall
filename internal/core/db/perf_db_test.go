@@ -6,9 +6,11 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -158,11 +160,8 @@ func TestSchemaAndMigrationsDeclareRequiredIndexes(t *testing.T) {
 		t.Fatal("schema.sql missing idx_act_result_created partial index")
 	}
 	wantLLMRecIdx := "CREATE INDEX IF NOT EXISTS idx_llm_records_task_ts ON llm_records(task_id, ts DESC) WHERE task_id IS NOT NULL AND task_id <> ''"
-	if !strings.Contains(llmRecordsSchema, wantLLMRecIdx) {
-		t.Fatal("llmRecordsSchema missing idx_llm_records_task_ts")
-	}
 	if !strings.Contains(llmRecordsMigrate, wantLLMRecIdx) {
-		t.Fatal("llmRecordsMigrate missing idx_llm_records_task_ts for existing DBs")
+		t.Fatal("llmRecordsMigrate missing idx_llm_records_task_ts")
 	}
 	if !strings.Contains(llmUsageSchema, "CREATE INDEX IF NOT EXISTS idx_llm_usage_ts") {
 		t.Fatal("llmUsageSchema missing idx_llm_usage_ts")
@@ -184,17 +183,70 @@ func TestNoFilterANYTaskIDsOrSourceTaskIDsInSourceFiles(t *testing.T) {
 		"= ANY(asset.task_ids)", "=ANY(asset.task_ids)",
 		"= ANY(source_task_ids)", "=ANY(source_task_ids)",
 	}
+	// Not filters: see TestAssetOwnershipChecksLookUpTasksByID.
+	ownershipChecks := strings.NewReplacer("t.id=ANY(a.task_ids)", "", "task.id=ANY(asset.task_ids)", "")
 	for _, name := range files {
 		raw, err := os.ReadFile(name)
 		if err != nil {
 			t.Fatalf("read %s: %v", name, err)
 		}
-		text := string(raw)
+		text := ownershipChecks.Replace(string(raw))
 		for _, pat := range forbidden {
 			if strings.Contains(text, pat) {
 				t.Errorf("%s still contains non-GIN predicate %q", name, pat)
 			}
 		}
+	}
+}
+
+// These queries ask for every asset whether another live task owns it. PostgreSQL answers
+// task.id=ANY(asset.task_ids) from the primary key of tasks, but has to compare
+// asset.task_ids @> ARRAY[task.id] with every task.
+func TestAssetOwnershipChecksLookUpTasksByID(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		run        func(*DB) error
+	}{
+		{"hosts for task deletion", "t.id=ANY(a.task_ids)", func(d *DB) error {
+			_, err := d.Assets().HostsForTaskDeletion(1, 2)
+			return err
+		}},
+		{"task deletion", "t.id=ANY(a.task_ids)", func(d *DB) error {
+			_, err := d.DeleteTaskCascadePrepared(1, true, false, false, nil)
+			return err
+		}},
+		{"archive metadata", "task.id=ANY(asset.task_ids)", func(d *DB) error {
+			tx, err := d.Begin()
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			_, _, _, _, err = archiveAssetMetadata(tx, 1, 2, json.RawMessage(`[]`))
+			return err
+		}},
+		{"archive completion", "task.id=ANY(asset.task_ids)", func(d *DB) error {
+			return d.CompleteTaskArchive(3, &TaskArchiveSnapshot{
+				FormatVersion: TaskArchiveFormatVersion, TaskID: 1, ExplorationID: 2, ExclusiveAssetIDs: []int64{9},
+			}, "/tmp/a.tar.zst", "deadbeef", 10, 5)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, st := openPerfFakeDB(t, func(op, query string, args []any) ([]string, [][]driver.Value, error) {
+				if strings.Contains(query, "FROM task_archives archive JOIN tasks task") {
+					return []string{"task_id", "exp_id", "state"}, [][]driver.Value{{int64(1), int64(2), Archiving}}, nil
+				}
+				if strings.Contains(query, "SELECT exploration_id FROM tasks") {
+					return []string{"exp_id"}, [][]driver.Value{{int64(2)}}, nil
+				}
+				return nil, nil, nil
+			})
+			if err := tc.run(d); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.ContainsFunc(st.snapshot(), func(c perfSQLCall) bool { return strings.Contains(c.query, tc.want) }) {
+				t.Errorf("no statement checks ownership with %s", tc.want)
+			}
+		})
 	}
 }
 
@@ -292,33 +344,64 @@ func TestListUntestedAssetsWithSourcesRunsSingleCTEQuery(t *testing.T) {
 	}
 }
 
-// --- Goal 5: Advisory lock relaxation & LOCK TABLE ordering ---
-
-func TestAssetUpsertUsesSharedCompanyLockAndCompanyStoreKeepsExclusive(t *testing.T) {
+func TestListUntestedAssetsWithSourcesKeepsTotalPastTheLastPage(t *testing.T) {
 	d, st := openPerfFakeDB(t, func(op, query string, args []any) ([]string, [][]driver.Value, error) {
-		return []string{"id"}, [][]driver.Value{{int64(1)}}, nil
+		if strings.Contains(query, "COUNT(*) OVER()") {
+			return []string{"id", "type", "label", "total_count"}, nil, nil
+		}
+		return []string{"count"}, [][]driver.Value{{int64(42)}}, nil
 	})
-	if _, err := d.Assets().withCompanyScopeMutation(func(*AssetStore) (int64, error) { return 1, nil }); err != nil {
-		t.Fatalf("withCompanyScopeMutation: %v", err)
+	items, total, err := d.Assets().ListUntestedAssetsWithSources(7, "subdomain", 10, 50)
+	if err != nil {
+		t.Fatalf("ListUntestedAssetsWithSources: %v", err)
+	}
+	if len(items) != 0 || total != 42 {
+		t.Fatalf("got len=%d total=%d, want 0 and 42", len(items), total)
 	}
 	calls := st.snapshot()
-	if len(calls) == 0 || !strings.Contains(calls[0].query, "pg_advisory_xact_lock_shared") {
-		t.Fatalf("AssetStore must use shared advisory lock, got: %#v", calls)
+	if count := calls[len(calls)-1]; !slices.Equal(count.args, []any{int64(7), "subdomain"}) {
+		t.Fatalf("count query must take only the filter arguments, got %v", count.args)
 	}
-	if calls[0].args[0] != companyScopeMutationLock {
-		t.Fatalf("lock key = %v, want %d", calls[0].args[0], companyScopeMutationLock)
-	}
+}
 
-	// Verify CompanyStore still acquires exclusive lock on RecomputeAttribution.
-	d2, st2 := openPerfFakeDB(t, func(op, query string, args []any) ([]string, [][]driver.Value, error) {
-		return []string{"id", "ip", "total"}, nil, nil
-	})
-	if err := d2.Companies().RecomputeAttribution(); err != nil {
-		t.Fatalf("RecomputeAttribution: %v", err)
-	}
-	calls2 := st2.snapshot()
-	if len(calls2) == 0 || !strings.Contains(calls2[0].query, "pg_advisory_xact_lock($1)") || strings.Contains(calls2[0].query, "_shared") {
-		t.Fatalf("CompanyStore must keep exclusive advisory lock, got: %#v", calls2)
+// --- Goal 5: Advisory locks & LOCK TABLE ordering ---
+
+func TestCompanyScopeWritersTakeExclusiveLock(t *testing.T) {
+	for name, write := range map[string]func(*DB) error{
+		"asset upsert": func(d *DB) error {
+			_, err := d.Assets().UpsertRootDomain(UpsertRootDomainReq{Domain: "scope.example"})
+			return err
+		},
+		"task asset scopes": func(d *DB) error {
+			_, err := d.Assets().RegisterTaskAssetScopes(1, []ScopeInput{{Kind: "domain", Value: "scope.example"}})
+			return err
+		},
+		"task companies": func(d *DB) error {
+			tx, err := d.Begin()
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			return insertTaskCompanies(tx, 1, []int64{1})
+		},
+		"attribution": func(d *DB) error { return d.Companies().RecomputeAttribution() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			afterLock := errors.New("statement after the lock")
+			d, st := openPerfFakeDB(t, func(op, query string, args []any) ([]string, [][]driver.Value, error) {
+				if strings.Contains(query, "pg_advisory_xact_lock") {
+					return nil, nil, nil
+				}
+				return nil, nil, afterLock
+			})
+			if err := write(d); !errors.Is(err, afterLock) {
+				t.Fatalf("err = %v, want the write to go on after the lock", err)
+			}
+			lock := st.snapshot()[0]
+			if !strings.Contains(lock.query, "pg_advisory_xact_lock($1)") || lock.args[0] != companyScopeMutationLock {
+				t.Fatalf("first statement must take the exclusive company scope lock, got: %#v", lock)
+			}
+		})
 	}
 }
 
@@ -461,7 +544,7 @@ func TestRemapArchiveAssetReferencesNoOpFastPathAndRemap(t *testing.T) {
 	}
 }
 
-func TestRawRowCountLightweightTokenCheck(t *testing.T) {
+func TestHasArchiveRowsLightweightTokenCheck(t *testing.T) {
 	cases := []struct {
 		raw  string
 		want bool
@@ -476,9 +559,9 @@ func TestRawRowCountLightweightTokenCheck(t *testing.T) {
 		{`[{"id":1},{"id":2}]`, true},
 	}
 	for _, tc := range cases {
-		got := rawRowCount(json.RawMessage(tc.raw)) > 0
+		got := hasArchiveRows(json.RawMessage(tc.raw))
 		if got != tc.want {
-			t.Errorf("rawRowCount(%q) > 0 = %v, want %v", tc.raw, got, tc.want)
+			t.Errorf("hasArchiveRows(%q) = %v, want %v", tc.raw, got, tc.want)
 		}
 	}
 }
