@@ -247,21 +247,12 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 	s.cfgMu.Unlock()
 	s.invalidateTaskAgents()
 
-	s.wakeAllTaskWorkers()
+	s.engine.wakeAllWorkers()
 	// wake the active task so a task created while idle starts exploring.
 	if t := s.m.ActiveTask(); t != nil {
 		t.Notify()
 	}
 	return nil
-}
-
-func (s *Server) wakeAllTaskWorkers() {
-	if s == nil || s.m == nil {
-		return
-	}
-	for _, t := range s.m.List() {
-		t.wakeWorkers()
-	}
 }
 
 // loadProfileConfig builds an agent.Config from a specific profile id (with its key).
@@ -417,7 +408,7 @@ func (s *Server) invalidateProfileAgents() {
 		s.m.InvalidateAllAgents()
 	}
 	s.invalidateTaskAgents()
-	s.wakeAllTaskWorkers()
+	s.engine.wakeAllWorkers()
 }
 
 func (s *Server) chatAgentRef() *agent.ChatAgent {

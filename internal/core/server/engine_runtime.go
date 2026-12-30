@@ -134,6 +134,12 @@ func (e *Engine) taskStatus(t *Task) string {
 	return t.statusFast()
 }
 
+// taskGated reports whether a task must not start a planning round or claim an
+// intent now: it is being deleted, paused, settling after its deadline, or over.
+func (e *Engine) taskGated(t *Task) bool {
+	return e.IsDeleting(t.ID) || e.IsPaused(t.ID) || e.isSettling(t.ID) || isTerminalStatus(e.taskStatus(t))
+}
+
 // snapshotFor returns the planner/worker a task should run on, from the task-router
 // resolver. nil,nil means the task is deliberately unavailable (e.g. an exhausted
 // failover chain); there is no global-pair fallback.
@@ -244,21 +250,13 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 				break drain
 			}
 		}
-		if e.IsDeleting(t.ID) {
-			return
-		}
-		if e.IsPaused(t.ID) {
-			return // user-paused: don't plan
-		}
 		// 任务级超时收尾中:丢弃普通唤醒——worker 收尾写回、Resume 的 Notify 都不再
 		// 触发常规规划轮;终局那一轮由协调器(settleTask)直接驱动,不走这里。
-		if e.isSettling(t.ID) {
-			return
-		}
+		//
 		// terminal task (goals all met → done, or failed): the run is over. A
 		// resume/nudge — e.g. auto-resume of the active task on restart — must NOT
 		// re-plan (it would burn an LLM round and re-confirm a settled result).
-		if isTerminalStatus(t.statusFast()) {
+		if e.taskGated(t) {
 			return
 		}
 		planner, _ := e.snapshotFor(t)
@@ -344,13 +342,13 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 
 func (e *Engine) workerLoop(ctx context.Context, t *Task, name string) {
 	for {
-		if ctx.Err() != nil || e.IsDeleting(t.ID) {
+		if ctx.Err() != nil {
 			return
 		}
 		// Capture the broadcast wake channel BEFORE reading any gating state so
 		// a concurrent Resume/revive/ApplyLLM/add_intent cannot be lost.
 		wakeCh := t.workerWakeCh()
-		if e.IsPaused(t.ID) || e.isSettling(t.ID) || isTerminalStatus(e.taskStatus(t)) {
+		if e.taskGated(t) {
 			if waitCtxOrSignal(ctx, wakeCh) {
 				return
 			}
@@ -358,13 +356,15 @@ func (e *Engine) workerLoop(ctx context.Context, t *Task, name string) {
 		}
 		_, worker := e.snapshotFor(t)
 		if worker == nil {
-			if waitCtxOrSignal(ctx, wakeCh) {
+			// Also the answer while the database cannot be read, and nothing signals
+			// that it is back: ask again after a while.
+			if waitCtxOrSignalTimeout(ctx, wakeCh, 1500*time.Millisecond) {
 				return
 			}
 			continue
 		}
 		if !e.beginTaskOperation(t.ID) {
-			return
+			continue // a delete began after the gate; wait there for its outcome
 		}
 		claimed := e.runWorkerStep(ctx, t, name, worker)
 		e.decInflight(t.ID)
