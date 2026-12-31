@@ -20,7 +20,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/Elysia20220909/liminwall/internal/core/locale"
@@ -235,48 +234,17 @@ func Fetch(ctx context.Context, c Config, auth Credentials, q Query) (*Evidence,
 	dedup := splunkDeduplicateFields(c.CorrelationField, c.ActionField)
 	earliest := strconv.FormatFloat(float64(q.Start.UnixNano())/1e9, 'f', 6, 64)
 	latest := strconv.FormatFloat(float64(q.End.UnixNano())/1e9, 'f', 6, 64)
-	sources := [2]struct{ kind, st string }{{"audit", c.AuditSourcetype}, {"alert", c.AlertSourcetype}}
-	type fetchResult struct {
-		body []byte
-		err  error
-	}
-	var results [2]fetchResult
-	reqCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	var wg sync.WaitGroup
-	for i, s := range sources {
+	// One search at a time: collections already run side by side, and the number of
+	// concurrent searches a Splunk role may open is small.
+	for _, s := range []struct{ kind, st string }{{"audit", c.AuditSourcetype}, {"alert", c.AlertSourcetype}} {
 		// Names have restrictive allowlists, and the correlation ID is generated
 		// by Liminwall. No free-form query or state-changing command is accepted.
 		search := fmt.Sprintf(`search index="%s" sourcetype="%s" | spath%s | where '%s' = "%s" | head %d`, c.Index, s.st, dedup, c.CorrelationField, q.CorrelationID, maxRows+1)
-		form := url.Values{"search": {search}, "output_mode": {"json"}, "output_time_format": {splunkOutputTimeFormat}, "earliest_time": {earliest}, "latest_time": {latest}, "preview": {"false"}}
-		wg.Add(1)
-		go func(idx int, values url.Values) {
-			defer wg.Done()
-			b, err := request(reqCtx, c, auth, "/services/search/v2/jobs/export", values)
-			results[idx] = fetchResult{body: b, err: err}
-			if err != nil {
-				cancel()
-			}
-		}(i, form)
-	}
-	wg.Wait()
-	if results[0].err != nil || results[1].err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+		b, e := request(ctx, c, auth, "/services/search/v2/jobs/export", url.Values{"search": {search}, "output_mode": {"json"}, "output_time_format": {splunkOutputTimeFormat}, "earliest_time": {earliest}, "latest_time": {latest}, "preview": {"false"}})
+		if e != nil {
+			return nil, e
 		}
-		if results[0].err != nil && !errors.Is(results[0].err, context.Canceled) {
-			return nil, results[0].err
-		}
-		if results[1].err != nil && !errors.Is(results[1].err, context.Canceled) {
-			return nil, results[1].err
-		}
-		if results[0].err != nil {
-			return nil, results[0].err
-		}
-		return nil, results[1].err
-	}
-	for i, s := range sources {
-		if e = parseExport(results[i].body, s.kind, c, q, out); e != nil {
+		if e = parseExport(b, s.kind, c, q, out); e != nil {
 			return nil, e
 		}
 	}

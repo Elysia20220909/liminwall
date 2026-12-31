@@ -230,6 +230,31 @@ func TestClosedLoopRuleCompletedEmptyAndPartialStreams(t *testing.T) {
 	}
 }
 
+// Zero rows count as a finished search only when the final marker ends a stream without previews.
+func TestClosedLoopRuleEmptyResultNeedsFinalMarker(t *testing.T) {
+	q := sourceQuery()
+	b, cand := shadowRules()
+	for _, tc := range []struct {
+		name, body string
+		finished   bool
+	}{
+		{"final marker", `{"lastrow":true}`, true},
+		{"line after the marker", `{"lastrow":true}` + "\n" + `{"messages":[{"type":"INFO"}]}`, false},
+		{"preview before the marker", `{"preview":true,"result":{}}` + "\n" + `{"lastrow":true}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, auth := sourceFixture(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, tc.body) })
+			out, err := FetchClosedLoopRules(t.Context(), c, auth, q, shadowScope(q), investigation.DefaultMapping(), b, cand)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if unfinished := strings.Contains(strings.Join(out.Warnings, "\n"), "検索の完了表示がない"); unfinished == tc.finished {
+				t.Fatalf("finished=%v expected, warnings: %v", tc.finished, out.Warnings)
+			}
+		})
+	}
+}
+
 func TestClosedLoopRuleFailedQueryStillHasSafeProvenance(t *testing.T) {
 	q := sourceQuery()
 	b, cand := shadowRules()

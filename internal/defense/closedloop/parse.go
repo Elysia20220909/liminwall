@@ -244,6 +244,12 @@ func decodeEventFields(d *json.Decoder, e *Event) error {
 		if err := d.Decode(&rawVal); err != nil {
 			return err
 		}
+		// RawMessage keeps a number as text, so its range has to be checked here.
+		if len(rawVal) > 0 && (rawVal[0] == '-' || (rawVal[0] >= '0' && rawVal[0] <= '9')) {
+			if _, err := strconv.ParseFloat(string(rawVal), 64); err != nil {
+				return err
+			}
+		}
 		e.Fields[key] = rawVal
 	}
 	_, err = d.Token()
@@ -382,20 +388,6 @@ func ParseDataset(raw string) (*Dataset, error) {
 
 // Canonical searchable scalar values ignore IDs, labels and observation times.
 // Relabeling/reidentifying the same log cannot turn tuning data into held-out data.
-func contentHash(e Event) string {
-	if e.contentDigest != "" {
-		return e.contentDigest
-	}
-	if e.scalars != nil {
-		return contentHashScalars(e.scalars)
-	}
-	normalized := make(map[string]string, len(e.Fields))
-	for key, raw := range e.Fields {
-		normalized[key], _ = scalar(raw)
-	}
-	return contentHashScalars(normalized)
-}
-
 func contentHashScalars(normalized map[string]string) string {
 	b, _ := json.Marshal(normalized)
 	return Hash(b)

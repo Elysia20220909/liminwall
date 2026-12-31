@@ -545,6 +545,10 @@ func readRows(f InputFile, visit func(map[string]any, string, int) error) error 
 			start := d.InputOffset()
 			v, e := decodeValue(d, 0)
 			if e != nil {
+				var rule ruleError
+				if !errors.As(e, &rule) {
+					return invalid(locale.T("JSON 配列の項目が正しくありません"))
+				}
 				return invalid(e.Error())
 			}
 			fields, ok := v.(map[string]any)
@@ -645,9 +649,15 @@ func decodeObject(s string) (map[string]any, error) {
 	}
 	return m, nil
 }
+
+// ruleError is a broken rule of decodeValue. Every other error it returns means broken JSON.
+type ruleError string
+
+func (e ruleError) Error() string { return string(e) }
+
 func decodeValue(d *json.Decoder, depth int) (any, error) {
 	if depth > 64 {
-		return nil, errors.New(locale.T("JSON のネストの深さは 64 段階以下である必要があります"))
+		return nil, ruleError(locale.T("JSON のネストの深さは 64 段階以下である必要があります"))
 	}
 	t, e := d.Token()
 	if e != nil {
@@ -670,7 +680,7 @@ func decodeValue(d *json.Decoder, depth int) (any, error) {
 				return nil, errors.New(locale.T("JSON のフィールド名が正しくありません"))
 			}
 			if _, exists := m[key]; exists {
-				return nil, errors.New(locale.T("重複した JSON フィールドがあります: ") + key)
+				return nil, ruleError(locale.T("重複した JSON フィールドがあります: ") + key)
 			}
 			v, e := decodeValue(d, depth+1)
 			if e != nil {

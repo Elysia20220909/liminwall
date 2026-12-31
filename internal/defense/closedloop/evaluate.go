@@ -34,6 +34,7 @@ type Event struct {
 	BaselineAlertAt  string                     `json:"baseline_alert_at,omitempty"`
 	CandidateAlertAt string                     `json:"candidate_alert_at,omitempty"`
 
+	// Fields and the three times in parsed form, which is what evaluation reads. Only ParseDataset sets them.
 	scalars            map[string]string
 	contentDigest      string
 	occurredTime       time.Time
@@ -208,28 +209,13 @@ func cloneRule(rule Rule) Rule {
 	}
 	return out
 }
-func eventScalar(e Event, field string) (string, bool) {
-	if e.scalars != nil {
-		v, ok := e.scalars[field]
-		return v, ok
-	}
-	raw, ok := e.Fields[field]
-	if !ok {
-		return "", false
-	}
-	v, _ := scalar(raw)
-	return v, true
-}
-func match(e Event, rule Rule) (string, []string) {
-	return matchCompiled(e, compileRule(rule), true)
-}
 func matchCompiled(e Event, rule compiledRule, needMissing bool) (string, []string) {
 	unknown := false
 	var missing map[string]bool
 	for _, branch := range rule.any {
 		branchUnknown, branchFalse := false, false
 		for _, c := range branch.all {
-			value, ok := eventScalar(e, c.field)
+			value, ok := e.scalars[c.field]
 			if !ok {
 				branchUnknown = true
 				if needMissing {
@@ -288,27 +274,14 @@ func ratio(n, d int) *float64 {
 	return &value
 }
 func detectionDelay(e Event, kind string) (float64, bool) {
-	if e.scalars != nil {
-		occ := e.occurredTime
-		at := e.baselineAlertTime
-		if kind == "candidate" {
-			at = e.candidateAlertTime
-		}
-		if !occ.IsZero() && !at.IsZero() {
-			return at.Sub(occ).Seconds(), true
-		}
+	at := e.baselineAlertTime
+	if kind == "candidate" {
+		at = e.candidateAlertTime
+	}
+	if e.occurredTime.IsZero() || at.IsZero() {
 		return 0, false
 	}
-	at := e.BaselineAlertAt
-	if kind == "candidate" {
-		at = e.CandidateAlertAt
-	}
-	if e.OccurredAt != "" && at != "" {
-		start, _ := time.Parse(time.RFC3339Nano, e.OccurredAt)
-		end, _ := time.Parse(time.RFC3339Nano, at)
-		return end.Sub(start).Seconds(), true
-	}
-	return 0, false
+	return at.Sub(e.occurredTime).Seconds(), true
 }
 func recordMetric(out *Metrics, totalDelay *float64, e Event, state, kind string, timestampsConfirmed bool) {
 	if e.Label == "attack" {
@@ -424,10 +397,10 @@ func Evaluate(in Input) (*Result, error) {
 	contents := make(map[string]bool, len(tuning.Events))
 	for _, event := range tuning.Events {
 		ids[event.EventID] = true
-		contents[contentHash(event)] = true
+		contents[event.contentDigest] = true
 	}
 	for _, event := range evaluation.Events {
-		if ids[event.EventID] || contents[contentHash(event)] {
+		if ids[event.EventID] || contents[event.contentDigest] {
 			return nil, invalid(locale.T("改善用と評価用のデータが重なっています: %s"), event.EventID)
 		}
 	}

@@ -318,7 +318,7 @@ def check_recording_proxy_artifacts(data_dir):
 # formats without a stdlib codec (.zst/.lz4) are reported as skipped, never clean.
 STDLIB_LOG_OPENERS = {".gz": gzip.open, ".bz2": bz2.open, ".xz": lzma.open, ".lzma": lzma.open}
 UNSUPPORTED_COMPRESSED_EXTS = {".zst", ".zstd", ".lz4", ".lz", ".zip", ".7z", ".br"}
-LOG_CHUNK_SIZE = 1024 * 1024  # 1 MiB binary chunks
+LOG_CHUNK_SIZE = 8192  # small: a damaged archive loses the whole read that reaches the damage
 LOG_MARKER_BYTES = tuple((m, m["value"].encode("utf-8")) for m in LOG_MARKERS)
 LOG_OVERLAP = max(len(mb) for _, mb in LOG_MARKER_BYTES) - 1
 
@@ -353,25 +353,20 @@ def scan_logs(logs, log_dirs):
         if os.path.splitext(path)[1].lower() in UNSUPPORTED_COMPRESSED_EXTS:
             skipped.append(path)
             continue
-        # Scan 1 MiB binary chunks without copying whole chunks: search each raw
-        # chunk plus a small boundary seam (tail + head), decoding only on hits.
+        # Search each raw chunk plus a small boundary seam (tail + head). read1, not
+        # read: when a cut-off archive raises, read drops the text it already had.
         pending = list(LOG_MARKER_BYTES)
         tail = b""
         try:
             with open_log_stream(path) as f:
                 while pending:
-                    chunk = f.read(LOG_CHUNK_SIZE)
+                    chunk = f.read1(LOG_CHUNK_SIZE)
                     if not chunk:
                         break
                     seam = tail + chunk[:LOG_OVERLAP] if tail else b""
                     still = []
                     for marker, mbytes in pending:
-                        src, idx = chunk, chunk.find(mbytes)
-                        if idx == -1 and seam:
-                            src, idx = seam, seam.find(mbytes)
-                        if idx != -1 and (
-                            src[idx:idx + len(mbytes)].decode("utf-8", "replace") == marker["value"]
-                        ):
+                        if mbytes in chunk or mbytes in seam:
                             findings.append(Finding(
                                 "log-marker", marker["severity"],
                                 f"Liminwall {marker['title']} in log",
@@ -753,13 +748,13 @@ def self_test():
             f.write("a normal line with no markers\n")
         lf, _ = scan_logs([logpath], [])
         check("logs: all three markers fire", len(lf) == 3)
-        # Chunk-boundary overlap: place the multi-byte UTF-8 marker across 1 MiB.
+        # Chunk-boundary overlap: place the multi-byte UTF-8 marker across two chunks.
         boundlog = os.path.join(tmp, "boundary.log")
         guard_b = LOG_MARKERS[2]["value"].encode("utf-8")
         with open(boundlog, "wb") as f:
             f.write(b"x" * (LOG_CHUNK_SIZE - 5) + guard_b + b"\n")
         bf, _ = scan_logs([boundlog], [])
-        check("logs: multi-byte marker across 1 MiB chunk boundary fires", len(bf) == 1)
+        check("logs: multi-byte marker across a chunk boundary fires", len(bf) == 1)
 
         # 3b. rotated (compressed) logs under a --log-dir are scanned too, not
         # silently skipped. A responder pointing at /var/log/liminwall expects the
@@ -782,6 +777,16 @@ def self_test():
         check("rotated: the .gz/.xz enrichment markers (missed by a plain read) are found",
               sum("enrichment prober" in t for t in rtitles) == 2)
         check("rotated: nothing is reported as skipped when every file has a stdlib codec", rskip == [])
+        # A rotation cut short, or NUL-filled by a crash, still yields what precedes that point.
+        for ext, opener in STDLIB_LOG_OPENERS.items():
+            badlog = os.path.join(tmp, "bad.log" + ext)
+            with opener(badlog, "wt", encoding="utf-8") as f:
+                f.write("GET / HTTP/1.1 liminwall-enrich/1.0\n" + "a normal line\n" * 1000)
+            size = os.path.getsize(badlog)
+            for end, state in ((size - 4, "truncated"), (size, "NUL-filled")):
+                os.truncate(badlog, end)
+                check(f"rotated: a {state} {ext} log still fires on the marker before that point",
+                      len(scan_logs([badlog], [])[0]) == 1)
 
         # 3c. a format with no stdlib codec (.zst) is reported as skipped, never
         # silently treated as clean.

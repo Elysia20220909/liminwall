@@ -185,7 +185,8 @@ package_binary() {
   cp -R skills "$package_root/"
   cp config.example.json "$package_root/"
   if [ -f README.md ]; then cp README.md "$package_root/"; fi
-  (cd "$LIMINWALL_PACKAGE_DIR" && zip -q -r -9 "$(basename "$archive")" "$(basename "$package_root")")
+  # 古い bash（macOS 標準の 3.2）は、( ) の失敗では set -e で止まらない。
+  (cd "$LIMINWALL_PACKAGE_DIR" && zip -q -r -9 "$(basename "$archive")" "$(basename "$package_root")") || exit
   rm -rf "$package_root"
   ok "リリースアーカイブ: $archive"
 }
@@ -234,9 +235,9 @@ write_checksums() {
   [ "$LIMINWALL_PACKAGE" = "1" ] || return 0
   checksum_file="$LIMINWALL_PACKAGE_DIR/SHA256SUMS"
   if command -v sha256sum >/dev/null 2>&1; then
-    (cd "$LIMINWALL_PACKAGE_DIR" && LC_ALL=C sh -c 'for archive in *.zip; do [ -e "$archive" ] || continue; sha256sum "$archive"; done' > "$(basename "$checksum_file")")
+    (cd "$LIMINWALL_PACKAGE_DIR" && LC_ALL=C sh -ec 'for archive in *.zip; do sha256sum "$archive"; done' > "$(basename "$checksum_file")") || exit
   elif command -v shasum >/dev/null 2>&1; then
-    (cd "$LIMINWALL_PACKAGE_DIR" && LC_ALL=C sh -c 'for archive in *.zip; do [ -e "$archive" ] || continue; shasum -a 256 "$archive"; done' > "$(basename "$checksum_file")")
+    (cd "$LIMINWALL_PACKAGE_DIR" && LC_ALL=C sh -ec 'for archive in *.zip; do shasum -a 256 "$archive"; done' > "$(basename "$checksum_file")") || exit
   else
     warn "sha256sum も shasum も見つからないため SHA256SUMS をスキップします"
     return 0
@@ -299,8 +300,18 @@ if [ "$LIMINWALL_BUILD_JOBS" -le 1 ] || [ "${#clean_targets[@]}" -le 1 ] || [ "$
 else
   info "${#clean_targets[@]} ターゲットを最大 ${LIMINWALL_BUILD_JOBS} 並列でビルドします"
   build_log_dir="$(mktemp -d)"
-  cleanup_build_logs() { rm -rf "$build_log_dir"; }
-  trap cleanup_build_logs EXIT
+  # 途中で終わるときは、裏のビルドを子プロセスごと止める。残すと、終了したあとに zip を書き出す。
+  cleanup_builds() {
+    for pid in $(jobs -pr); do
+      kill -TERM -- "-$pid" 2>/dev/null || true
+    done
+    wait || true
+    rm -rf "$build_log_dir"
+  }
+  trap cleanup_builds EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
 
   active_pids=()
   active_rc_files=()
@@ -352,14 +363,19 @@ else
     target="${clean_targets[$i]}"
     log_file="$build_log_dir/$i.log"
     rc_file="$build_log_dir/$i.rc"
+    # ビルドごとにプロセスグループを分け、cleanup_builds からまとめて止められるようにする。
+    # set -m の間に始めた処理は端末の標準入力を引き継ぎ、読むと止まったままになるので、/dev/null を渡す。
+    set -m
     (
-      rc=0
-      ( build_target "$target" ) >"$log_file" 2>&1 || rc=$?
-      printf '%s\n' "$rc" >"$rc_file.tmp"
-      mv "$rc_file.tmp" "$rc_file"
+      # || や if の中で呼ぶと、build_target の set -e が効かず、途中の失敗を見落とす。
+      set +e
+      ( set -e; build_target "$target" ) >"$log_file" 2>&1
+      rc=$?
+      printf '%s\n' "$rc" >"$rc_file.tmp" && mv "$rc_file.tmp" "$rc_file"
       exit "$rc"
-    ) &
+    ) </dev/null &
     pid="$!"
+    set +m
     active_pids+=("$pid")
     active_rc_files+=("$rc_file")
     target_logs+=("$log_file")
@@ -373,7 +389,7 @@ else
   for i in "${!target_names[@]}"; do
     cat "${target_logs[$i]}"
     rc="$(cat "${target_rc_files[$i]}" 2>/dev/null || printf '1\n')"
-    if [ "$rc" -ne 0 ]; then
+    if [ "$rc" != 0 ]; then
       warn "ターゲットビルドに失敗しました: ${target_names[$i]} (exit ${rc})"
       build_fail=1
     fi

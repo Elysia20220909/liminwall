@@ -8,10 +8,12 @@
 # detection you cannot run is only a claim" guarantee the suricata/ suite already
 # gives the network rule with a pcap replay.
 #
-# It proves six properties with no host dependency beyond Docker (pySigma runs in
+# It proves seven properties with no host dependency beyond Docker (pySigma runs in
 # a container, nothing is installed on the host and nothing is written to the repo
 # tree):
 #
+#   placement rule location         a correlation rule saved outside correlation/ is
+#                                   refused, not skipped
 #   atomic 1  rule/sample pairing   every atomic rule has an events/<name>.json and
 #                                   every events file maps to a rule (no orphans)
 #   atomic 2  true positives        each rule matches all of its malicious events
