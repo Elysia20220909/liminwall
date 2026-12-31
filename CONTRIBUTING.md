@@ -85,7 +85,7 @@ Liminwall は、派生元（[NOTICE](NOTICE)）の推論・エージェント判
 
 ### 必要なバージョン
 
-- Go 1.26 以上(`go.mod` 基準)
+- Go 1.27.5 以上(`go.mod` 基準)
 - Node.js 22 以上(リリースワークフロー基準)
 - Docker と Docker Compose(ローカルでの実行・検証用)
 
@@ -110,7 +110,7 @@ go test ./internal/ai/agent/
 ```bash
 docker run --rm -v "$PWD":/src -w /src \
   -v liminwall-gomod:/go/pkg/mod -v liminwall-gocache:/root/.cache/go-build \
-  golang:1.26 sh -c 'go build $(./scripts/ci/go-packages.sh) && go vet ./internal/ai/agent/ && go test ./internal/ai/agent/'
+  golang:1.27.5 sh -c 'go build $(./scripts/ci/go-packages.sh) && go vet ./internal/ai/agent/ && go test ./internal/ai/agent/'
 ```
 
 #### DB 統合テスト (postgres が必要)
@@ -139,7 +139,7 @@ until docker exec liminwall-pg pg_isready -U liminwall -d liminwall >/dev/null 2
 docker run --rm --network liminwall-db -v "$PWD":/src -w /src \
   -v liminwall-gomod:/go/pkg/mod -v liminwall-gocache:/root/.cache/go-build \
   -e LIMINWALL_PG_DSN='postgres://liminwall:liminwall@liminwall-pg:5432/liminwall?sslmode=disable' \
-  golang:1.26 sh -c 'go test ./internal/ai/agent/ -count=1'
+  golang:1.27.5 sh -c 'go test ./internal/ai/agent/ -count=1'
 
 # 3) 片付けます。
 docker rm -f liminwall-pg && docker network rm liminwall-db

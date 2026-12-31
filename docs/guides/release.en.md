@@ -71,12 +71,12 @@ LIMINWALL_LOCAL_PROXY_PORT=18888 \
 
 Verify [http://localhost:18887/setup/](http://localhost:18887/setup/) displays a clean initial setup flow with zero prior tasks, logs, or LLM profiles. Stop afterward without deleting data using the same env vars and `docker compose --env-file .env.local -f deploy/compose/local.yml stop`.
 
-## Binary releases & cryptographic dual signatures
+## Binary releases & post-quantum ML-DSA-87 signatures
 
 Self-update binary releases follow a 3-stage pipeline:
 
 1. Tag a commit already reachable from `main` with `vMAJOR.MINOR.PATCH` and push (`protect-release-tags-create` ruleset restricts `refs/tags/v*` creation to admins).
 2. `.github/workflows/release.yml` pauses at GitHub Environment `production` (`wait_timer: 0`, `prevent_self_review` off for solo maintainer, admin bypass disabled, ref policy restricted to `v*`, zero environment secrets/variables). Verify tag/commit/`environment: production`/`release.yml` before clicking **Approve and deploy**. It builds 5 platform ZIPs, 2 SBOMs (`sbom-go.json`, `sbom-web.cdx.json`), `SHA256SUMS`, and SLSA build provenance attestations into a **draft** release.
-3. Maintainer verifies provenance locally via `gh attestation verify` and runs `scripts/release/sign-release.sh vX.Y.Z` using the offline signing key (default `~/.config/liminwall-release/release.pem`, never committed or uploaded to GitHub Secrets) to generate **Ed25519 (`SHA256SUMS.sig`) + ML-DSA-87 (`SHA256SUMS.mldsa87.sig`) dual signatures** before publishing ([RFC 0010](../rfcs/0010-supply-chain.md), Japanese).
+3. Maintainer verifies provenance locally via `gh attestation verify` and runs `scripts/release/sign-release.sh vX.Y.Z` using the offline ML-DSA-87 signing key (default `~/.config/liminwall-release/release-mldsa87.key.pem`, never committed or uploaded to GitHub Secrets) to generate the mandatory **NIST FIPS 204 ML-DSA-87 (`SHA256SUMS.mldsa87.sig`, context `liminwall-release-v1`) signature** before publishing ([RFC 0008](../rfcs/0008-post-quantum.md), [RFC 0010](../rfcs/0010-supply-chain.md), Japanese).
 
-The runtime embeds two public verification keys in `selfupdate/signature.go` (primary + offline backup). Note that in-place auto-update swaps (`liminwall.new` / `liminwall.old`) only run on public releases (unauthenticated GitHub checks fail closed on private repos) and require write permission to the binary directory, so container runs keep `/app` non-writable under the unprivileged app user.
+The runtime embeds two ML-DSA-87 public verification keys in `selfupdate/signature.go` (`releasePQKeys`: primary + offline backup). Note that in-place manual one-click update swaps (`liminwall.new` / `liminwall.old`) only run on public releases (unauthenticated GitHub checks fail closed on private repos) and require write permission to the binary directory, so container runs keep `/app` non-writable under the unprivileged app user.

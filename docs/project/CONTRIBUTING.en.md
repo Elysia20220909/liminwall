@@ -87,7 +87,7 @@ The original (Chinese) is preserved as `finding-traffic-evidence-zh.md` in the s
 
 ### Required versions
 
-- Go 1.26 or later (per `go.mod`)
+- Go 1.27.5 or later (per `go.mod`)
 - Node.js 22 or later (per the release workflow)
 - Docker and Docker Compose (for local runs and verification)
 
@@ -112,7 +112,7 @@ build caches in named volumes makes re-runs faster.
 ```bash
 docker run --rm -v "$PWD":/src -w /src \
   -v liminwall-gomod:/go/pkg/mod -v liminwall-gocache:/root/.cache/go-build \
-  golang:1.26 sh -c 'go build $(./scripts/ci/go-packages.sh) && go vet ./internal/ai/agent/ && go test ./internal/ai/agent/'
+  golang:1.27.5 sh -c 'go build $(./scripts/ci/go-packages.sh) && go vet ./internal/ai/agent/ && go test ./internal/ai/agent/'
 ```
 
 #### DB integration tests (postgres required)
@@ -142,7 +142,7 @@ until docker exec liminwall-pg pg_isready -U liminwall -d liminwall >/dev/null 2
 docker run --rm --network liminwall-db -v "$PWD":/src -w /src \
   -v liminwall-gomod:/go/pkg/mod -v liminwall-gocache:/root/.cache/go-build \
   -e LIMINWALL_PG_DSN='postgres://liminwall:liminwall@liminwall-pg:5432/liminwall?sslmode=disable' \
-  golang:1.26 sh -c 'go test ./internal/ai/agent/ -count=1'
+  golang:1.27.5 sh -c 'go test ./internal/ai/agent/ -count=1'
 
 # 3) Clean up.
 docker rm -f liminwall-pg && docker network rm liminwall-db

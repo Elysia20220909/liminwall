@@ -229,7 +229,7 @@ If you do not have Go locally, you can run the same thing under Docker.
 ```bash
 docker run --rm -v "$PWD":/src -w /src \
   -v liminwall-gomod:/go/pkg/mod -v liminwall-gocache:/root/.cache/go-build \
-  golang:1.26 sh -c 'pkgs=$(./scripts/ci/go-packages.sh) && go build $pkgs && go vet $pkgs && go test -count=1 $pkgs'
+  golang:1.27.5 sh -c 'pkgs=$(./scripts/ci/go-packages.sh) && go build $pkgs && go vet $pkgs && go test -count=1 $pkgs'
 ```
 
 When you translate a user-facing string, add a regression test (`*_localized_test.go`) that asserts
@@ -354,7 +354,7 @@ create a **draft** GitHub Release on
 SBOMs (`sbom-go.json`, `sbom-web.cdx.json`), `SHA256SUMS`, and build provenance attestations
 ([RFC 0010](../rfcs/0010-supply-chain.md)).
 Self-update (`selfupdate.Repo`) reads only this repository (`Elysia20220909/liminwall`), and only publishes
-after a maintainer attaches offline Ed25519 + ML-DSA-87 signatures via `scripts/release/sign-release.sh`.
+after a maintainer attaches an offline NIST FIPS 204 ML-DSA-87 signature (`SHA256SUMS.mldsa87.sig`) via `scripts/release/sign-release.sh`.
 
 ### 9.1 How to cut a release
 
@@ -422,7 +422,7 @@ docker run --rm -v "$PWD":/app -w /app \
   -e LIMINWALL_SKIP_FRONTEND=1 -e LIMINWALL_SKIP_NPM_CI=1 \
   -e LIMINWALL_COMPRESS=0 -e LIMINWALL_PACKAGE=1 -e LIMINWALL_PACKAGE_DIR=dist \
   -e LIMINWALL_BUILD_VERSION=v0.0.0-local \
-  golang:1.26 bash -c 'apt-get update && apt-get install -y zip && ./scripts/release/build.sh --target linux/amd64'
+  golang:1.27.5 bash -c 'apt-get update && apt-get install -y zip && ./scripts/release/build.sh --target linux/amd64'
 # 4) Confirm the outputs: dist/liminwall-linux-amd64/liminwall · dist/*.zip · dist/SHA256SUMS
 ```
 

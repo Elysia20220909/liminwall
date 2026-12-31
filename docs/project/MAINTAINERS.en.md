@@ -16,7 +16,7 @@ This document defines the maintenance structure, primary maintainer responsibili
 1. **Defense-first invariants:** The default build always remains defense-only (RFC 0003). Attack simulation endpoints stay disabled (`404`) unless explicitly built with `-tags offensive`.
 2. **Pull requests and automated gates:**
    - All changes target `main` via Pull Requests gated by `ci.yml`, `ci-go.yml`, `ci-web.yml`, `detections.yml`, and `runner-isolation.yml`.
-   - Releases and tags (`v*`) require owner approval in the GitHub `production` environment and verification against `.github/release-signers.asc` (OpenPGP) plus ML-DSA-87 dual signatures.
+   - Releases and tags (`v*`) require owner approval in the GitHub `production` environment, tag verification against `.github/release-signers.asc` (OpenPGP) or `.github/release-signers` (OpenSSH `ecdsa-sha2-nistp384`), and mandatory offline NIST FIPS 204 ML-DSA-87 (`SHA256SUMS.mldsa87.sig`) release signing.
 3. **Dependency hygiene and vulnerability handling:**
    - Dependabot PRs are reviewed alongside `scripts/tests/test_supply_chain.py` and Go toolchain checks.
    - Vulnerability disclosures follow [`SECURITY.en.md`](SECURITY.en.md).

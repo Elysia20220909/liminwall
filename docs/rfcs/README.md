@@ -13,7 +13,7 @@ Liminwall の主要なセキュリティ基盤・アーキテクチャ仕様は�
 | RFC 0005 | Task Quarantine | 禁止呼出・連続拒否に対する段階的タスク隔離と復旧 | [0005-task-quarantine.md](0005-task-quarantine.md) |
 | RFC 0006 | Secrets at Rest | LLM キー・プロキシ・設定値の保存時暗号化と鍵ローテーション | [0006-secrets-at-rest.md](0006-secrets-at-rest.md) |
 | RFC 0007 | Password Hashing | Argon2id による認証とセッション JWT 鍵分離 | [0007-password-hashing.md](0007-password-hashing.md) |
-| RFC 0008 | Post-Quantum Cryptography | HPKE（ML-KEM）アーカイブ暗号化と ML-DSA-87 署名検証 | [0008-post-quantum.md](0008-post-quantum.md) |
+| RFC 0008 | Post-Quantum Cryptography | Go 1.27.5 PQ TLS（`MLKEM1024`・`-tls-pq-strict`・ECDSA P-384）、HPKE（`mlkem1024-p384` / 純粋 `mlkem1024`）と ML-DSA-87 単独署名検証 | [0008-post-quantum.md](0008-post-quantum.md) |
 | RFC 0009 | Liminwall ICE | 5 段階能動封じ込め・Liminal 欺瞞デコイ・改ざん検知ハッシュ連鎖 | [0009-liminwall-ice.md](0009-liminwall-ice.md) |
 | RFC 0010 | Supply Chain | 40 桁アクション SHA 固定・SBOM・ビルド来歴・署名付きタグ検証 | [0010-supply-chain.md](0010-supply-chain.md) |
 | RFC 0011 | Containment Ops Game Mode | 本番状態から完全隔離されたターン制防衛訓練シミュレーション | [0011-game-mode.md](0011-game-mode.md) |

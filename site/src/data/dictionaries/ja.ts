@@ -232,7 +232,7 @@ export const ja: SiteDictionary = {
     sec04Index: "04 // PQC & SUPPLY CHAIN",
     sec04Title: "耐量子計算機暗号（PQC）と供給網検証",
     sec04Rfc: "RFC 0008 · 0010",
-    sec04Invariant: "NIST_CAT_5 · DUAL_SIG_FAIL_CLOSED",
+    sec04Invariant: "NIST_CAT_5 · MLDSA87_FAIL_CLOSED",
     sec04Lead:
       "将来の大規模量子コンピューターによる Shor（非対称暗号破綻・Harvest Now, Decrypt Later）および Grover（対称暗号・ハッシュ強度低下）に備え、通信・保存時暗号・セッション・リリース署名・オフライン証跡・CI 供給網の 6 層すべてを標準ソフトウェア実装で耐量子化しています。",
     pqcQkdNote:
@@ -440,7 +440,7 @@ export const ja: SiteDictionary = {
           "internal/core/server/ice_evidence.go",
           "internal/security/pqarchive/",
         ],
-        httpBehavior: "タスク永続隔離＋ランナー PGID へ即時 SIGKILL＋HPKE（LIMWPQ01）自動証拠封緘",
+        httpBehavior: "タスク永続隔離＋ランナー PGID へ即時 SIGKILL＋HPKE（pqarchive）自動証拠封緘",
         persistence: "隔離状態・監査連鎖・オフライン耐量子暗号化証拠アーカイブを保全",
         recoveryGate: "タスク単位に局所隔離（人間管理者の明示操作のみ）",
         aiOverride: "DENIED (unreachable from agent/MCP)",
@@ -590,21 +590,21 @@ export const ja: SiteDictionary = {
         id: "tls",
         index: "01",
         shortLabel: "01 TLS",
-        layerName: "TLS ハイブリッド鍵交換（Go 1.26）",
-        classical: "X25519 / P-256 単独鍵交換",
+        layerName: "TLS 耐量子鍵交換（Go 1.27.5）と ECDSA P-384 自動証明書",
+        classical: "X25519 / P-256 単独鍵交換 ＋ ECDSA P-256 自己署名証明書",
         pqcUpgrade:
-          "X25519MLKEM768 / SecP256r1MLKEM768 / SecP384r1MLKEM1024 ＋ 厳格モード（-tls-pq-only / LIMINWALL_TLS_PQ_ONLY=1）",
+          "X25519MLKEM768 / SecP256r1MLKEM768 / SecP384r1MLKEM1024 / 純粋 MLKEM1024 ＋ -tls-pq-only / -tls-pq-strict ＋ ECDSA P-384 自動証明書",
         threatAddressed:
           "Shor アルゴリズムによる鍵交換破綻および Harvest Now, Decrypt Later（HNDL）",
         compatibility:
-          "既定は古典フォールバック互換、-tls-pq-only 指定時は VerifyConnection で古典単独クライアントを HTTP 到達前に fail-closed 拒否",
+          "既定は古典フォールバック互換、-tls-pq-only は 4 種 PQ グループを必須化（ブラウザ互換）、-tls-pq-strict は SecP384r1MLKEM1024 / MLKEM1024 のみ許可（384-bit 未満 ECC 排除）",
         sourcePaths: [
           "cmd/liminwall/listen.go",
           "internal/core/server/tls_pq.go",
           "internal/core/server/tls_policy_test.go",
         ],
         verificationNote:
-          "コードベース全体で CurvePreferences・tlsmlkem・tlssecpmlkem による弱体化をテストで禁止",
+          "外向き通信や既定待ち受けで CurvePreferences・tlsmlkem・tlssecpmlkem・tlskex・tlsdemote256ecc による弱体化を AST 検査で禁止（strict 例外のみ許可）し、P-384 自動証明書と 4 種 PQ グループをテストで検証",
       },
       {
         id: "secretbox",
@@ -639,20 +639,20 @@ export const ja: SiteDictionary = {
       {
         id: "release",
         index: "04",
-        shortLabel: "04 Dual Sig",
-        layerName: "リリース資産のハイブリッド二重署名",
-        classical: "Ed25519（SHA256SUMS.sig）単独署名",
+        shortLabel: "04 ML-DSA-87",
+        layerName: "リリース資産の ML-DSA-87 耐量子単独署名",
+        classical: "Ed25519（SHA256SUMS.sig）署名",
         pqcUpgrade:
-          'Ed25519 ＋ NIST FIPS 204 ML-DSA-87（SHA256SUMS.mldsa87.sig、コンテキスト "liminwall-release-v1"）の二重検証必須化',
-        threatAddressed: "将来の量子計算機による Ed25519 署名偽造および更新配布物の改ざん",
+          'NIST FIPS 204 ML-DSA-87（SHA256SUMS.mldsa87.sig、コンテキスト "liminwall-release-v1"）単独署名の必須検証（Ed25519 は廃止）',
+        threatAddressed: "将来の量子計算機による古典楕円曲線署名の偽造および更新配布物の改ざん",
         compatibility:
-          "ML-DSA-87 公開鍵ピン留め有効化済み。どちらか一方でも欠落・不一致なら fail-closed で更新を拒否",
+          "ML-DSA-87 公開鍵（主鍵＋予備鍵）をピン留め済み。署名欠落・不一致時は fail-closed で更新を拒否",
         sourcePaths: [
           "internal/security/selfupdate/signature.go",
           "scripts/release/sign-release.sh",
         ],
         verificationNote:
-          "2026-12-10、公開時の v0.1.0 資産で selfupdate.FetchLatest + Stage 往復検証完了（同資産は公開終了）",
+          "2026-12-10 に v0.1.0 公開資産で往復検証完了（同資産は公開終了）。2026-12-31 に米国政府 5 機関 PQC 声明へ追従し Ed25519 を廃止して ML-DSA-87 単独必須へ移行",
       },
       {
         id: "pqarchive",
@@ -661,16 +661,17 @@ export const ja: SiteDictionary = {
         layerName: "オフライン証跡アーカイブ暗号化（HPKE）",
         classical: "平文 .tar.zst アーカイブ保存",
         pqcUpgrade:
-          "Go 1.26 標準 crypto/hpke ストリーミングハイブリッド暗号（MLKEM1024-P384 / MLKEM768-X25519 + AES-256-GCM、ヘッダー LIMWPQ01）",
+          "Go 1.27.5 標準 crypto/hpke ストリーミング暗号（mlkem1024-p384［既定］ / 純粋 mlkem1024 + AES-256-GCM、ヘッダー KUROPQ01 / LIMWPQ01 復号互換）",
         threatAddressed: "長期保管するインシデント証跡アーカイブに対する HNDL 脅威",
         compatibility:
-          "liminwall pq CLI および POST /api/task-archives/{id}/export-pq で生成、BLACK ICE 自動証拠保全と連携",
+          "liminwall pq CLI・POST /api/task-archives/{id}/export-pq・BLACK ICE 自動証拠保全で利用。旧 mlkem768-x25519 は新規鍵生成・暗号化を拒否し復号互換のみ維持",
         sourcePaths: [
           "internal/security/pqarchive/",
           "cmd/liminwall/pq.go",
           "internal/core/server/pq_archive.go",
         ],
-        verificationNote: "暗号ドメイン分離（LIMWPQ01）と 1 バイト改ざん拒否テストを保持",
+        verificationNote:
+          "認証済みヘッダー分離（KUROPQ01 / LIMWPQ01 両対応）と 1 バイト改ざん拒否テストを保持",
       },
       {
         id: "supply",
@@ -901,8 +902,8 @@ export const ja: SiteDictionary = {
         category: "crypto",
         status: "実装済み",
         summary:
-          "Go 1.26 ハイブリッド PQ TLS、secretbox enc:v2:（HKDF-SHA3-512）、HS512 JWT、Ed25519+ML-DSA-87 二重署名、HPKE pqarchive を導入。",
-        invariant: "ML-DSA-87 公開鍵ピン後は二重署名検証を必須化（fail-closed）",
+          "Go 1.27.5 PQ TLS（MLKEM1024・-tls-pq-strict・ECDSA P-384）、secretbox enc:v2:（HKDF-SHA3-512）、HS512 JWT、ML-DSA-87 単独署名、HPKE pqarchive（mlkem1024-p384 / 純粋 mlkem1024）を導入。",
+        invariant: "ML-DSA-87 単独署名を fail-closed 必須化・mlkem768-x25519 新規暗号化を拒否",
         packages: [
           "internal/core/server/tls_pq.go",
           "internal/security/pqarchive/",
