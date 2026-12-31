@@ -52,7 +52,6 @@ func (t *Traffic) blobPath(hash string) (string, error) {
 // path and are read from the legacy on-disk tree instead, so history stays
 // readable without being migrated.
 func (t *Traffic) Get(id string) (req, resp string, err error) {
-	t.flush()
 	var reqHead, respHead string
 	var reqBody, respBody []byte
 	var reqBlob, respBlob sql.NullString
@@ -86,7 +85,7 @@ FROM exchange_bodies b JOIN exchanges e ON e.id=b.id WHERE b.id=?`, id).
 // blobs are shared across hosts and so are garbage-collected afterwards rather
 // than deleted by host. Returns rows deleted.
 func (t *Traffic) DeleteHost(host string) (int64, error) {
-	t.lockFlushed()
+	t.wmu.Lock()
 	defer t.wmu.Unlock()
 	like := "%" + host + "%"
 	// Resolved before the rows go away: with a substring match, the index is the
@@ -139,9 +138,9 @@ func (t *Traffic) DeleteHost(host string) (int64, error) {
 // Returns the number of exchanges deleted and how many bytes of index the
 // compaction handed back.
 func (t *Traffic) DeleteAll() (deleted int64, reclaimed int64, err error) {
-	t.lockFlushed()
+	t.wmu.Lock()
 	defer t.wmu.Unlock()
-	before := t.indexBytesLocked()
+	before := t.indexBytes()
 	trees, err := t.allHostTrees()
 	if err != nil {
 		return 0, 0, err
@@ -173,7 +172,7 @@ func (t *Traffic) DeleteAll() (deleted int64, reclaimed int64, err error) {
 		log.Printf("[traffic] 全件削除のあとのインデックスの整理に失敗しました（削除は完了しています）: %v", err)
 		return deleted, 0, nil
 	}
-	return deleted, before - t.indexBytesLocked(), nil
+	return deleted, before - t.indexBytes(), nil
 }
 
 // compactIndex rewrites the index into a fresh file, which is what actually
@@ -334,7 +333,7 @@ func (t *Traffic) DeleteHostsExact(hosts []string) (int64, error) {
 }
 
 func (t *Traffic) stageDeleteHostsExact(hosts []string, archiveID, taskID int64) (*HostDeleteStage, error) {
-	t.lockFlushed()
+	t.wmu.Lock()
 	stage := &HostDeleteStage{traffic: t}
 	fail := func(cause error) (*HostDeleteStage, error) {
 		if rollbackErr := stage.rollbackLocked(); rollbackErr != nil {
@@ -393,7 +392,7 @@ func (t *Traffic) RecoverHostDeleteStages(archiveCommitted func(int64, int64) (b
 	if t == nil {
 		return nil
 	}
-	t.lockFlushed()
+	t.wmu.Lock()
 	defer t.wmu.Unlock()
 	parent := filepath.Join(t.dir, "_delete_staging")
 	entries, err := os.ReadDir(parent)
@@ -615,7 +614,6 @@ func normalizeSearchHost(raw string) (host, port string, err error) {
 // substring. Default page size is intentionally small (3) to keep tool results
 // lightweight and capped at 10; page is 0-based (page*limit offset).
 func (t *Traffic) query(host, contains, bodyContains string, page, limit int) ([]ExchangeMeta, error) {
-	t.flush()
 	if limit <= 0 {
 		limit = 3
 	}
@@ -646,9 +644,7 @@ func (t *Traffic) query(host, contains, bodyContains string, page, limit int) ([
 			}
 			return nil, fmt.Errorf("正文搜索关键词至少需要 %d 个字符（当前 %d 个）", minTrigram, utf8.RuneCountInString(b))
 		}
-		if err := t.syncFTS(); err != nil {
-			return nil, err
-		}
+		t.syncFTS()
 		q += ` AND ` + cond
 		args = append(args, arg)
 	}

@@ -3,6 +3,7 @@ package traffic
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -113,7 +114,7 @@ type recordQueue struct {
 	mu       sync.Mutex
 	notEmpty *sync.Cond
 	notFull  *sync.Cond
-	flushed  *sync.Cond
+	done     *sync.Cond // doneSeq has moved on, or the writer has exited
 	items    []*pendingRecord
 	bytes    int64
 	enqSeq   uint64
@@ -126,7 +127,7 @@ func newRecordQueue() *recordQueue {
 	q := &recordQueue{}
 	q.notEmpty = sync.NewCond(&q.mu)
 	q.notFull = sync.NewCond(&q.mu)
-	q.flushed = sync.NewCond(&q.mu)
+	q.done = sync.NewCond(&q.mu)
 	return q
 }
 
@@ -147,12 +148,17 @@ func (t *Traffic) unpinBlob(hash string) {
 		return
 	}
 	t.pinMu.Lock()
+	t.unpinLocked(hash)
+	t.pinMu.Unlock()
+}
+
+// unpinLocked takes one pin off hash. Callers must hold pinMu.
+func (t *Traffic) unpinLocked(hash string) {
 	if n := t.inflightBlobs[hash]; n <= 1 {
 		delete(t.inflightBlobs, hash)
 	} else {
 		t.inflightBlobs[hash] = n - 1
 	}
-	t.pinMu.Unlock()
 }
 
 func (t *Traffic) unpinBatch(batch []*pendingRecord) {
@@ -169,51 +175,36 @@ func (t *Traffic) unpinBatch(batch []*pendingRecord) {
 	t.pinMu.Lock()
 	for _, rec := range batch {
 		for _, h := range [2]string{rec.reqB.hash, rec.respB.hash} {
-			if h == "" {
-				continue
-			}
-			if n := t.inflightBlobs[h]; n <= 1 {
-				delete(t.inflightBlobs, h)
-			} else {
-				t.inflightBlobs[h] = n - 1
+			if h != "" {
+				t.unpinLocked(h)
 			}
 		}
 	}
 	t.pinMu.Unlock()
 }
 
-func (t *Traffic) enqueueRecord(rec *pendingRecord) bool {
+// enqueueAndWait hands rec to the writer, which commits exchanges that arrive
+// together in one transaction, and waits until it has dealt with rec. It returns
+// false, without taking rec, once the writer has been told to stop.
+func (t *Traffic) enqueueAndWait(rec *pendingRecord) bool {
 	q := t.recQ
 	q.mu.Lock()
+	defer q.mu.Unlock()
 	for !q.closed && (len(q.items) >= recordQueueMaxItems || (len(q.items) > 0 && q.bytes >= recordQueueMaxBytes)) {
 		q.notFull.Wait()
 	}
 	if q.closed {
-		q.mu.Unlock()
 		return false
 	}
 	q.items = append(q.items, rec)
 	q.bytes += rec.approxSize
 	q.enqSeq++
-	t.pending.Add(1)
+	seq := q.enqSeq
 	q.notEmpty.Signal()
-	q.mu.Unlock()
+	for q.doneSeq < seq {
+		q.done.Wait()
+	}
 	return true
-}
-
-// flush waits until every exchange recorded before this call has been committed
-// to SQLite. When no writes are in flight it returns on a single atomic load.
-func (t *Traffic) flush() {
-	if t == nil || t.recQ == nil || t.pending.Load() == 0 {
-		return
-	}
-	q := t.recQ
-	q.mu.Lock()
-	target := q.enqSeq
-	for q.doneSeq < target && !q.exited {
-		q.flushed.Wait()
-	}
-	q.mu.Unlock()
 }
 
 func (t *Traffic) closeWriter() {
@@ -226,7 +217,7 @@ func (t *Traffic) closeWriter() {
 	q.notEmpty.Broadcast()
 	q.notFull.Broadcast()
 	for !q.exited {
-		q.flushed.Wait()
+		q.done.Wait()
 	}
 	q.mu.Unlock()
 }
@@ -241,7 +232,7 @@ func (t *Traffic) recordWriterLoop() {
 		}
 		if len(q.items) == 0 && q.closed {
 			q.exited = true
-			q.flushed.Broadcast()
+			q.done.Broadcast()
 			q.mu.Unlock()
 			return
 		}
@@ -267,12 +258,14 @@ func (t *Traffic) recordWriterLoop() {
 
 		q.mu.Lock()
 		q.doneSeq = batchEndSeq
-		t.pending.Add(-int64(n))
-		q.flushed.Broadcast()
+		q.done.Broadcast()
 		q.mu.Unlock()
 	}
 }
 
+// commitBatch stores a batch in one transaction. If that fails, it stores the
+// exchanges one at a time: only those that fail on their own are lost, and each of
+// them is logged.
 func (t *Traffic) commitBatch(batch []*pendingRecord) {
 	if len(batch) == 0 {
 		return
@@ -282,34 +275,35 @@ func (t *Traffic) commitBatch(batch []*pendingRecord) {
 	defer t.unpinBatch(batch)
 
 	ctx := context.Background()
-	if err := t.ensureWriterLocked(ctx); err != nil {
-		log.Printf("[traffic] 记录批次失败（获取写入连接）：%v", err)
+	err := t.execBatchLocked(ctx, batch)
+	if err == nil {
 		return
 	}
-	if err := t.execBatchLocked(ctx, batch); err == nil {
-		return
-	}
-	// Reset connection on failure in case schema/connection state drifted, then
-	// isolate bad rows when the batch had more than one exchange.
-	t.closeWriterConnLocked()
 	if len(batch) == 1 {
+		log.Printf("[traffic] 记录 %s 失败%v", batch[0].url, err)
 		return
 	}
 	for _, rec := range batch {
-		if err := t.ensureWriterLocked(ctx); err != nil {
-			log.Printf("[traffic] 记录 %s 失败（重建写入连接）：%v", rec.url, err)
-			return
-		}
 		if err := t.execBatchLocked(ctx, []*pendingRecord{rec}); err != nil {
-			t.closeWriterConnLocked()
+			log.Printf("[traffic] 记录 %s 失败%v", rec.url, err)
 		}
 	}
 }
 
-func (t *Traffic) execBatchLocked(ctx context.Context, batch []*pendingRecord) error {
+// execBatchLocked stores the whole batch or none of it. The text of its error is
+// the end of commitBatch's log line: the step that failed, and why.
+func (t *Traffic) execBatchLocked(ctx context.Context, batch []*pendingRecord) (err error) {
+	defer func() {
+		if err != nil {
+			// Reset the connection in case schema/connection state drifted.
+			t.closeWriterConnLocked()
+		}
+	}()
+	if err := t.ensureWriterLocked(ctx); err != nil {
+		return fmt.Errorf("（开启事务）：%w", err)
+	}
 	if _, err := t.writeConn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
-		log.Printf("[traffic] 记录 %s 失败（开启事务）：%v", batch[0].url, err)
-		return err
+		return fmt.Errorf("（开启事务）：%w", err)
 	}
 	for _, rec := range batch {
 		if err := t.insertRecordLocked(ctx, rec); err != nil {
@@ -319,8 +313,7 @@ func (t *Traffic) execBatchLocked(ctx context.Context, batch []*pendingRecord) e
 	}
 	if _, err := t.writeConn.ExecContext(ctx, `COMMIT`); err != nil {
 		_, _ = t.writeConn.ExecContext(ctx, `ROLLBACK`)
-		log.Printf("[traffic] 记录 %s 失败（提交）：%v", batch[0].url, err)
-		return err
+		return fmt.Errorf("（提交）：%w", err)
 	}
 	if t.fts {
 		t.ftsDirty.Store(true)
@@ -332,33 +325,28 @@ func (t *Traffic) insertRecordLocked(ctx context.Context, rec *pendingRecord) er
 	res, err := t.stmtExchange.ExecContext(ctx,
 		rec.id, rec.ts, rec.host, rec.method, rec.tmpl, rec.url, rec.status, rec.ct, rec.reqLen, rec.respLen)
 	if err != nil {
-		log.Printf("[traffic] 记录 %s 失败（写索引）：%v", rec.url, err)
-		return err
+		return fmt.Errorf("（写索引）：%w", err)
 	}
 	rowid, err := res.LastInsertId()
 	if err != nil {
-		log.Printf("[traffic] 记录 %s 失败（取 rowid）：%v", rec.url, err)
-		return err
+		return fmt.Errorf("（取 rowid）：%w", err)
 	}
 	if _, err := t.stmtBody.ExecContext(ctx,
 		rec.id, rec.reqHead, rec.reqB.inline, nullIfEmpty(rec.reqB.hash),
 		rec.respHead, rec.respB.inline, nullIfEmpty(rec.respB.hash)); err != nil {
-		log.Printf("[traffic] 记录 %s 失败（写正文）：%v", rec.url, err)
-		return err
+		return fmt.Errorf("（写正文）：%w", err)
 	}
 	for _, h := range [2]string{rec.reqB.hash, rec.respB.hash} {
 		if h == "" {
 			continue
 		}
 		if _, err := t.stmtBlobRef.ExecContext(ctx, h, rec.id); err != nil {
-			log.Printf("[traffic] 记录 %s 失败（登记 blob 引用）：%v", rec.url, err)
-			return err
+			return fmt.Errorf("（登记 blob 引用）：%w", err)
 		}
 	}
 	if t.fts && t.stmtFTSPending != nil {
 		if _, err := t.stmtFTSPending.ExecContext(ctx, rowid); err != nil {
-			log.Printf("[traffic] 记录 %s 失败（登记全文索引队列）：%v", rec.url, err)
-			return err
+			return fmt.Errorf("（登记全文索引队列）：%w", err)
 		}
 	}
 	return nil
@@ -416,13 +404,11 @@ func (t *Traffic) record(f *mproxy.Flow) {
 		respB:      respB,
 		approxSize: int64(len(reqHead) + len(respHead) + len(reqB.inline) + len(respB.inline) + len(url) + 256),
 	}
-	if t.recQ == nil {
+	// go-mitmproxy answers the client when this returns, so the exchange must be
+	// committed by then: a crash must not lose one the client has seen. Once the
+	// writer has stopped, commit it here, for as long as the index is still open.
+	if t.recQ == nil || !t.enqueueAndWait(rec) {
 		t.commitBatch([]*pendingRecord{rec})
-		return
-	}
-	if !t.enqueueRecord(rec) {
-		t.unpinBlob(reqB.hash)
-		t.unpinBlob(respB.hash)
 	}
 }
 
@@ -451,20 +437,7 @@ func (t *Traffic) spill(body []byte, contentType string) storedBody {
 	// Pin before creating the blob file so a concurrent gcBlobs() cannot delete
 	// this hash before its blob_refs row commits.
 	t.pinBlob(h)
-	// One bucket level (256 buckets) is enough to keep any single directory small;
-	// the store only ever holds bodies above maxInlineBody, deduplicated by hash.
-	blobDir := filepath.Join(t.dir, "_blobs", "sha256", h[:2])
-	bucketIdx := sum[0]
-	if !t.blobDirs[bucketIdx].Load() {
-		if err := os.MkdirAll(blobDir, 0o755); err != nil {
-			t.unpinBlob(h)
-			log.Printf("[traffic] 创建 blob 目录失败：%v", err)
-			return storedBody{inline: clipBytes(body, blobPreview)}
-		}
-		t.blobDirs[bucketIdx].Store(true)
-	}
-	blobPath := filepath.Join(blobDir, h+".bin")
-	if err := writeBlobExclusive(blobDir, blobPath, body); err != nil {
+	if err := t.writeBlob(h, body); err != nil {
 		t.unpinBlob(h)
 		log.Printf("[traffic] 写 blob %s 失败：%v", h, err)
 		return storedBody{inline: clipBytes(body, blobPreview)}
@@ -491,31 +464,74 @@ var binaryTypes = []string{
 	"application/wasm", "application/x-shockwave-flash",
 }
 
-func writeBlobExclusive(blobDir, blobPath string, body []byte) error {
-	f, err := os.OpenFile(blobPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-	if errors.Is(err, os.ErrNotExist) {
-		if mkErr := os.MkdirAll(blobDir, 0o755); mkErr != nil {
-			return mkErr
-		}
-		f, err = os.OpenFile(blobPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+// unfinishedBlobRe matches the names writeBlob gives to files it has not finished,
+// and nothing else: the hash, the 26 characters of rand.Text, and a suffix.
+var unfinishedBlobRe = regexp.MustCompile(`^[0-9a-f]{64}\.[A-Z2-7]{26}\.part$`)
+
+// writeBlobData writes a body to its file. It is a variable so tests can stop halfway.
+var writeBlobData = (*os.File).Write
+
+// writeBlob stores body under its hash. The file gets its final name only once it is
+// complete, so whoever finds it there can rely on it, even after a crash. Until a
+// blob_refs row refers to it, the caller keeps gcBlobs from deleting it, with a pin
+// or with wmu.
+func (t *Traffic) writeBlob(hash string, body []byte) error {
+	// One bucket level (256 buckets) is enough to keep any single directory small;
+	// the store only ever holds bodies above maxInlineBody, deduplicated by hash.
+	blobPath := filepath.Join(t.dir, "_blobs", "sha256", hash[:2], hash+".bin")
+	stored := func() bool {
+		st, err := os.Stat(blobPath)
+		return err == nil && st.Size() == int64(len(body))
 	}
-	if err != nil {
-		if errors.Is(err, os.ErrExist) {
-			return nil
-		}
+	if stored() {
+		return nil
+	}
+	unfinished := filepath.Join(t.unfinishedBlobDir(), hash+"."+rand.Text()+".part")
+	if err := os.MkdirAll(filepath.Dir(unfinished), 0o755); err != nil {
 		return err
 	}
-	_, werr := f.Write(body)
-	cerr := f.Close()
-	if werr != nil {
-		_ = os.Remove(blobPath)
-		return werr
+	f, err := os.OpenFile(unfinished, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
 	}
-	if cerr != nil {
-		_ = os.Remove(blobPath)
-		return cerr
+	_, err = writeBlobData(f, body)
+	if err = errors.Join(err, f.Close()); err != nil {
+		_ = os.Remove(unfinished)
+		return err
 	}
-	return nil
+	// gcBlobs removes the buckets it finds empty, so it must stay out until the blob
+	// is in its bucket.
+	t.blobReadMu.RLock()
+	defer t.blobReadMu.RUnlock()
+	if err = os.MkdirAll(filepath.Dir(blobPath), 0o755); err == nil {
+		err = os.Rename(unfinished, blobPath)
+	}
+	if err != nil {
+		_ = os.Remove(unfinished)
+		if stored() { // Windows does not replace a file that somebody is reading
+			return nil
+		}
+	}
+	return err
+}
+
+func (t *Traffic) unfinishedBlobDir() string { return filepath.Join(t.dir, "_blobs", "tmp") }
+
+// removeUnfinishedBlobs deletes what writeBlob left behind when the process died in
+// the middle of it. Only Open may call it, before anything is recorded.
+func (t *Traffic) removeUnfinishedBlobs() {
+	entries, err := os.ReadDir(t.unfinishedBlobDir())
+	if err != nil {
+		return // usually: nothing has been spilled yet
+	}
+	for _, e := range entries {
+		if !e.Type().IsRegular() || !unfinishedBlobRe.MatchString(e.Name()) {
+			continue
+		}
+		if err := os.Remove(filepath.Join(t.unfinishedBlobDir(), e.Name())); err != nil {
+			log.Printf("[traffic] 書きかけの blob を削除できませんでした: %v", err)
+		}
+	}
 }
 
 func isBinaryContentType(contentType string) bool {

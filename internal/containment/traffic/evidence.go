@@ -31,7 +31,6 @@ func (t *Traffic) ReadEvidence(ctx context.Context, ids []string, consume func(E
 	if t == nil {
 		return locale.AgentError("流量录制存储不可用", "トラフィックの記録ストレージを利用できません")
 	}
-	t.flush()
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
 	for _, id := range ids {

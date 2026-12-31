@@ -38,7 +38,6 @@ type ExchangeMeta struct {
 
 // Search returns paged exchange metadata (never bodies).
 func (t *Traffic) Search(host string, page, size int) ([]ExchangeMeta, error) {
-	t.flush()
 	if size <= 0 || size > 500 {
 		size = 100
 	}
@@ -55,15 +54,7 @@ func (t *Traffic) Search(host string, page, size int) ([]ExchangeMeta, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []ExchangeMeta
-	for rows.Next() {
-		var m ExchangeMeta
-		if err := rows.Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType, &m.RespLen, &m.Path); err != nil {
-			return nil, err
-		}
-		out = append(out, m)
-	}
-	return out, rows.Err()
+	return scanExchangeMetas(rows)
 }
 
 // ftsFilter builds the SQL condition restricting rows to those whose indexed
@@ -132,7 +123,6 @@ func statusFilter(s string) (cond string, args []any, ok bool) {
 // Also returns the total number of rows matching the filter (for the UI's
 // pagination). Bodies are never included in the rows.
 func (t *Traffic) Page(f PageQuery, page, size int) (rows []ExchangeMeta, total int, err error) {
-	t.flush()
 	if size <= 0 || size > 500 {
 		size = 100
 	}
@@ -192,9 +182,10 @@ func (t *Traffic) Page(f PageQuery, page, size int) (rows []ExchangeMeta, total 
 		}
 	}
 	if needsFTS {
-		if err = t.syncFTS(); err != nil {
-			return nil, 0, err
-		}
+		t.syncFTS()
+	}
+	if err = t.db.QueryRow(`SELECT COUNT(*) FROM exchanges`+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
 	}
 	col := sortColumns[strings.ToLower(strings.TrimSpace(f.Sort))]
 	if col == "" {
@@ -206,9 +197,7 @@ func (t *Traffic) Page(f PageQuery, page, size int) (rows []ExchangeMeta, total 
 	}
 	// id embeds capture timestamp + sequence, so a trailing id DESC makes the order
 	// total and pagination stable even when the sort column has many ties.
-	// COUNT(*) OVER() computes total in the same scan; only an empty page past
-	// page 0 (offset >= total) falls back to a standalone COUNT(*).
-	sel := `SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,path,COUNT(*) OVER() FROM exchanges` +
+	sel := `SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,path FROM exchanges` +
 		where + ` ORDER BY ` + col + ` ` + dir + `, id DESC LIMIT ? OFFSET ?`
 	qargs := make([]any, 0, len(args)+2)
 	qargs = append(qargs, args...)
@@ -218,20 +207,8 @@ func (t *Traffic) Page(f PageQuery, page, size int) (rows []ExchangeMeta, total 
 		return nil, 0, err
 	}
 	defer rs.Close()
-	for rs.Next() {
-		var m ExchangeMeta
-		if err := rs.Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType, &m.RespLen, &m.Path, &total); err != nil {
-			return nil, 0, err
-		}
-		rows = append(rows, m)
-	}
-	if err = rs.Err(); err != nil {
+	if rows, err = scanExchangeMetas(rs); err != nil {
 		return nil, 0, err
-	}
-	if len(rows) == 0 && page > 0 {
-		if err = t.db.QueryRow(`SELECT COUNT(*) FROM exchanges`+where, args...).Scan(&total); err != nil {
-			return nil, 0, err
-		}
 	}
 	return rows, total, nil
 }
@@ -259,7 +236,6 @@ type HostCount struct {
 // Hosts returns distinct recorded hosts with exchange counts, most recent
 // activity first — powers the page's target picker.
 func (t *Traffic) Hosts() ([]HostCount, error) {
-	t.flush()
 	rows, err := t.db.Query(`SELECT host, COUNT(*) AS n, MAX(ts) AS last FROM exchanges GROUP BY host ORDER BY last DESC`)
 	if err != nil {
 		return nil, err
@@ -279,7 +255,6 @@ func (t *Traffic) Hosts() ([]HostCount, error) {
 
 // Count returns total recorded exchanges.
 func (t *Traffic) Count() (int, error) {
-	t.flush()
 	var n int
 	err := t.db.QueryRow(`SELECT COUNT(*) FROM exchanges`).Scan(&n)
 	return n, err
@@ -538,11 +513,6 @@ func (s *HostDeleteStage) Rollback() error {
 // write-ahead log and shared-memory file, since those are what an operator sees
 // the data directory holding.
 func (t *Traffic) indexBytes() int64 {
-	t.flush()
-	return t.indexBytesLocked()
-}
-
-func (t *Traffic) indexBytesLocked() int64 {
 	base := filepath.Join(t.dir, "_index", "index.sqlite")
 	var total int64
 	for _, p := range []string{base, base + "-wal", base + "-shm"} {
@@ -626,8 +596,8 @@ func (t *Traffic) reclaim() {
 // directory — no exchange body is ever read. Emptied bucket directories are
 // removed as well; the previous file-scanning collector deleted only files and
 // left the buckets behind permanently. Best-effort: walk errors only skip the
-// affected entries. Callers must hold wmu so this never races a concurrent
-// record() writing a fresh blob + reference.
+// affected entries. Callers must hold wmu, so that no reference is added
+// meanwhile; a fresh blob whose reference is still to come is pinned (pinBlob).
 func (t *Traffic) gcBlobs() error {
 	t.blobReadMu.Lock()
 	defer t.blobReadMu.Unlock()
@@ -682,9 +652,6 @@ func (t *Traffic) gcBlobs() error {
 	sort.Slice(buckets, func(i, j int) bool { return len(buckets[i]) > len(buckets[j]) })
 	for _, b := range buckets {
 		os.Remove(b)
-	}
-	for i := range t.blobDirs {
-		t.blobDirs[i].Store(false)
 	}
 	return nil
 }

@@ -171,7 +171,6 @@ type Traffic struct {
 	// dial sees neither a proxy nor a block (RFC 0006). Both intercepted and
 	// transparent-passthrough paths honor it (go-mitmproxy's getUpstreamConn).
 	upstream       atomic.Pointer[upstreamState]
-	blobDirs       [256]atomic.Bool
 	writeConn      *sql.Conn
 	stmtExchange   *sql.Stmt
 	stmtBody       *sql.Stmt
@@ -180,10 +179,11 @@ type Traffic struct {
 	stmtFTSPending *sql.Stmt
 	ftsDirty       atomic.Bool
 	recQ           *recordQueue
-	pending        atomic.Int64
-	blobReadMu     sync.RWMutex
-	pinMu          sync.Mutex
-	inflightBlobs  map[string]int
+	// blobReadMu keeps gcBlobs, which holds it exclusively, away from an export that
+	// copies blobs and from writeBlob moving one into its bucket. Taken after wmu.
+	blobReadMu    sync.RWMutex
+	pinMu         sync.Mutex
+	inflightBlobs map[string]int
 }
 
 type upstreamState struct {
@@ -256,6 +256,7 @@ func Open(dir, addr string) (*Traffic, error) {
 		CaRootPath:  filepath.Join(dir, "_ca"),
 	})
 	if err != nil {
+		t.closeWriterConnLocked()
 		db.Close()
 		return nil, err
 	}
@@ -286,6 +287,7 @@ func Open(dir, addr string) (*Traffic, error) {
 	p.SetAuthProxy(t.authorize)
 	p.AddAddon(&sink{t: t})
 	t.proxy = p
+	t.removeUnfinishedBlobs()
 	go t.recordWriterLoop()
 	return t, nil
 }
@@ -414,7 +416,7 @@ VALUES(?,?,?,?,?,?,?)`); err != nil {
 }
 
 // closeWriterConnLocked releases the pinned writer connection and its prepared
-// statements. Callers must hold wmu (or be shutting down after writer exit).
+// statements. Callers must hold wmu (or be in Open before the Traffic is published).
 func (t *Traffic) closeWriterConnLocked() {
 	for _, st := range []*sql.Stmt{t.stmtFTSPending, t.stmtFTS, t.stmtBlobRef, t.stmtBody, t.stmtExchange} {
 		if st != nil {
@@ -508,16 +510,18 @@ func (t *Traffic) Start() error { return t.proxy.Start() }
 // index, so shutdown never leaves a goroutine unlinking files out from under a
 // removed data directory. Index-space reclamation is signalled to stop first:
 // it holds a whole minutes-long budget, and finishing it is never worth delaying
-// shutdown for — the next deletion resumes it.
+// shutdown for — the next deletion resumes it. The same goes for a search that is
+// still indexing (syncFTS).
 func (t *Traffic) Close() error {
-	t.closeWriter()
 	if t.closed != nil {
 		t.closeOnce.Do(func() { close(t.closed) })
 	}
+	t.closeWriter()
 	t.reaping.Wait()
+	// One hold for both, or a late record() could open the writer connection again.
 	t.wmu.Lock()
+	defer t.wmu.Unlock()
 	t.closeWriterConnLocked()
-	t.wmu.Unlock()
 	return t.db.Close()
 }
 
@@ -532,12 +536,4 @@ func (t *Traffic) stopping() bool {
 	}
 }
 
-func (t *Traffic) DB() *sql.DB {
-	t.flush()
-	return t.db
-}
-
-func (t *Traffic) lockFlushed() {
-	t.flush()
-	t.wmu.Lock()
-}
+func (t *Traffic) DB() *sql.DB { return t.db }
