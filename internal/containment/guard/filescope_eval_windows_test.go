@@ -3,9 +3,11 @@
 package guard
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"golang.org/x/sys/windows"
@@ -54,6 +56,108 @@ func TestFileScopeBlocksDanglingDirectoryJunction(t *testing.T) {
 	for _, p := range []string{"dangling", filepath.Join("dangling", "new.txt")} {
 		if b, _, _ := preFile(t, g, ctx, "Write", map[string]any{"file_path": p, "content": "x"}); !b {
 			t.Errorf("Write %s: a dangling directory junction must be refused", p)
+		}
+	}
+}
+
+// Windows は、開く前にパスを整える。整えると変わる親フォルダーの先でも、リンクで範囲の外へ
+// 出る操作はすべて断る。
+func TestFileScopeBlocksLinksBehindUnsettledFolders(t *testing.T) {
+	f := setupScope(t)
+	g := New()
+	task := filepath.Join(f.data, "tasks", "1")
+	ctx := wdCtx(task)
+	plantJunction(t, filepath.Join(f.data, "traffic"), filepath.Join(task, "out"))
+	plantJunction(t, filepath.Join(f.base, "planted-dir"), filepath.Join(task, "dangling"))
+
+	folders := []string{`..\1 `, filepath.Join(f.data, "tasks ", "1")}
+	for _, tail := range []string{" ", "  ", "..", "...", " .", ". ", `\...`, `\ `} {
+		folders = append(folders, task+tail)
+	}
+	for _, folder := range folders {
+		for _, c := range []struct{ tool, field, rest string }{
+			{"LS", "path", `\out`},
+			{"Read", "file_path", `\out\outside.txt`},
+			{"Write", "file_path", `\out\new\file.txt`},
+			{"Write", "file_path", `\dangling\new.txt`},
+		} {
+			if b, _, got := preFile(t, g, ctx, c.tool, map[string]any{c.field: folder + c.rest}); !b {
+				t.Errorf("%s %q: a link pointing outside must be refused; the tool gets %s", c.tool, folder+c.rest, got)
+			}
+		}
+	}
+}
+
+// リンクや短い名前をたどって得た実際の名前も、整えると変わるなら道具に渡さない。
+func TestFileScopeBlocksUnsettledRealNames(t *testing.T) {
+	f := setupScope(t)
+	g := New()
+	task := filepath.Join(f.data, "tasks", "1")
+	ctx := wdCtx(task)
+	for i, tail := range []string{" ", ".", ".."} {
+		plain := filepath.Join(task, fmt.Sprintf("a long folder name %d", i))
+		plantJunction(t, filepath.Join(f.data, "traffic"), plain)
+		real := `\\?\` + plain + tail
+		if err := os.Mkdir(real, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Remove(real) })
+		short := shortName(t, real)
+		for _, c := range []struct{ tool, field, rest string }{
+			{"LS", "path", ""},
+			{"Write", "file_path", `\new.txt`},
+		} {
+			if b, _, got := preFile(t, g, ctx, c.tool, map[string]any{c.field: short + c.rest}); !b {
+				t.Errorf("%s %q in %q: must be refused; the tool gets %s", c.tool, c.rest, plain+tail, got)
+			}
+		}
+	}
+}
+
+// shortName は、p の短い名前（8.3 形式）を返す。ボリュームが短い名前を作らなければ、試験を飛ばす。
+func shortName(t *testing.T, p string) string {
+	t.Helper()
+	p16, err := windows.UTF16PtrFromString(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]uint16, windows.MAX_LONG_PATH)
+	n, err := windows.GetShortPathName(p16, &buf[0], uint32(len(buf)))
+	if err != nil {
+		t.Fatalf("GetShortPathName(%q): %v", p, err)
+	}
+	short := strings.TrimPrefix(windows.UTF16ToString(buf[:n]), `\\?\`)
+	if !strings.Contains(filepath.Base(short), "~") {
+		t.Skipf("no 8.3 names on this volume: %q", short)
+	}
+	return short
+}
+
+// 整えれば済む書き方と、ふつうの名前は、これまでどおり通す。道具には、整えたあとの名前を渡す。
+func TestFileScopePinsTheSettledName(t *testing.T) {
+	f := setupScope(t)
+	g := New()
+	task := filepath.Join(f.data, "tasks", "1")
+	plantJunction(t, filepath.Join(f.data, "sessions"), filepath.Join(task, "in"))
+	realData, err := evalSymlinks(f.data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ in, want string }{
+		{`notes.md `, `tasks\1\notes.md`}, // すでにあるファイル
+		{`new.md. `, `tasks\1\new.md`},    // これから作るファイル
+		{`v1.\new.md`, `tasks\1\v1\new.md`},
+		{`.config\a b\報告 1.0.md`, `tasks\1\.config\a b\報告 1.0.md`},
+		{`in\new.md`, `sessions\new.md`},
+	} {
+		b, msg, updated := preFile(t, g, wdCtx(task), "Write", map[string]any{"file_path": c.in})
+		if b {
+			t.Errorf("Write %q: want allowed, blocked: %s", c.in, msg)
+			continue
+		}
+		got, err := toolSidePath("file_path", updated)
+		if want := filepath.Join(realData, c.want); err != nil || got != want {
+			t.Errorf("Write %q: the tool gets %q (%v), want %q", c.in, got, err, want)
 		}
 	}
 }

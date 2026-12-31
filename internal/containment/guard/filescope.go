@@ -82,11 +82,7 @@ func clearFileScope() {
 func resolveRoots(dirs []string) ([]string, error) {
 	out := make([]string, 0, len(dirs))
 	for _, d := range dirs {
-		abs, err := filepath.Abs(d)
-		if err != nil {
-			return nil, err
-		}
-		real, err := resolveExisting(abs)
+		real, err := resolveExisting(d)
 		if err != nil {
 			return nil, err
 		}
@@ -142,7 +138,7 @@ func checkFileScope(ctx context.Context, tool string, input []byte) ([]byte, str
 		}
 		p = filepath.Join(wd, p)
 	}
-	real, err := resolveExisting(filepath.Clean(p))
+	real, err := resolveExisting(p)
 	if err != nil || !within(real, rw) && (spec.write || !within(real, ro)) {
 		return nil, fileScopeReason, true
 	}
@@ -173,12 +169,23 @@ func foldKey(k string) string {
 // resolveExisting は、p のうち存在する一番深い親までのリンクをたどり、残りを足した
 // パスを返す（Write は、まだない親フォルダーも作るため）。先のないリンクは断る。
 // それに書き込むと、リンクの先にファイルができてしまうためである。
+//
+// p は、OS が開くときと同じ形に整えてから判定する。整えた p も、返すパスも、checkSettled を
+// 通るものに限る。
 func resolveExisting(p string) (string, error) {
+	p, err := filepath.Abs(p)
+	if err == nil {
+		err = checkSettled(p)
+	}
+	if err != nil {
+		return "", err
+	}
 	rest := ""
 	for cur := p; ; {
 		real, err := evalSymlinks(cur)
 		if err == nil {
-			return filepath.Join(real, rest), nil
+			real = filepath.Join(real, rest)
+			return real, checkSettled(real)
 		}
 		if !errors.Is(err, fs.ErrNotExist) {
 			return "", err
@@ -192,6 +199,24 @@ func resolveExisting(p string) (string, error) {
 		}
 		rest = filepath.Join(filepath.Base(cur), rest)
 		cur = parent
+	}
+}
+
+// checkSettled は、p もその親フォルダーも、OS が開く前に整えて変わらないことを確かめる。親だけを
+// 開いたときに変わるなら、判定した場所と、道具が開く場所が同じとは言えないので断る。
+//
+// 整え方は OS に聞き、ここには書き並べない（filepath.Abs は、Windows では GetFullPathName を
+// 呼ぶ。ほかの OS では、整えた絶対パスは変わらない）。
+func checkSettled(p string) error {
+	for {
+		if abs, err := filepath.Abs(p); err != nil || abs != p {
+			return errors.New("path changes when opened: " + p)
+		}
+		parent := filepath.Dir(p)
+		if parent == p {
+			return nil
+		}
+		p = parent
 	}
 }
 

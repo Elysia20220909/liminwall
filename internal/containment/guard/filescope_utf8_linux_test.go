@@ -116,8 +116,9 @@ func TestFileScopeRewriteKeepsTheJudgedBytes(t *testing.T) {
 	if err := quick.Check(property, &quick.Config{MaxCount: 300}); err != nil {
 		t.Error(err)
 	}
-	// 正しくないバイトを必ず含む例と、シンボリックリンク名と重なる "l" も通す（#310）。
-	for _, raw := range [][]byte{{'k', 0xff}, {0xc3}, {0xed, 0xa0, 0x80}, []byte("メモ.md"), []byte("l")} {
+	// 正しくないバイトを必ず含む例と、シンボリックリンク名と重なる "l" も通す（#310）。Linux では、
+	// 末尾の空白と点も名前の一部なので、落とさずに渡す。
+	for _, raw := range [][]byte{{'k', 0xff}, {0xc3}, {0xed, 0xa0, 0x80}, []byte("メモ.md"), []byte("l"), []byte("v1. "), []byte("...")} {
 		if !property(raw) {
 			t.Errorf("property fails for %q", raw)
 		}
