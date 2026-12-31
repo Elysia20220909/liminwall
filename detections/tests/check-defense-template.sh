@@ -2,7 +2,7 @@
 #
 # Documentation-claim consistency gate for the inline Sigma correlation template
 # in the defense guide (see check-defense-template.py for the assertions). It
-# proves the four present-tense facts docs/defense-{ko,en}.md state about their
+# proves the four present-tense facts docs/security/defense{,-en}.md state about their
 # base template — `sigma check` passes with zero errors, the correlation converts
 # on splunk/eql/loki, and lucene/kusto reject it with "Backend does not support
 # correlation rules" — and that the two languages carry a byte-identical Sigma rule

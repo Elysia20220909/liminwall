@@ -9,7 +9,7 @@
 // 例外が一つある。Tor の拒否（torFloor）は DB ルールではなく、ここに置く固定の床で
 // ある。利用者が無効化・削除できてはならない規則なので、interceptor の有無や
 // ツールごとの有効/無効に関係なく、applyIntercept より前に必ず評価する
-// （docs/whitehat-policy.md §2-3 監査性 / §2-6 検知回避をしない、package torpolicy）。
+// （docs/security/whitehat-policy.md §2-3 監査性 / §2-6 検知回避をしない、package torpolicy）。
 package guard
 
 import (

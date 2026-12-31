@@ -255,7 +255,7 @@ chore(upstream): 上流 d003372..b55ceb1 を反映（intercept トークン計�
 `upstream`（Autumn-27/artex）が一緒に登録されています（3 節を参照）。この状態で `gh` コマンドに
 リポジトリを指定しないと、`gh` が **上流リポジトリを既定に選び**、こちらのワークフローがない上流の
 実行結果を見せます。すると上流 CI が緑なのを見て **こちらの CI が通過したと誤解** したり、こちらの
-ワークフロー（`ci.yml`、`ci-go.yml`、`ci-web.yml`、`detections.yml`、`runner-isolation.yml`）を「HTTP 404 … not found」と誤って判断したりします。
+ワークフロー（`ci.yml`、`ci-go.yml`、`ci-web.yml`、`ci-site.yml`、`detections.yml`、`runner-isolation.yml`）を「HTTP 404 … not found」と誤って判断したりします。
 
 そのため CI を確認するときは、常にリポジトリを明示します。
 
@@ -263,14 +263,15 @@ chore(upstream): 上流 d003372..b55ceb1 を反映（intercept トークン計�
 gh run list -R Elysia20220909/liminwall --workflow ci.yml --limit 5
 gh run list -R Elysia20220909/liminwall --workflow ci-go.yml --limit 5
 gh run list -R Elysia20220909/liminwall --workflow ci-web.yml --limit 5
+gh run list -R Elysia20220909/liminwall --workflow ci-site.yml --limit 5
 gh run list -R Elysia20220909/liminwall --workflow detections.yml --limit 5
 gh run list -R Elysia20220909/liminwall --workflow runner-isolation.yml --limit 5
 ```
 
 `ci.yml` は PR と `main` への push のたびに動き、文書のリンクの検査と `scripts/`・`lab/` の道具のテスト（#115）を、`docs-and-scripts` の 1 つのジョブで行います。
-`ci-go.yml`（`go` ジョブ）は文書・`lab/`・`detections/`・`skills/`・`web/` だけの変更では動かず、`ci-web.yml`（`web` ジョブ）は PR では `web/` を変えたときだけ動きます。
+`ci-go.yml`（`go` ジョブ）は文書・`lab/`・`detections/`・`skills/`・`web/`・`.github/`（`ci-go.yml` 自身は除く）だけの変更では動かず、`ci-web.yml`（`web` ジョブ）と `ci-site.yml`（`site` ジョブ）は、PR ではそれぞれ `web/`・`site/` を変えたときだけ動きます。
 `runner-isolation.yml`（RFC 0004 のランナーの隔離を Docker で確かめる）は、関係するファイルを変えた PR で、ドラフトでない PR を開いたときか Ready for review にしたときに 1 回だけ動きます。ラベル `run-isolation` を付けるか、手動で実行すると、もう一度動きます。
-対象のファイルは、各ワークフローの `paths` にあります。PR にこれらのワークフローの実行が 1 件もなくても、失敗ではありません。
+対象のファイルは、各ワークフローの `changes` ジョブか `paths` にあります。PR で対象のファイルを変えていなければ、そのジョブは「skipped」と出ますが、失敗ではありません。
 各ジョブの中身は、[CONTRIBUTING.md の「CI が動かす検査」](../../CONTRIBUTING.md#ci-が動かす検査)にあります。
 
 一度設定すれば `-R` を省略してもこちらのリポジトリを既定にできます。ただしこの設定は **ローカルの gh

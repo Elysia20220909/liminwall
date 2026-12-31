@@ -47,7 +47,7 @@ func TestLocalContainerDoesNotRunAsRoot(t *testing.T) {
 
 	// 起動スクリプトは、ホストの利用者の UID を渡す（data/ と jwt.key を読み書きできるように）。
 	if start := repoFile(t, filepath.Join("scripts", "dev", "local-start.sh")); !strings.Contains(start, "LIMINWALL_UID") {
-		t.Error("scripts/local-start.sh が LIMINWALL_UID を渡していません")
+		t.Error("scripts/dev/local-start.sh が LIMINWALL_UID を渡していません")
 	}
 }
 

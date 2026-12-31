@@ -96,7 +96,7 @@ func ParseScopeInput(input ScopeInput) (ParsedScope, error) {
 		return rule, err
 	}
 	// .onion は所有も許可も証明できない対象なので、範囲に入れない（固定の床。
-	// docs/whitehat-policy.md §2-1、package torpolicy）。企業の範囲・タスクの資産画面・
+	// docs/security/whitehat-policy.md §2-1、package torpolicy）。企業の範囲・タスクの資産画面・
 	// エージェントの add_scope は、すべてこの関数を通る。locale.AgentError で
 	// Error()（エージェント向け）は原文のまま保ち、画面には日本語を出す。
 	if rule.Kind == "domain" && torpolicy.HostIsOnion(rule.Domain) {

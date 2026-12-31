@@ -271,7 +271,7 @@ When a local checkout tracks upstream ARTEX alongside `origin`, `git remote` has
 you do not specify a repository in a `gh` command, `gh` **picks the upstream repository as the
 default** and shows you run results from upstream, which does not have our workflows. You can then see
 upstream CI green and **mistakenly think our CI passed**, or judge our workflows (`ci.yml`, `ci-go.yml`,
-`ci-web.yml`, `detections.yml`, `runner-isolation.yml`) as "HTTP 404 ... not found" by mistake.
+`ci-web.yml`, `ci-site.yml`, `detections.yml`, `runner-isolation.yml`) as "HTTP 404 ... not found" by mistake.
 
 So when checking CI, always name the repository explicitly.
 
@@ -279,17 +279,19 @@ So when checking CI, always name the repository explicitly.
 gh run list -R Elysia20220909/liminwall --workflow ci.yml --limit 5
 gh run list -R Elysia20220909/liminwall --workflow ci-go.yml --limit 5
 gh run list -R Elysia20220909/liminwall --workflow ci-web.yml --limit 5
+gh run list -R Elysia20220909/liminwall --workflow ci-site.yml --limit 5
 gh run list -R Elysia20220909/liminwall --workflow detections.yml --limit 5
 gh run list -R Elysia20220909/liminwall --workflow runner-isolation.yml --limit 5
 ```
 
 `ci.yml` runs on every pull request and every push to `main`, with one job, `docs-and-scripts`: the documentation link check and
 the tests of the tools under `scripts/` and `lab/` (#115). `ci-go.yml` (the `go` job) does not run when only documentation,
-`lab/`, `detections/`, `skills/` or `web/` changed, and `ci-web.yml` (the `web` job) runs on pull requests only when `web/`
-changed. `runner-isolation.yml` (which checks the RFC 0004 runner isolation in Docker) runs once on a pull request that changes
-the related files, when a non-draft pull request is opened or a draft is marked ready for review; adding the `run-isolation`
-label or starting it by hand runs it again. The files each workflow watches are under its `paths`. A pull request with no run
-of these workflows has not failed. What each job runs is in
+`lab/`, `detections/`, `skills/`, `web/` or `.github/` changed (`ci-go.yml` itself still runs it). On pull requests, `ci-web.yml`
+(the `web` job) runs only when `web/` changed, and `ci-site.yml` (the `site` job) only when `site/` changed.
+`runner-isolation.yml` (which checks the RFC 0004 runner isolation in Docker) runs once on a pull request that changes the
+related files, when a non-draft pull request is opened or a draft is marked ready for review; adding the `run-isolation` label
+or starting it by hand runs it again. The files each workflow watches are in its `changes` job or its `paths`. When a pull
+request changes none of them, that job shows as skipped; this is not a failure. What each job runs is in
 [CONTRIBUTING.en.md, "What CI runs"](CONTRIBUTING.en.md#what-ci-runs).
 
 Once set, you can make `gh` default to our repository even when you omit `-R`. Note, however, that

@@ -5,7 +5,7 @@
 # 出力はパッケージごとにまとめ、終わったあとに go list の順で表示する（並べた出力が混ざらないように）。
 # 落ちたパッケージがあっても全部を動かし、最後に一覧を出して 1 で終わる。
 #
-# 使い方: PGHOST・PGUSER（createdb と dropdb が使う）を設定して ./scripts/ci-go-test-packages.sh
+# 使い方: PGHOST・PGUSER（createdb と dropdb が使う）を設定して ./scripts/ci/ci-go-test-packages.sh
 #   LIMINWALL_TEST_JOBS  同時に動かすパッケージの数（既定は CPU の数）
 set -eu
 

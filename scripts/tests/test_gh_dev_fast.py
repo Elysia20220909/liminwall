@@ -1,4 +1,4 @@
-"""scripts/gh_dev_fast.py の単体テスト（ローカルモック HTTP サーバーのみ・外部通信なし）。
+"""scripts/ci/gh_dev_fast.py の単体テスト（ローカルモック HTTP サーバーのみ・外部通信なし）。
 
 検証対象:
 - 単一 GraphQL リクエストでの status / triage 集約

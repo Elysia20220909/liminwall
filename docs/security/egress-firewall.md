@@ -71,13 +71,13 @@ sudo nft delete element inet liminwall_egress allowed '{ 203.0.113.10 }'
 ルールのテストは、権限なしの隔離した名前空間の中で動きます。機械のファイアウォールは変えません。root も Docker もいりません。
 
 ```sh
-./scripts/test-egress-firewall.sh
+./scripts/lab/test-egress-firewall.sh
 ```
 
 ルールを掛けたままの「コンテナ役」の中で、好きなコマンドを試すこともできます。
 
 ```sh
-./scripts/test-egress-firewall.sh -- curl -m 3 http://192.168.50.10:8080/
+./scripts/lab/test-egress-firewall.sh -- curl -m 3 http://192.168.50.10:8080/
 ```
 
 ## 限界

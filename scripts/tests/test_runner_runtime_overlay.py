@@ -1,6 +1,6 @@
 """LIMINWALL_RUNNER_RUNTIME 条件付きオーバーレイと fail-closed 検証（#246）の単体試験。
 
-docker デーモンやネットワークは使わず、偽の docker コマンドで scripts/local-start.sh の
+docker デーモンやネットワークは使わず、偽の docker コマンドで scripts/dev/local-start.sh の
 分岐（未指定・登録済みランタイム・未登録ランタイム拒否・起動後不一致拒否）を確かめる。
 """
 import os

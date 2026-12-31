@@ -1,4 +1,4 @@
-"""scripts/go-packages.sh が、`go list ./...` と同じパッケージを並べることを確かめる。
+"""scripts/ci/go-packages.sh が、`go list ./...` と同じパッケージを並べることを確かめる。
 
 決まった種の乱数で、node_modules・testdata・vendor・. と _ で始まるディレクトリ・入れ子の go.mod・
 ビルドの条件で外れるファイル・テストだけのパッケージを混ぜた小さなモジュールを作り、
