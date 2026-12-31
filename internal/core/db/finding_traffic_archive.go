@@ -9,7 +9,7 @@ import (
 
 func ArchiveEvidenceSnapshots(snapshot *TaskArchiveSnapshot) ([]TrafficEvidenceSnapshot, error) {
 	var out []TrafficEvidenceSnapshot
-	if rawRowCount(snapshot.Tables["traffic_evidence_snapshots"]) == 0 {
+	if !hasArchiveRows(snapshot.Tables["traffic_evidence_snapshots"]) {
 		return out, nil
 	}
 	if snapshot.FormatVersion < 3 {

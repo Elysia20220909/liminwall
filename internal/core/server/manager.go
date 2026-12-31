@@ -389,15 +389,8 @@ func (m *Manager) SetConcurrency(enabled bool, limit int) error {
 // Workers returns the configured concurrent work-agent count (default 3). Read
 // per-task at engine.Run, so a change applies to tasks started afterwards.
 func (m *Manager) Workers() int {
-	v, ok, err := m.pg.GetSetting(settingWorkers)
-	if err != nil || !ok {
-		return defaultWorkers
-	}
-	n, err := strconv.Atoi(strings.TrimSpace(v))
-	if err != nil || n <= 0 {
-		return defaultWorkers
-	}
-	return n
+	v, _, _ := m.pg.GetSetting(settingWorkers)
+	return positiveSettingInt(v, defaultWorkers)
 }
 
 // errWorkersPositive は、ワークエージェント数の設定（settingWorkers）が 1 未満のとき SetWorkers が

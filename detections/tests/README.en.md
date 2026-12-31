@@ -21,7 +21,9 @@ the run if this suite list, the per-suite steps in [CI](../../.github/workflows/
 directories on disk ever name different suites or a different order. That is the one gap the eight suites
 cannot see on their own: a suite wired into only one of the three (a new CI step with no `run-all.sh` entry, or
 a directory never added to either) would otherwise pass every per-suite test while a green local `run-all.sh`
-quietly stopped meaning a green CI. The check is a gate, not a ninth suite: it stays out of the summary
+quietly stopped meaning a green CI. It also fails when the image CI builds once and the suite scripts pin
+different tool versions: a suite that finds its tool preinstalled never reads its own pin, so a version changed
+in only one place would go untested. The check is a gate, not a ninth suite: it stays out of the summary
 below, so the eight detection suites stay eight.
 
 Two more gates run the same way — before the suite loop, out of the summary, and never counted as suites:
@@ -166,8 +168,11 @@ is pinned to a reference version (`3.1.0`); override it with `SIGMA_CLI_VERSION`
 atomic rules and the correlation rules under [`../sigma/correlation/`](../sigma/correlation/) — actually *fire*
 on a matching event (or timeline) and stay quiet on a benign one — the "a detection you cannot run is only a
 claim" guarantee the Suricata suite gives the network rule, extended here to the host/log-layer rules. It
-asserts six properties, three for the atomic rules and three for the correlations:
+asserts seven properties, one for where the rules are saved, three for the atomic rules and three for the
+correlations:
 
+- **Placement** — a correlation rule saved next to the atomic rules instead of under `correlation/` fails here
+  rather than being skipped untested.
 - **Rule/sample pairing** — every atomic rule has an [`events/<name>.json`](sigma_match/events/) sample file and
   every sample file maps back to a rule, so a rule added without samples fails here rather than going untested.
 - **True positives** — each rule matches every one of its malicious sample events.

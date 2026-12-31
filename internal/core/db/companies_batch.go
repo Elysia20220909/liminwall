@@ -1,15 +1,5 @@
 package db
 
-import "database/sql"
-
-// lockCompanyScopeShared acquires the company-scope advisory lock in shared
-// mode so concurrent asset upserts and task creation run in parallel while
-// still blocking during exclusive CompanyStore scope mutations/reattribution.
-func lockCompanyScopeShared(tx *sql.Tx) error {
-	_, err := tx.Exec(`SELECT pg_advisory_xact_lock_shared($1)`, companyScopeMutationLock)
-	return err
-}
-
 // hydrateCompanyScopes populates Scope for every company in one batched query.
 func (s *CompanyStore) hydrateCompanyScopes(companies []*CompanyWithScope) error {
 	if len(companies) == 0 {

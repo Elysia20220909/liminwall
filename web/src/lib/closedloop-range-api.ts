@@ -135,7 +135,7 @@ export const rangeLoopApi = {
   list: () => http<{ cycles: RangeCycle[] }>(`${base}/cycles`),
   create: (input: { request_id: string; scenario_ids: string[]; name: string }) =>
     http<RangeCycle>(`${base}/cycles`, { method: "POST", body: JSON.stringify(input) }),
-  get: (id: string) => http<RangeCycle>(cyclePath(id)),
+  get: (id: string, signal?: AbortSignal) => http<RangeCycle>(cyclePath(id), { signal }),
   collect: (id: string) => http<RangeCycle>(`${cyclePath(id)}/collect`, { method: "POST" }),
   suggest: (id: string) =>
     http<{

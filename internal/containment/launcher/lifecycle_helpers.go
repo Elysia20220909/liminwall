@@ -42,17 +42,6 @@ func (s *Service) acquireTaskLock(idStr string) func() {
 // removeOrphansBounded removes leftover managed containers with bounded
 // concurrency (at most maxOrphanCleanupConcurrency in flight at once).
 func (s *Service) removeOrphansBounded(ctx context.Context, containers []ManagedContainer) int {
-	if len(containers) == 0 {
-		return 0
-	}
-	if len(containers) == 1 {
-		c := containers[0]
-		if err := s.backend.RemoveContainer(ctx, c.ID); err != nil {
-			log.Printf("[launcher] orphan remove warning (%s, task=%s): %v", c.ID, c.TaskID, err)
-			return 0
-		}
-		return 1
-	}
 	sem := make(chan struct{}, maxOrphanCleanupConcurrency)
 	var (
 		wg      sync.WaitGroup

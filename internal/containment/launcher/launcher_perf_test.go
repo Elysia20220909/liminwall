@@ -115,3 +115,34 @@ func TestStopTaskReleasesTaskLockAndConcurrentStartStopSafe(t *testing.T) {
 		t.Fatalf("taskLocks leaked %d entries after concurrent stress + final StopTask", leakedAfter)
 	}
 }
+
+// TestTaskLockIsKeptWhileSomebodyWaits: the lock of a task may only be thrown away
+// once nobody holds it or waits for it. Otherwise the next caller makes itself a new
+// one, and a start and a stop of the same task run at once.
+func TestTaskLockIsKeptWhileSomebodyWaits(t *testing.T) {
+	svc, _, _, _ := testService(t, 8, "auth-token")
+	release := svc.acquireTaskLock("7")
+	waiter := make(chan func(), 1)
+	go func() { waiter <- svc.acquireTaskLock("7") }()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		svc.mu.Lock()
+		waiting := svc.taskLocks["7"].refs == 2
+		svc.mu.Unlock()
+		if waiting {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the second caller never got in line")
+		}
+	}
+	release()
+	releaseWaiter := <-waiter // it holds the lock now
+	defer releaseWaiter()
+
+	svc.mu.Lock()
+	next := svc.taskLocks["7"] // what a third caller finds
+	svc.mu.Unlock()
+	if next == nil || next.mu.TryLock() {
+		t.Fatal("a third caller would get in while the second one holds the lock")
+	}
+}

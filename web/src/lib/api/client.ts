@@ -109,9 +109,9 @@ export function openSse(path: string) {
   return connectEventStream(path, base, origin, () => null);
 }
 
-export const get = <T>(p: string) => http<T>(p);
+export const get = <T>(p: string, signal?: AbortSignal) => http<T>(p, { signal });
 // For endpoints the screens poll: an unchanged poll costs a 304 without a body.
-export const poll = <T>(p: string) => http<T>(p, undefined, "json", true);
+export const poll = <T>(p: string, signal?: AbortSignal) => http<T>(p, { signal }, "json", true);
 export const post = <T>(p: string, body?: unknown) =>
   http<T>(p, { method: "POST", body: body ? JSON.stringify(body) : undefined });
 export const put = <T>(p: string, body?: unknown) =>

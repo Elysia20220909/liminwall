@@ -69,7 +69,9 @@ import glob
 import json
 import os
 import re
+import shutil
 import sys
+import tempfile
 
 from sigma.collection import SigmaCollection
 from sigma.conditions import (
@@ -89,7 +91,6 @@ from sigma.types import (
 
 SIGMA_DIR = os.environ.get("SIGMA_DIR", "/sigma")
 EVENTS_DIR = os.environ.get("EVENTS_DIR", "/src/events")
-CORR_DIR = os.path.join(SIGMA_DIR, "correlation")
 CORR_EVENTS_DIR = os.path.join(EVENTS_DIR, "correlation")
 
 fail = 0
@@ -309,11 +310,11 @@ def require_ts(events, stem, label):
 # --- loaders -------------------------------------------------------------------
 
 
-def load_all_rules():
+def load_all_rules(sigma_dir):
     """Load all atomic and correlation YAML files in a single pySigma pass so
     correlation references resolve without re-parsing the atomic rules per file."""
-    atomic_paths = sorted(glob.glob(os.path.join(SIGMA_DIR, "*.yml")))
-    corr_paths = sorted(glob.glob(os.path.join(CORR_DIR, "*.yml")))
+    atomic_paths = sorted(glob.glob(os.path.join(sigma_dir, "*.yml")))
+    corr_paths = sorted(glob.glob(os.path.join(sigma_dir, "correlation", "*.yml")))
     all_paths = atomic_paths + corr_paths
     if not all_paths:
         return {}, {}
@@ -330,8 +331,9 @@ def load_all_rules():
         stem = os.path.splitext(os.path.basename(abs_src))[0]
         rname = type(rule).__name__
         if abs_src in atomic_set:
-            if rname == "SigmaRule":
-                rules[stem] = rule
+            if rname != "SigmaRule":
+                raise ValueError(f"{stem}: {rname} found outside correlation/")
+            rules[stem] = rule
         elif abs_src in corr_set:
             if rname == "SigmaCorrelationRule":
                 corrs_by_stem.setdefault(stem, []).append(rule)
@@ -354,9 +356,29 @@ def load_events(directory):
     return events
 
 
+def misplaced_correlation_error():
+    """Load a copy of the rule tree with the correlation rules saved next to the
+    atomic ones, and return the error that refuses it (None if it was accepted)."""
+    with tempfile.TemporaryDirectory() as flat:
+        for path in glob.glob(os.path.join(SIGMA_DIR, "**", "*.yml"), recursive=True):
+            shutil.copy(path, flat)
+        try:
+            load_all_rules(flat)
+        except ValueError as err:
+            return err
+    return None
+
+
 def main():
-    rules, corr_rules = load_all_rules()
+    rules, corr_rules = load_all_rules(SIGMA_DIR)
     events = load_events(EVENTS_DIR)
+
+    print("== placement 1/1  a correlation rule outside correlation/ is refused, not skipped ==")
+    refused = misplaced_correlation_error()
+    if refused:
+        passed(f"misplaced correlation rule: {refused}")
+    else:
+        bad("correlation rules saved next to the atomic rules were silently skipped")
 
     print("== atomic 1/3  every atomic rule is paired with a sample-event file ==")
     rule_stems = set(rules)

@@ -18,12 +18,11 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 )
 
-// TestRecordImmediateVisibilityAcrossAllReaders guards the flush-barrier
-// invariant: every reader, exporter, evidence reader, and direct DB() caller
-// immediately observes records written by record() with zero loss.
+// TestRecordImmediateVisibilityAcrossAllReaders: record() returns only once the
+// exchange is committed, so every reader, exporter, evidence reader, and direct
+// DB() caller observes it right away with zero loss.
 func TestRecordImmediateVisibilityAcrossAllReaders(t *testing.T) {
 	tr, _ := openTraffic(t)
 	big := bytes.Repeat([]byte("large-payload-line-0123456789abcdef\n"), maxInlineBody/36+50)
@@ -146,9 +145,9 @@ func TestRecordConcurrentSpillAndGCBlobs(t *testing.T) {
 	}
 }
 
-// TestPageTotalAccuracyAcrossOffsets guards COUNT(*) OVER() pagination:
-// total must stay exact even when page*size >= total (empty page past the end)
-// and when the filter matches zero rows.
+// TestPageTotalAccuracyAcrossOffsets: total must stay exact even when
+// page*size >= total (empty page past the end) and when the filter matches zero
+// rows.
 func TestPageTotalAccuracyAcrossOffsets(t *testing.T) {
 	tr, _ := openTraffic(t)
 	for i := range 5 {
@@ -337,100 +336,37 @@ func TestParseBasicAuthDifferentialPBT(t *testing.T) {
 	}
 }
 
-// TestInterfaceNetworksCacheTTLAndFailClosed verifies the 1s interfaceNetworks
-// TTL cache hits within TTL, refreshes after TTL, and never caches errors or
-// empty results (always failing closed).
-func TestInterfaceNetworksCacheTTLAndFailClosed(t *testing.T) {
-	origAddrs := interfaceAddrs
-	origNow := ifNetsNow
-	origServerNets := serverNetworks
-	t.Cleanup(func() {
-		interfaceAddrs = origAddrs
-		ifNetsNow = origNow
-		serverNetworks = origServerNets
-		resetInterfaceNetworksCache()
-	})
+// TestInterfacesAreReadForEachConnection: the gate refuses the networks this process is
+// on. One that was attached a moment ago counts too, and when the interfaces cannot be
+// read or there are none, it refuses instead of going by what it saw before.
+func TestInterfacesAreReadForEachConnection(t *testing.T) {
+	addrs, networks := interfaceAddrs, serverNetworks
+	t.Cleanup(func() { interfaceAddrs, serverNetworks = addrs, networks })
 	serverNetworks = interfaceNetworks
-	resetInterfaceNetworksCache()
-
 	_, netA, _ := net.ParseCIDR("10.10.0.0/16")
 	_, netB, _ := net.ParseCIDR("10.20.0.0/16")
+	inB, outside := net.ParseIP("10.20.1.2"), net.ParseIP("198.18.0.1")
 
-	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
-	var mu sync.Mutex
-	var calls atomic.Int32
-	var curAddrs []net.Addr = []net.Addr{netA}
-	var curErr error
-
-	ifNetsNow = func() time.Time {
-		mu.Lock()
-		defer mu.Unlock()
-		return now
-	}
-	interfaceAddrs = func() ([]net.Addr, error) {
-		calls.Add(1)
-		mu.Lock()
-		defer mu.Unlock()
-		return curAddrs, curErr
-	}
-
-	// First call populates cache; second call within 1s hits cache.
-	if n, err := serverNetworkOf(net.ParseIP("10.10.1.2")); err != nil || n == nil {
-		t.Fatalf("initial serverNetworkOf = (%v, %v), want netA", n, err)
-	}
-	mu.Lock()
-	now = now.Add(500 * time.Millisecond)
-	curAddrs = []net.Addr{netA, netB}
-	mu.Unlock()
-	if n, err := serverNetworkOf(net.ParseIP("10.10.1.2")); err != nil || n == nil {
-		t.Fatalf("cached serverNetworkOf = (%v, %v), want netA", n, err)
-	}
-	if calls.Load() != 1 {
-		t.Fatalf("interfaceAddrs called %d times within TTL, want 1", calls.Load())
-	}
-
-	// Advance past 1s TTL -> refreshes and picks up netB.
-	mu.Lock()
-	now = now.Add(600 * time.Millisecond)
-	mu.Unlock()
-	if n, err := serverNetworkOf(net.ParseIP("10.20.1.2")); err != nil || n == nil {
-		t.Fatalf("refreshed serverNetworkOf(10.20.1.2) = (%v, %v), want netB", n, err)
-	}
-	if calls.Load() != 2 {
-		t.Fatalf("interfaceAddrs called %d times after TTL, want 2", calls.Load())
-	}
-
-	// After TTL expires, an error MUST fail closed immediately and MUST NOT be cached.
-	mu.Lock()
-	now = now.Add(2 * time.Second)
-	curErr = errors.New("netlink unavailable")
-	mu.Unlock()
-	if _, err := serverNetworkOf(net.ParseIP("198.18.0.1")); err == nil {
-		t.Fatal("expected fail-closed error when interfaceAddrs fails")
-	}
-	if calls.Load() != 3 {
-		t.Fatalf("calls = %d, want 3", calls.Load())
-	}
-	// Immediate retry (same timestamp) MUST re-probe instead of returning cached error.
-	mu.Lock()
-	curErr = nil
-	curAddrs = nil // empty -> also fail closed and not cached
-	mu.Unlock()
-	if _, err := serverNetworkOf(net.ParseIP("198.18.0.1")); err == nil {
-		t.Fatal("expected fail-closed error when interfaceAddrs returns empty")
-	}
-	if calls.Load() != 4 {
-		t.Fatalf("calls = %d, want 4 (errors must not be cached)", calls.Load())
-	}
-	// Immediate retry after empty MUST re-probe and recover once interfaces exist.
-	mu.Lock()
-	curAddrs = []net.Addr{netA}
-	mu.Unlock()
-	if n, err := serverNetworkOf(net.ParseIP("198.18.0.1")); err != nil || n != nil {
-		t.Fatalf("recovered serverNetworkOf(198.18.0.1) = (%v, %v), want (nil, nil)", n, err)
-	}
-	if calls.Load() != 5 {
-		t.Fatalf("calls = %d, want 5 (empty result must not be cached)", calls.Load())
+	for _, step := range []struct {
+		name    string
+		addrs   []net.Addr
+		err     error
+		ip      net.IP
+		want    *net.IPNet
+		refused bool
+	}{
+		{name: "before the network is attached", addrs: []net.Addr{netA}, ip: inB},
+		{name: "right after it is attached", addrs: []net.Addr{netA, netB}, ip: inB, want: netB},
+		{name: "interfaces cannot be read", err: errors.New("netlink unavailable"), ip: outside, refused: true},
+		{name: "no interfaces", ip: outside, refused: true},
+		{name: "interfaces are back", addrs: []net.Addr{netA}, ip: outside},
+	} {
+		interfaceAddrs = func() ([]net.Addr, error) { return step.addrs, step.err }
+		got, err := serverNetworkOf(step.ip)
+		if got != step.want || (err != nil) != step.refused {
+			t.Errorf("%s: serverNetworkOf(%s) = (%v, %v), want network %v, refused %v",
+				step.name, step.ip, got, err, step.want, step.refused)
+		}
 	}
 }
 

@@ -13,8 +13,7 @@ import {
   type VirtualWindow,
 } from "@/lib/transcript-groups";
 
-export type { ObserveRow, SharedRowObserver };
-export { createSharedRowObserver };
+export type { ObserveRow };
 
 interface ViewportState {
   scrollTop: number;
@@ -157,7 +156,7 @@ export function useVirtualTranscript(groups: readonly Group[], focusedSeq: numbe
     measureVer,
   ]);
 
-  return { listRef, onMeasure, observeRow, win };
+  return { listRef, observeRow, win };
 }
 
 // Generic memoized row wrapper that forwards stable props to `renderRow`

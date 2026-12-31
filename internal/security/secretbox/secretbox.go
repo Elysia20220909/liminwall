@@ -136,11 +136,8 @@ func maxPlaintextLenFor(maxInt, prefixLen, nonceLen, overhead int) int {
 	if rem < overhead {
 		return -1
 	}
-	limit := rem - overhead
-	if int64(limit) > maxGCMPlaintextBytes {
-		return int(maxGCMPlaintextBytes)
-	}
-	return limit
+	// Compared as int64 because the GCM limit does not fit a 32-bit int.
+	return int(min(int64(rem-overhead), maxGCMPlaintextBytes))
 }
 
 // Seal encrypts plaintext under the current enc:v2: format (HKDF-SHA3-512 +

@@ -102,10 +102,7 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-ctx.Done():
 			return
-		case l, ok := <-ch:
-			if !ok {
-				return
-			}
+		case l := <-ch:
 			if l.Seq <= since {
 				continue
 			}

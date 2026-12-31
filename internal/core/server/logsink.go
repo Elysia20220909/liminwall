@@ -63,10 +63,13 @@ func (s *logSinkT) SetDB(ctx context.Context, pg *db.DB) {
 		return
 	}
 	s.dbOnce.Do(func() {
+		// Wire dbCh before the query below: other goroutines keep logging while it runs.
 		ch := make(chan dbWriteReq, 2000)
+		s.mu.Lock()
+		s.dbCh = ch
+		s.mu.Unlock()
 
-		// Restore last 100 rows from DB → prepend to ring as history context BEFORE
-		// wiring dbCh so every dbWriteReq's circular-buffer slot stays immutable.
+		// Restore last 100 rows from DB → prepend to ring as history context.
 		if logs, err := pg.RecentLogs(100); err == nil && len(logs) > 0 {
 			s.mu.Lock()
 			restored := make([]LogLine, 0, len(logs))
@@ -82,11 +85,6 @@ func (s *logSinkT) SetDB(ctx context.Context, pg *db.DB) {
 				})
 			}
 			s.prependLocked(restored)
-			s.dbCh = ch
-			s.mu.Unlock()
-		} else {
-			s.mu.Lock()
-			s.dbCh = ch
 			s.mu.Unlock()
 		}
 
@@ -133,24 +131,22 @@ func (s *logSinkT) isMonotonicLocked() bool {
 	return s.nonMonoUntil == 0 || s.seq >= s.nonMonoUntil
 }
 
+// prependLocked puts as many of the newest restored lines as still fit in front of
+// the ring. Lines already in it keep their slot: queued DB writes refer to it.
 func (s *logSinkT) prependLocked(restored []LogLine) {
+	s.ensureRingLocked()
+	if free := s.cap - s.count; len(restored) > free {
+		restored = restored[len(restored)-free:]
+	}
 	if len(restored) == 0 {
 		return
 	}
-	s.ensureRingLocked()
 	hadExisting := s.count > 0
-	total := len(restored) + s.count
-	combined := make([]LogLine, 0, total)
-	combined = append(combined, restored...)
-	for i := 0; i < s.count; i++ {
-		combined = append(combined, s.atLocked(i))
+	s.head = (s.head - len(restored) + s.cap) % s.cap
+	for i, l := range restored {
+		s.ring[(s.head+i)%s.cap] = l
 	}
-	if len(combined) > s.cap {
-		combined = combined[len(combined)-s.cap:]
-	}
-	copy(s.ring, combined)
-	s.head = 0
-	s.count = len(combined)
+	s.count += len(restored)
 	if hadExisting {
 		s.nonMonoUntil = s.seq + int64(s.cap)
 	}
@@ -261,19 +257,18 @@ func (s *logSinkT) recent(since int64, limit int) (lines []LogLine, cursor int64
 	return lines, cursor
 }
 
+// subscribe returns a channel of new lines and the function that ends the
+// subscription. The channel is never closed: add sends outside the lock and may
+// still hold it after the subscription ended.
 func (s *logSinkT) subscribe() (<-chan LogLine, func()) {
 	ch := make(chan LogLine, 256)
 	s.mu.Lock()
 	s.subs[ch] = struct{}{}
 	s.mu.Unlock()
-	var once sync.Once
 	return ch, func() {
-		once.Do(func() {
-			s.mu.Lock()
-			delete(s.subs, ch)
-			s.mu.Unlock()
-			close(ch)
-		})
+		s.mu.Lock()
+		delete(s.subs, ch)
+		s.mu.Unlock()
 	}
 }
 

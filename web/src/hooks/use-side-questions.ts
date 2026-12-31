@@ -5,8 +5,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
 
-import { useVisibilityPoll } from "@/hooks/use-visibility-poll";
+import { useVisibilityPoll, type VisibilityPollCallbackContext } from "@/hooks/use-visibility-poll";
 import { openSse } from "@/lib/api";
+import { sideHistoryPoll } from "@/lib/side-question-poll";
 import { isBtwCommand, type SideExchange, type SideHistory, sideAPI } from "@/lib/side-questions";
 
 // crypto.randomUUID 仅在安全上下文可用(https/localhost);经 IP+http 访问时降级。
@@ -59,11 +60,11 @@ export function useSideQuestions(parent: string | null) {
   }, []);
 
   const load = useCallback(
-    async (before = 0) => {
+    async (before = 0, signal?: AbortSignal) => {
       if (!parent) return;
       const version = epoch.current;
       try {
-        const data = await sideAPI.history(parent, before);
+        const data = await sideAPI.history(parent, before, signal);
         if (version !== epoch.current) return;
         setItems((old) => merge(old, data.items));
         restoreFailedDraft(data.items);
@@ -128,14 +129,13 @@ export function useSideQuestions(parent: string | null) {
     void load();
   }, [open, parent, load]);
 
-  // Pause the 2s history poll while the running-question SSE stream is healthy;
-  // fall back to visibility-aware polling only when disconnected, errored, or idle.
-  const sseHealthy = Boolean(runningID) && sseConnected && !loadError;
-  const pollHistory = useCallback(() => load(), [load]);
+  const pollHistory = useCallback(({ signal }: VisibilityPollCallbackContext) => load(0, signal), [load]);
   useVisibilityPoll(pollHistory, {
-    intervalMs: 2000,
+    ...sideHistoryPoll({
+      open: open && Boolean(parent),
+      streaming: Boolean(runningID) && sseConnected && !loadError,
+    }),
     immediate: false,
-    enabled: open && Boolean(parent) && !sseHealthy,
   });
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: Reconnect after a clear attempt invalidates older callbacks.

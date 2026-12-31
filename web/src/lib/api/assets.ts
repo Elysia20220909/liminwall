@@ -67,8 +67,8 @@ export const assetsApi = {
   registerTaskAssetScopes: (taskId: string, scope: CompanyScopeRule[]) =>
     post<TaskAssetScopeMutation>(`/tasks/${taskId}/assets`, { scope }),
   detachTaskAsset: (taskId: string, assetId: number) => del<{ detached: number }>(`/tasks/${taskId}/assets/${assetId}`),
-  taskIntentAssets: (taskId: string) =>
-    get<{ assets: IntentAsset[] }>(`/tasks/${taskId}/intent-assets`).then((r) => arr(r.assets)),
+  taskIntentAssets: (taskId: string, signal?: AbortSignal) =>
+    get<{ assets: IntentAsset[] }>(`/tasks/${taskId}/intent-assets`, signal).then((r) => arr(r.assets)),
 
   // ---- companies (企业 + 资产范围；归属唯一来源) ----
   companies: () => get<Company[]>("/companies").then(arr),
@@ -242,9 +242,10 @@ export const assetsApi = {
   deepenFinding: (id: string, description: string) =>
     post<FindingDeepenResponse>(`/exploration/findings/${id}/deepen`, { description }),
   intents: (task?: string) => poll<TaskNode[]>(`/exploration/intents${tq(task)}`).then(arr),
-  tokenStats: (task?: string) =>
+  tokenStats: (task?: string, signal?: AbortSignal) =>
     poll<{ workers: TokenUsage[]; sessions: SessionTokenUsage[]; total: TokenTotal }>(
       `/exploration/tokens${tq(task)}`,
+      signal,
     ).then((r) => ({
       workers: arr(r.workers),
       sessions: arr(r.sessions),
@@ -254,7 +255,8 @@ export const assetsApi = {
     get<ConvTokenSummary[]>("/tokens/conversations")
       .then(arr)
       .catch(() => [] as ConvTokenSummary[]),
-  explorationGraph: (task?: string) => poll<{ nodes: TaskNode[]; edges: Edge[] }>(`/exploration/graph${tq(task)}`),
+  explorationGraph: (task?: string, signal?: AbortSignal) =>
+    poll<{ nodes: TaskNode[]; edges: Edge[] }>(`/exploration/graph${tq(task)}`, signal),
   // 播报板:服务端按创建顺序分页的探索节点(默认最新在前)。
   explorationNodes: (task: string, query: ExplorationNodeQuery = {}) => {
     const q = new URLSearchParams();
@@ -307,12 +309,12 @@ export const assetsApi = {
   },
   // Paged worker (intent) session list — reaches past the legacy fixed 300 cap.
   // before=0 → newest page; before=<id> → older page. has_more = older intents exist.
-  intentsPage: (task: string, before = 0, limit = 300) => {
+  intentsPage: (task: string, before = 0, limit = 300, signal?: AbortSignal) => {
     const q = new URLSearchParams({ limit: String(limit) });
     if (task) q.set("task", task);
     q.set("before", String(before > 0 ? before : 0));
     q.set("page", "1"); // marker so the backend returns the paged {items,has_more} shape
-    return poll<{ items: TaskNode[]; has_more: boolean }>(`/exploration/intents?${q.toString()}`).then((r) => ({
+    return poll<{ items: TaskNode[]; has_more: boolean }>(`/exploration/intents?${q.toString()}`, signal).then((r) => ({
       items: arr(r.items),
       hasMore: !!r.has_more,
     }));

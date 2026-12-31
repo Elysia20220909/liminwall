@@ -59,6 +59,10 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
+async function settle() {
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+}
+
 describe("createVisibilityPoller", () => {
   it("pauses timer while hidden and immediately syncs once when returning to visible", async () => {
     const doc = makeFakeDoc("visible");
@@ -147,7 +151,9 @@ describe("createVisibilityPoller", () => {
     doc.setVisibility("visible");
     poller.trigger();
     assert.equal(calls, 1);
-    assert.equal(timers.pendingCount(), 0);
+    // No next poll is scheduled: the one timer is the time limit of the call in flight.
+    assert.equal(timers.pendingCount(), 1);
+    assert.equal(timers.nextDelay(), 30_000);
 
     // Once the in-flight promise settles, next poll is scheduled.
     first.resolve();
@@ -220,6 +226,130 @@ describe("createVisibilityPoller", () => {
     await Promise.resolve();
     await Promise.resolve();
     assert.equal(staleIsActive, false);
+    assert.equal(timers.pendingCount(), 0);
+  });
+
+  it("schedules nothing when a request finishes while hidden, and runs once when shown", async () => {
+    const doc = makeFakeDoc("visible");
+    const timers = makeFakeTimers();
+    const first = deferred();
+    let calls = 0;
+    const poller = createVisibilityPoller(
+      () => {
+        calls++;
+        return calls === 1 ? first.promise : undefined;
+      },
+      { intervalMs: 2000, doc, timers },
+    );
+
+    poller.start();
+    doc.setVisibility("hidden");
+    first.resolve();
+    await settle();
+    assert.equal(timers.pendingCount(), 0);
+
+    doc.setVisibility("visible");
+    assert.equal(calls, 2);
+    assert.equal(timers.pendingCount(), 1);
+    assert.equal(timers.nextDelay(), 2000);
+
+    poller.stop();
+  });
+
+  it("treats a run without an answer as failed after 30 seconds and polls again", () => {
+    const doc = makeFakeDoc("visible");
+    const timers = makeFakeTimers();
+    const errors = [];
+    let calls = 0;
+    const poller = createVisibilityPoller(
+      () => {
+        calls++;
+        return calls === 1 ? deferred().promise : undefined;
+      },
+      { intervalMs: 2000, errorIntervalMs: 5000, onError: (error) => errors.push(error.message), doc, timers },
+    );
+
+    poller.start();
+    assert.equal(timers.nextDelay(), 30_000);
+    timers.flushNext();
+    assert.deepEqual(errors, ["タイムアウトしました"]);
+    assert.equal(timers.nextDelay(), 5000);
+
+    timers.flushNext();
+    assert.equal(calls, 2);
+
+    poller.stop();
+  });
+
+  it("ignores the late result of a run it gave up on", async () => {
+    const doc = makeFakeDoc("visible");
+    const timers = makeFakeTimers();
+    const late = deferred();
+    const runs = [];
+    const poller = createVisibilityPoller(
+      (ctx) => {
+        runs.push(ctx);
+        return runs.length === 1 ? late.promise : deferred().promise;
+      },
+      { intervalMs: 2000, doc, timers },
+    );
+
+    poller.start();
+    timers.flushNext(); // the time limit
+    timers.flushNext(); // the next poll
+    assert.equal(runs.length, 2);
+    assert.deepEqual(
+      runs.map((run) => run.isActive()),
+      [false, true],
+    );
+
+    // `false` from a run that still counts would end the polling.
+    late.resolve(false);
+    await settle();
+    assert.equal(timers.pendingCount(), 1);
+    assert.equal(timers.nextDelay(), 30_000);
+    timers.flushNext();
+    timers.flushNext();
+    assert.equal(runs.length, 3);
+
+    poller.stop();
+  });
+
+  it("aborts the request of a run it gives up on", () => {
+    const doc = makeFakeDoc("visible");
+    const timers = makeFakeTimers();
+    let signal;
+    const poller = createVisibilityPoller(
+      (ctx) => {
+        signal = ctx.signal;
+        return deferred().promise;
+      },
+      { intervalMs: 2000, doc, timers },
+    );
+
+    poller.start();
+    assert.equal(signal.aborted, false);
+    timers.flushNext();
+    assert.equal(signal.aborted, true);
+
+    poller.stop();
+  });
+
+  it("does not abort a running request when it is stopped", () => {
+    const doc = makeFakeDoc("visible");
+    const timers = makeFakeTimers();
+    let signal;
+    const poller = createVisibilityPoller(
+      (ctx) => {
+        signal = ctx.signal;
+        return deferred().promise;
+      },
+      { intervalMs: 2000, doc, timers },
+    );
+
+    poller.start();
+    poller.stop();
+    assert.equal(signal.aborted, false);
     assert.equal(timers.pendingCount(), 0);
   });
 });

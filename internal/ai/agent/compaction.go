@@ -31,7 +31,10 @@ import (
 	"github.com/Elysia20220909/liminwall/internal/core/db"
 )
 
-const defaultCompactorMaxParallel = 3
+// defaultCompactorMaxParallel stays below the number of transient failures in a row
+// that opens llmpool's breaker. The breaker is shared by every task, so one round of
+// failed folds must not be enough to take the profile away from all of them.
+const defaultCompactorMaxParallel = 2
 
 // compactionStore abstracts the subset of *db.ExplorationStore needed by
 // Compactor so concurrency and liveness invariants can be verified without PG.
@@ -56,7 +59,7 @@ type Compactor struct {
 	n, m        int           // minor / major thresholds (§7 N=20, M=8)
 	cooldown    time.Duration // min gap between compactions per task (§7 60s)
 	maxDur      time.Duration // hard cap on one background compaction
-	maxParallel int           // bounded concurrent foldBlock LLM calls (default 3)
+	maxParallel int           // bounded concurrent foldBlock LLM calls
 
 	mu      sync.Mutex
 	running map[int64]bool
@@ -297,8 +300,7 @@ func (c *Compactor) foldBlocks(ctx context.Context, ts compactionStore, g *coldG
 			return
 		case sem <- struct{}{}:
 		}
-		blk := b
-		gen := c.generationFor(blk, active)
+		gen := c.generationFor(b, active)
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -306,7 +308,7 @@ func (c *Compactor) foldBlocks(ctx context.Context, ts compactionStore, g *coldG
 			if ctx.Err() != nil {
 				return
 			}
-			c.foldBlock(ctx, ts, g, blk, nodeByID, cvers, gen)
+			c.foldBlock(ctx, ts, g, b, nodeByID, cvers, gen)
 		}()
 	}
 	wg.Wait()
@@ -393,13 +395,13 @@ func (c *Compactor) finish(expID int64) {
 
 // --- helpers: db ↔ coldgraph ---
 
-// loadColdGraph reads the exploration's nodes + edges and builds the cold-graph
-// view plus an id→node index (for summaries/payload during compression).
 type coldGraphSource interface {
 	Nodes(limit int) ([]*db.Node, error)
 	Edges(limit int) ([]db.Edge, error)
 }
 
+// loadColdGraph reads the exploration's nodes + edges and builds the cold-graph
+// view plus an id→node index (for summaries/payload during compression).
 func loadColdGraph(ts coldGraphSource) (*coldGraph, map[int64]*db.Node, error) {
 	// Compaction must see the WHOLE graph, not the default row caps — pass a very
 	// high limit so the LIMIT clause is effectively unbounded for real task sizes.

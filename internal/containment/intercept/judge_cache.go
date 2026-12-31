@@ -30,60 +30,65 @@ func normalizeJudgeConfig(c JudgeConfig) JudgeConfig {
 	return c
 }
 
-// judgeConfig returns the resolved LLM fallback judge configuration, served from
-// the atomic cache once loaded and refreshed on SetJudgeConfig / Invalidate.
+// judgeCacheEntry is one state of the judge configuration cache. An empty cache is an entry that is
+// not loaded, allocated each time the cache is dropped, so a load can tell that it was dropped.
+type judgeCacheEntry struct {
+	cfg    JudgeConfig
+	loaded bool
+}
+
+// dropJudgeConfig empties the cache. The next call reads the database again, and the result of a
+// load that has already begun is not kept.
+func (i *Interceptor) dropJudgeConfig() { i.judgeCfg.Store(&judgeCacheEntry{}) }
+
+// judgeConfig returns the resolved LLM fallback judge configuration, served from memory once every
+// setting has been read and until SetJudgeConfig or Invalidate drops it.
+//
+// Loading takes no lock: a slow read delays only the call that makes it. The result is kept only if
+// the cache has not changed since before the first read, so it cannot replace a newer save.
 func (i *Interceptor) judgeConfig() JudgeConfig {
-	if ptr := i.judgeCfg.Load(); ptr != nil {
-		return *ptr
+	seen := i.judgeCfg.Load()
+	if seen != nil && seen.loaded {
+		return seen.cfg
 	}
-	cfg := i.loadJudgeConfigFromDB()
-	cached := cfg
-	i.judgeCfg.Store(&cached)
+	cfg, complete := i.loadJudgeConfigFromDB()
+	if complete {
+		i.judgeCfg.CompareAndSwap(seen, &judgeCacheEntry{cfg: cfg, loaded: true})
+	}
 	return cfg
 }
 
-func (i *Interceptor) loadJudgeConfigFromDB() JudgeConfig {
+// loadJudgeConfigFromDB reads the judge settings. Each one that is unset, invalid or unreadable
+// gets its default. complete is false if any could not be read: the result then serves the current
+// call only, because the default may be weaker than what is stored.
+func (i *Interceptor) loadJudgeConfigFromDB() (cfg JudgeConfig, complete bool) {
 	if i.db == nil {
-		return normalizeJudgeConfig(JudgeConfig{})
+		return normalizeJudgeConfig(JudgeConfig{}), true
 	}
-	c := JudgeConfig{
-		Enabled:           i.db.GetBool(settingJudgeEnabled, false),
-		ProfileID:         int64(i.getSettingInt(settingJudgeProfileID, 0)),
-		TimeoutSeconds:    i.getSettingInt(settingJudgeTimeoutSecs, defaultJudgeTimeoutSecs),
-		FailAction:        i.getSettingChoice(settingJudgeFailAction, defaultJudgeFailAction, "allow", "ask", "deny"),
-		AskTimeoutSeconds: i.getSettingInt(settingJudgeAskTimeoutSecs, defaultJudgeAskTimeoutSecs),
-		AskTimeoutAction:  i.getSettingChoice(settingJudgeAskTimeoutAction, defaultJudgeAskTimeoutAction, "allow", "deny"),
-	}
-	if v, ok, _ := i.db.GetSetting(settingJudgePrompt); ok && strings.TrimSpace(v) != "" {
-		c.Prompt = v
-	} else {
-		c.Prompt = DefaultJudgePrompt
-	}
-	return normalizeJudgeConfig(c)
-}
-
-func (i *Interceptor) getSettingInt(key string, def int) int {
-	v, ok, err := i.db.GetSetting(key)
-	if err != nil || !ok {
-		return def
-	}
-	n, err := strconv.Atoi(strings.TrimSpace(v))
-	if err != nil {
-		return def
-	}
-	return n
-}
-
-func (i *Interceptor) getSettingChoice(key, def string, allowed ...string) string {
-	v, ok, err := i.db.GetSetting(key)
-	if err != nil || !ok {
-		return def
-	}
-	v = strings.TrimSpace(v)
-	for _, a := range allowed {
-		if v == a {
-			return v
+	complete = true
+	text := func(key string) string {
+		v, _, err := i.db.GetSetting(key)
+		if err != nil {
+			complete = false
 		}
+		return v
 	}
-	return def
+	number := func(key string) int {
+		n, err := strconv.Atoi(strings.TrimSpace(text(key)))
+		if err != nil {
+			return 0 // Atoi returns the nearest int when the value is out of range
+		}
+		return n
+	}
+	enabled := text(settingJudgeEnabled)
+	cfg = normalizeJudgeConfig(JudgeConfig{
+		Enabled:           enabled == "true" || enabled == "1",
+		ProfileID:         int64(number(settingJudgeProfileID)),
+		Prompt:            text(settingJudgePrompt),
+		TimeoutSeconds:    number(settingJudgeTimeoutSecs),
+		FailAction:        text(settingJudgeFailAction),
+		AskTimeoutSeconds: number(settingJudgeAskTimeoutSecs),
+		AskTimeoutAction:  text(settingJudgeAskTimeoutAction),
+	})
+	return cfg, complete
 }

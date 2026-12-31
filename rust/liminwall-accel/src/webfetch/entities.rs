@@ -2,9 +2,16 @@
 //!
 //! Covers numeric character references (`&#...;`, `&#x...;` including HTML5 Windows-1252
 //! replacements for `0x80..=0x9F` and `U+FFFD` for NUL/surrogates/out-of-range), common
-//! named entities, and guaranteed-literal bare `&` (including URL query params like
-//! `href="/q?a=1&b=2&page=3"`). Any ambiguous or uncommon named reference returns `false`
-//! so the caller safely falls back to the HTML5 DOM parser without divergence.
+//! named entities, and a literal `&` before whitespace, another `&`, the end of the text or,
+//! in attributes, a one-letter query param (`href="/q?a=1&b=2"`). Anything else returns
+//! `false` so the caller falls back.
+//!
+//! More spellings of a literal `&` exist, such as `?a=1&page=2`. Accepting them would move
+//! pages from the DOM parser to this one, and the two do not yet agree on every construct
+//! those pages contain. The Go streaming parser follows the same rule.
+
+/// Longest text between `&` and `;` that is decoded here, the same as in the Go parser.
+const MAX_ENTITY_BODY: usize = 12;
 
 const WIN1252_REPLACEMENT: [u16; 32] = [
     0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039,
@@ -126,11 +133,10 @@ pub(super) fn decode_one_entity<'a>(
         return Some((b"&", 1));
     }
     let next = src[i + 1];
-    // HTML5 character references only ever start with ASCII alpha or '#'.
-    if !next.is_ascii_alphabetic() && next != b'#' {
+    if next.is_ascii_whitespace() || next == b'&' {
         return Some((b"&", 1));
     }
-    let max_scan = (i + 15).min(n);
+    let max_scan = (i + 2 + MAX_ENTITY_BODY).min(n);
     let mut semi_pos = None;
     let mut j = i + 1;
     while j < max_scan {
@@ -156,17 +162,8 @@ pub(super) fn decode_one_entity<'a>(
             return Some((decoded.as_bytes(), semi + 1 - i));
         }
     }
-    // Inside HTML attribute values, HTML5 never consumes a semicolon-less named
-    // reference when followed by ASCII alphanumeric or '='. Therefore any
-    // `&[A-Za-z][A-Za-z0-9]*=` query parameter is guaranteed literal '&'.
-    if in_attr && next.is_ascii_alphabetic() {
-        let mut k = i + 1;
-        while k < n && src[k].is_ascii_alphanumeric() {
-            k += 1;
-        }
-        if k < n && src[k] == b'=' {
-            return Some((b"&", 1));
-        }
+    if in_attr && next.is_ascii_alphabetic() && src.get(i + 2) == Some(&b'=') {
+        return Some((b"&", 1));
     }
     None
 }

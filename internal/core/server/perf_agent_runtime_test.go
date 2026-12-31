@@ -68,7 +68,7 @@ func TestWorkerLoopZeroSpinAndEventWakeups(t *testing.T) {
 		}
 	})
 
-	t.Run("terminal_and_settling_do_not_spin_and_wake_on_revive", func(t *testing.T) {
+	t.Run("terminal_does_not_spin_and_wakes_on_revive", func(t *testing.T) {
 		task := &Task{ID: "102", Status: "done", notify: make(chan struct{}, 1)}
 		m := &Manager{tasks: map[string]*Task{task.ID: task}}
 		e := NewEngine(m)
@@ -110,7 +110,7 @@ func TestWorkerLoopZeroSpinAndEventWakeups(t *testing.T) {
 			t.Fatal("workerLoop did not wake promptly after terminal revival")
 		}
 
-		// While worker==nil, it must wait on wakeCh without spinning.
+		// While worker==nil, it must not spin: without a wake it asks again only after 1.5s.
 		time.Sleep(80 * time.Millisecond)
 		if got := resolverCalls.Load(); got != 1 {
 			cancel()

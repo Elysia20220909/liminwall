@@ -20,7 +20,7 @@ import {
 } from "@/components/closed-loop/shared";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { useVisibilityPoll } from "@/hooks/use-visibility-poll";
+import { useVisibilityPoll, type VisibilityPollCallbackContext } from "@/hooks/use-visibility-poll";
 import { api, HttpError } from "@/lib/api";
 import type { LoopRule } from "@/lib/closedloop-api";
 import { type LiveCycle, type LiveCycleSummary, liveLoopApi } from "@/lib/closedloop-live-api";
@@ -216,9 +216,9 @@ export function ClosedLoopLivePanel({
 
   const selectedCycleId = selected?.id;
   const pollLiveCycle = React.useCallback(
-    async ({ isActive }: { isActive: () => boolean }) => {
+    async ({ isActive, signal }: VisibilityPollCallbackContext) => {
       if (!selectedCycleId) return false;
-      const cycle = await liveLoopApi.get(selectedCycleId);
+      const cycle = await liveLoopApi.get(selectedCycleId, signal);
       if (!isActive() || selectedRef.current !== cycle.id) return false;
       adopt(cycle, false, false);
       setErrors([]);

@@ -250,6 +250,57 @@ func TestPurpleSourceCompletedZeroAlertExportIsComplete(t *testing.T) {
 		}
 	}
 }
+func TestPurpleSourceFetchRunsOneSearchAtATime(t *testing.T) {
+	q := sourceQuery()
+	var calls atomic.Int32
+	second := make(chan struct{})
+	c, a := sourceFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			// Hold the first search open, so that a concurrent one would show up.
+			select {
+			case <-second:
+				t.Error("two searches of one collection ran at the same time")
+			case <-time.After(300 * time.Millisecond):
+			}
+		} else {
+			close(second)
+		}
+		_, _ = w.Write([]byte(resultLine(q.Start.Add(time.Second), testCorrelation, "blocked")))
+	})
+	if _, err := Fetch(t.Context(), c, a, q); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPurpleSourceFetchReportsTheRefusedSearch(t *testing.T) {
+	q := sourceQuery()
+	refused := make(chan struct{})
+	c, a := sourceFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		if strings.Contains(r.Form.Get("search"), `sourcetype="waf:alert"`) {
+			time.Sleep(50 * time.Millisecond) // a concurrent audit export is being read by now
+			w.WriteHeader(http.StatusForbidden)
+			close(refused)
+			return
+		}
+		_, _ = w.Write([]byte(resultLine(q.Start.Add(time.Second), testCorrelation, "blocked")))
+		w.(http.Flusher).Flush()
+		// If the alert search is refused while this export is still open, keep it
+		// open until the client gives up on it.
+		select {
+		case <-refused:
+			select {
+			case <-r.Context().Done():
+			case <-time.After(time.Second):
+			}
+		case <-time.After(300 * time.Millisecond):
+		}
+	})
+	if _, err := Fetch(t.Context(), c, a, q); err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("the refused search was not the reported error: %v", err)
+	}
+}
+
 func TestPurpleSourceLimitsAndRedactedFailures(t *testing.T) {
 	c, a := sourceFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(401)

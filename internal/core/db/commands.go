@@ -176,10 +176,10 @@ CREATE TABLE IF NOT EXISTS llm_records (
 );
 CREATE INDEX IF NOT EXISTS idx_llm_records_ts ON llm_records(ts);
 CREATE INDEX IF NOT EXISTS idx_llm_records_session ON llm_records(session_id);
-CREATE INDEX IF NOT EXISTS idx_llm_records_task_ts ON llm_records(task_id, ts DESC) WHERE task_id IS NOT NULL AND task_id <> '';
 `
 
-// llmRecordsMigrate adds new columns to existing tables.
+// llmRecordsMigrate adds new columns to existing tables, then creates the index
+// that needs one of them.
 const llmRecordsMigrate = `
 ALTER TABLE llm_records ADD COLUMN IF NOT EXISTS task_id TEXT;
 ALTER TABLE llm_records ADD COLUMN IF NOT EXISTS worker TEXT;

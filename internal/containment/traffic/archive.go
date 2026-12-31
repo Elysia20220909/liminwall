@@ -45,7 +45,8 @@ type ArchiveExchange struct {
 // ExportHosts writes an exact-host snapshot to dir. It uses a single WAL
 // LEFT JOIN query and holds blobReadMu.RLock (instead of wmu) while scanning
 // and copying blobs, so concurrent record() calls are never stalled while
-// gcBlobs() still cannot delete blobs referenced by the exported snapshot.
+// gcBlobs() still cannot delete blobs referenced by the exported snapshot. Only an
+// export that needs files of the old on-disk tree holds wmu as well.
 func (t *Traffic) ExportHosts(hosts []string, dir string) (int64, error) {
 	if t == nil || len(hosts) == 0 {
 		return 0, nil
@@ -53,13 +54,23 @@ func (t *Traffic) ExportHosts(hosts []string, dir string) (int64, error) {
 	if err := os.MkdirAll(filepath.Join(dir, "blobs"), 0o700); err != nil {
 		return 0, err
 	}
-	t.flush()
 	unique := uniqueArchiveHosts(hosts)
 	placeholders := make([]string, len(unique))
 	args := make([]any, len(unique))
 	for i, host := range unique {
 		placeholders[i] = "?"
 		args[i] = host
+	}
+	hostIn := `host IN (` + strings.Join(placeholders, ",") + `)`
+	// A staged deletion has moved a host's tree aside while its rows are still
+	// visible, and it may yet be rolled back. It holds wmu until that is settled.
+	var legacy bool
+	if err := t.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM exchanges WHERE path<>'' AND `+hostIn+`)`, args...).Scan(&legacy); err != nil {
+		return 0, err
+	}
+	if legacy {
+		t.wmu.Lock()
+		defer t.wmu.Unlock()
 	}
 	snapshot := ArchiveSnapshot{Version: 1}
 	blobs := map[string]struct{}{}
@@ -68,7 +79,7 @@ func (t *Traffic) ExportHosts(hosts []string, dir string) (int64, error) {
 		defer t.blobReadMu.RUnlock()
 		rows, err := t.db.Query(`SELECT e.id,e.ts,e.host,e.method,e.url_template,e.url,e.status,e.content_type,e.req_len,e.resp_len,e.path,
 b.id,b.req_head,b.req_body,b.req_blob,b.resp_head,b.resp_body,b.resp_blob
-FROM exchanges e LEFT JOIN exchange_bodies b ON b.id=e.id WHERE e.host IN (`+strings.Join(placeholders, ",")+`) ORDER BY e.ts,e.id`, args...)
+FROM exchanges e LEFT JOIN exchange_bodies b ON b.id=e.id WHERE e.`+hostIn+` ORDER BY e.ts,e.id`, args...)
 		if err != nil {
 			return err
 		}
@@ -169,7 +180,6 @@ func (t *Traffic) ImportArchive(dir string) (int64, error) {
 	if snapshot.Version != 1 {
 		return 0, fmt.Errorf("unsupported traffic archive version %d", snapshot.Version)
 	}
-	t.flush()
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
 	for _, hash := range snapshot.Blobs {
@@ -184,14 +194,8 @@ func (t *Traffic) ImportArchive(dir string) (int64, error) {
 		if hex.EncodeToString(sum[:]) != hash {
 			return 0, fmt.Errorf("traffic blob checksum mismatch: %s", hash)
 		}
-		destination := filepath.Join(t.dir, "_blobs", "sha256", hash[:2], hash+".bin")
-		if _, err := os.Stat(destination); os.IsNotExist(err) {
-			if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
-				return 0, err
-			}
-			if err := os.WriteFile(destination, data, 0o644); err != nil {
-				return 0, err
-			}
+		if err := t.writeBlob(hash, data); err != nil {
+			return 0, err
 		}
 	}
 	tx, err := t.db.Begin()

@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -117,6 +118,26 @@ func TestOriginalEvidenceAndUniqueArrayRefs(t *testing.T) {
 		t.Fatal("raw location lost")
 	}
 }
+func TestArrayItemLines(t *testing.T) {
+	twoLines := strings.Replace(row("b", "/ftp/b", nil), ",", ",\n", 1)
+	c := parse(t, "[\n"+row("a", "/ftp/a", nil)+",\n"+twoLines+",\n\n"+row("c", "/ftp/c", nil)+"\n]")
+	if len(c.Events) != 3 || c.Events[0].Line != 2 || c.Events[1].Line != 3 || c.Events[2].Line != 6 {
+		t.Fatalf("wrong lines: %+v", c.Events)
+	}
+}
+func TestArrayItemSizeLimit(t *testing.T) {
+	sized := func(n int) string {
+		empty := row("a", "/ftp/a", map[string]any{"pad": ""})
+		return "[ " + row("a", "/ftp/a", map[string]any{"pad": strings.Repeat("x", n-len(empty))}) + " ]"
+	}
+	if c := parse(t, sized(MaxRecordBytes)); len(c.Events) != 1 {
+		t.Fatalf("item at the limit lost: %+v", c.Stats)
+	}
+	_, e := ParseFiles([]InputFile{{Name: "a.json", Content: sized(MaxRecordBytes + 1)}}, testScope(), DefaultMapping(), true, false, nil)
+	if e == nil || !strings.Contains(e.Error(), "イベント 1 件は 128 KiB 以下である必要があります") {
+		t.Fatalf("item over the limit accepted: %v", e)
+	}
+}
 func TestMissingTargetNeedsAttestationAndWrongTargetCannotOverride(t *testing.T) {
 	r := row("x", "/ftp", map[string]any{"target": nil})
 	c := parse(t, r)
@@ -137,6 +158,29 @@ func TestRejectAmbiguousMalformedInputs(t *testing.T) {
 	for _, f := range []InputFile{{"a.jsonl", `{"x":1,"x":2}`}, {"a.jsonl", `{"x":{"y":1,"y":2}}`}, {"a.jsonl", "{bad}"}, {"a.jsonl", string([]byte{255})}, {"a.csv", "timestamp,timestamp\na,b\n"}, {"a.json", "[{\"x\":1}] true"}, {"a.jsonl", `{"x":` + strings.Repeat("[", 66) + `0` + strings.Repeat("]", 66) + `}`}} {
 		if _, e := ParseFiles([]InputFile{f}, testScope(), DefaultMapping(), true, false, nil); e == nil {
 			t.Errorf("accepted %q", f)
+		}
+	}
+}
+
+// The message reaches the user, so a broken array item must not carry the decoder's own text.
+func TestBrokenArrayItemMessage(t *testing.T) {
+	const broken = "JSON 配列の項目が正しくありません"
+	for _, tc := range []struct{ content, want string }{
+		{`[{"a":1,}]`, broken},
+		{`[{"a" 1}]`, broken},
+		{`[{"a":nul}]`, broken},
+		{`[{"a":"\x"}]`, broken},
+		{`[{"a":[1`, broken},
+		{`[{"a":1`, broken},
+		{`[{"a":1} x]`, broken},
+		{`[{"a":1},]`, broken},
+		{`[{"a":1,"a":2}]`, "重複した JSON フィールドがあります: a"},
+		{`[{"a":` + strings.Repeat("[", 65) + strings.Repeat("]", 65) + `}]`, "JSON のネストの深さは 64 段階以下である必要があります"},
+		{`[1]`, "イベントは JSON オブジェクトである必要があります"},
+	} {
+		_, e := ParseFiles([]InputFile{{Name: "a.json", Content: tc.content}}, testScope(), DefaultMapping(), true, false, nil)
+		if e == nil || e.Error() != ErrInvalid.Error()+": "+tc.want+" (a.json)" {
+			t.Errorf("%.40s: got %v, want %s", tc.content, e, tc.want)
 		}
 	}
 }
@@ -215,6 +259,49 @@ func TestSequenceTimeAndAlertExclusion(t *testing.T) {
 		c := parse(t, row("a", "/ftp/a", nil)+"\n"+row("b", "/ftp/b", extra))
 		if len(Analyze(plan(), testScope(), c).Signals) != 0 {
 			t.Fatal("false flow", extra)
+		}
+	}
+}
+func TestMultiPathWindow(t *testing.T) {
+	at := func(clock, id, path string) string {
+		return row(id, path, map[string]any{"timestamp": "2026-01-01T" + clock + "Z"})
+	}
+	for _, tc := range []struct {
+		name     string
+		rows     []string
+		evidence []int // lines of the events behind the signal, none without a signal
+	}{
+		{"ten minutes apart", []string{at("00:05:00", "a", "/ftp/a"), at("00:15:00", "b", "/ftp/b")}, []int{1, 2}},
+		{"over ten minutes apart", []string{at("00:05:00", "a", "/ftp/a"), at("00:15:00.000000001", "b", "/ftp/b")}, nil},
+		{"scoped path is not a second path", []string{at("00:05:00", "a", "/ftp"), at("00:05:01", "b", "/ftp/"), at("00:05:02", "c", "/ftp/a")}, nil},
+		{"repeated ID counts after its first event left the window", []string{at("00:05:00", "a", "/ftp/a"), at("00:10:00", "a", "/ftp/b"), at("00:17:00", "c", "/ftp/c")}, []int{2, 3}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := parse(t, strings.Join(tc.rows, "\n"))
+			var want, got []string
+			for _, line := range tc.evidence {
+				want = append(want, c.Events[line-1].Ref)
+			}
+			for _, signal := range Analyze(plan(), testScope(), c).Signals {
+				got = append(got, signal.EvidenceRefs...)
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("evidence %v, want %v", got, want)
+			}
+		})
+	}
+}
+func TestSignalOverflowReported(t *testing.T) {
+	for _, flows := range []int{50, 51} {
+		rows := []string{}
+		for i := range flows {
+			session := map[string]any{"session": fmt.Sprint(i)}
+			rows = append(rows, row(fmt.Sprintf("a%d", i), "/ftp/a", session), row(fmt.Sprintf("b%d", i), "/ftp/b", session))
+		}
+		a := Analyze(plan(), testScope(), parse(t, strings.Join(rows, "\n")))
+		reported := strings.Contains(strings.Join(a.Limitations, "\n"), "表示上限 50 件を超えました")
+		if len(a.Signals) != 50 || reported != (flows > 50) {
+			t.Errorf("%d flows: %d signals, overflow reported: %v", flows, len(a.Signals), reported)
 		}
 	}
 }

@@ -36,6 +36,7 @@ func parseHTMLAndReconStreamingGo(src []byte, withRecon bool) (mdOut, reconOut s
 	anchorHref := sc.anchorHref[:0]
 	attrTmp := sc.attrTmp[:0]
 	attrTmp2 := sc.attrTmp2[:0]
+	attrTmp3 := sc.attrTmp3[:0]
 	textTmp := sc.textTmp[:0]
 	seenLink := &sc.seenLink
 	seenLink.reset()
@@ -52,6 +53,7 @@ func parseHTMLAndReconStreamingGo(src []byte, withRecon bool) (mdOut, reconOut s
 		sc.anchorHref = anchorHref[:0]
 		sc.attrTmp = attrTmp[:0]
 		sc.attrTmp2 = attrTmp2[:0]
+		sc.attrTmp3 = attrTmp3[:0]
 		sc.textTmp = textTmp[:0]
 		if sc.resetForReturn() {
 			streamScratchPool.Put(sc)
@@ -307,8 +309,9 @@ func parseHTMLAndReconStreamingGo(src []byte, withRecon bool) (mdOut, reconOut s
 			return "", "", false
 		}
 
-		// Maintain strict tag-nesting discipline for non-void elements so single-pass
-		// DFS traversal is guaranteed identical to HTML5 DOM construction.
+		// Fall back unless non-void tags are strictly nested: misnested tags need the DOM parser's
+		// tree repair. This does not make the two parsers equal. The DOM parser also closes <p>
+		// before elements such as <address>, and reads <noscript> and <iframe> contents as raw text.
 		if !isScriptOrStyle {
 			if isClose {
 				if isVoid || openLen == 0 || !openStack[openLen-1].equals(kind, tag) {
@@ -473,7 +476,7 @@ func parseHTMLAndReconStreamingGo(src []byte, withRecon bool) (mdOut, reconOut s
 						}
 						var hiddenVal []byte
 						if len(typ) == 6 && string(typ) == "hidden" {
-							hiddenVal, _, ok = decodeAttrSpan(src, sp3, hasCR, hasAmp, &attrTmp)
+							hiddenVal, _, ok = decodeAttrSpan(src, sp3, hasCR, hasAmp, &attrTmp3)
 							if !ok {
 								return "", "", false
 							}
@@ -540,19 +543,9 @@ func parseHTMLAndReconStreamingGo(src []byte, withRecon bool) (mdOut, reconOut s
 			if isClose && kind == tagPre {
 				inPre = false
 				trimmed := bytes.TrimSpace(preBuf)
-				md.writeNL()
-				md.flushPending()
-				md.buf = append(md.buf, '`', '`', '`')
-				md.hasOut = true
-				md.pendingNL = true
-				md.pendingSpace = false
+				md.writePreFence()
 				md.writeBytes(trimmed)
-				md.writeNL()
-				md.flushPending()
-				md.buf = append(md.buf, '`', '`', '`')
-				md.hasOut = true
-				md.pendingNL = true
-				md.pendingSpace = false
+				md.writePreFence()
 				preBuf = preBuf[:0]
 			} else if !isClose && kind == tagPre {
 				return "", "", false

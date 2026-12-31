@@ -46,11 +46,13 @@ func settingMapBool(vals map[string]string, key string, def bool) bool {
 }
 
 func settingMapPositiveInt(vals map[string]string, key string, def int) int {
-	v, ok := vals[key]
-	if !ok {
-		return def
-	}
-	n, err := strconv.Atoi(strings.TrimSpace(v))
+	return positiveSettingInt(vals[key], def)
+}
+
+// positiveSettingInt parses a stored setting; an unset (empty), malformed or
+// non-positive value gives def.
+func positiveSettingInt(raw string, def int) int {
+	n, err := strconv.Atoi(strings.TrimSpace(raw))
 	if err != nil || n <= 0 {
 		return def
 	}
@@ -119,15 +121,8 @@ func notifyPublicBaseURL(pg *db.DB) string {
 // notifyDigestIntervalMin 读汇总周期（分钟），非法或未配置时回落到默认值。
 // 回显默认值而不是空串，UI 才能把当前生效值填进输入框。
 func notifyDigestIntervalMin(pg *db.DB) int {
-	v, ok, _ := pg.GetSetting(settingNotifyDigestMinutes)
-	if !ok {
-		return notifyDefaultDigestMinutes
-	}
-	n, err := strconv.Atoi(strings.TrimSpace(v))
-	if err != nil || n <= 0 {
-		return notifyDefaultDigestMinutes
-	}
-	return n
+	v, _, _ := pg.GetSetting(settingNotifyDigestMinutes)
+	return positiveSettingInt(v, notifyDefaultDigestMinutes)
 }
 
 // pgDetectPython re-runs interpreter detection, stores + returns it.

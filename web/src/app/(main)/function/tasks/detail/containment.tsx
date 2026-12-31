@@ -4,7 +4,7 @@ import { useCallback, useState } from "react";
 
 import Link from "next/link";
 
-import { useVisibilityPoll } from "@/hooks/use-visibility-poll";
+import { useVisibilityPoll, type VisibilityPollCallbackContext } from "@/hooks/use-visibility-poll";
 import { DATE_LOCALE } from "@/i18n/config";
 import { api } from "@/lib/api";
 import { candidateOutcome, canProposeAllowRule, containmentKindLabel } from "@/lib/containment";
@@ -90,8 +90,8 @@ export function TaskContainment({ id }: { id: string }) {
   }
 
   const refreshContainment = useCallback(
-    async ({ isActive }: { isActive: () => boolean }) => {
-      const data = await api.taskContainment(id);
+    async ({ isActive, signal }: VisibilityPollCallbackContext) => {
+      const data = await api.taskContainment(id, signal);
       if (!isActive()) return;
       setReport(data);
       setFailed(false);

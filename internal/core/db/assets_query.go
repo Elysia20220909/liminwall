@@ -227,7 +227,7 @@ other_assets AS (
   FROM assets a
   WHERE EXISTS (
     SELECT 1 FROM tasks t
-    WHERE t.id<>$1 AND t.deleted_at IS NULL AND a.task_ids @> ARRAY[t.id]
+    WHERE t.id<>$1 AND t.deleted_at IS NULL AND t.id=ANY(a.task_ids)
   ) OR EXISTS (
     SELECT 1
     FROM exploration_anchors ea

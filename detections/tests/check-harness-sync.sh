@@ -5,7 +5,8 @@
 # detection suites cannot: that run-all.sh, the CI workflow, and the suite
 # directories on disk all name the same suites in the same order, so a suite
 # wired into only one of the three cannot silently break the "run-all.sh runs the
-# same suites as CI" promise while every per-suite test stays green.
+# same suites as CI" promise while every per-suite test stays green. It also fails
+# when the image CI builds and the suite scripts pin different tool versions.
 #
 # It is a gate, not a suite: run-all.sh runs it before the suite loop and it does
 # not appear in the per-suite summary, and it is not itself a SUITES entry, a

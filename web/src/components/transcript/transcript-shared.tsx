@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { DATE_LOCALE } from "@/i18n/config";
+import { createDateFormatter } from "@/lib/format";
 import type { Group } from "@/lib/transcript-groups";
 import type { InterceptPending } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -65,7 +65,7 @@ export function WorkerLaneBadge({ worker, className }: { worker: string; classNa
 
 // ---- Timestamp display ----
 
-const FULL_DATE_TIME_FORMATTER = new Intl.DateTimeFormat(DATE_LOCALE, {
+const FULL_DATE_TIME_FORMATTER = createDateFormatter({
   year: "numeric",
   month: "numeric",
   day: "numeric",
@@ -74,7 +74,7 @@ const FULL_DATE_TIME_FORMATTER = new Intl.DateTimeFormat(DATE_LOCALE, {
   second: "2-digit",
 });
 
-const ACTIVITY_TIME_FORMATTER = new Intl.DateTimeFormat(DATE_LOCALE, {
+const ACTIVITY_TIME_FORMATTER = createDateFormatter({
   month: "2-digit",
   day: "2-digit",
   hour: "2-digit",
@@ -82,7 +82,7 @@ const ACTIVITY_TIME_FORMATTER = new Intl.DateTimeFormat(DATE_LOCALE, {
   hour12: false,
 });
 
-const SHORT_CLOCK_FORMATTER = new Intl.DateTimeFormat(DATE_LOCALE, {
+const SHORT_CLOCK_FORMATTER = createDateFormatter({
   hour: "2-digit",
   minute: "2-digit",
   second: "2-digit",

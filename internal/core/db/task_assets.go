@@ -165,7 +165,7 @@ func (s *AssetStore) RegisterTaskAssetScopes(taskID int64, inputs []ScopeInput) 
 		return mutation, err
 	}
 	defer tx.Rollback() //nolint:errcheck
-	if err := lockCompanyScopeShared(tx); err != nil {
+	if err := lockCompanyScopeMutation(tx); err != nil {
 		return mutation, err
 	}
 	var taskExists bool

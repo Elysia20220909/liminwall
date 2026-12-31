@@ -28,7 +28,7 @@ fn endpoint_scan_matches_js_snippets() {
 
 #[test]
 fn streaming_html_renders_markdown_and_recon() {
-    let html = br#"<html><head><title>Guide</title><meta name="generator" content="Acme 1.2"></head><body><!-- build 42 --><p>Hello <b>world</b> &amp; <a href="/docs/1?a=1&b=2&page=3">link</a></p><form action="/login" method="post"><input name="u"><input name="csrf" type="hidden" value="abc"></form><script>fetch("/api/v1/items")</script></body></html>"#;
+    let html = br#"<html><head><title>Guide</title><meta name="generator" content="Acme 1.2"></head><body><!-- build 42 --><p>Hello <b>world</b> &amp; <a href="/docs/1?a=1&b=2&amp;page=3">link</a></p><form action="/login" method="post"><input name="u"><input name="csrf" type="hidden" value="abc"></form><script>fetch("/api/v1/items")</script></body></html>"#;
     let (md, recon) = try_parse_html_streaming(html, true).expect("should parse via fast path");
     let md_s = String::from_utf8(md).unwrap();
     let recon_s = String::from_utf8(recon).unwrap();
@@ -43,7 +43,7 @@ fn streaming_html_renders_markdown_and_recon() {
 
 #[test]
 fn streaming_html_handles_crlf_entities_and_long_tags() {
-    let html = b"<custom-long-tag-123456>\r\n<p>A &mdash; B &#8212; &#x2014; &#128; &copy; &nbsp; C</p>\r\n<a href=\"/q?a=1&amp;b=2&page=3&copy=4\">go</a>\r\n</custom-long-tag-123456>";
+    let html = b"<custom-long-tag-123456>\r\n<p>A &mdash; B &#8212; &#x2014; &#128; &copy; &nbsp; C</p>\r\n<a href=\"/q?a=1&amp;b=2&amp;page=3&amp;copy=4\">go</a>\r\n</custom-long-tag-123456>";
     let (md, recon) = try_parse_html_streaming(html, true).expect("should not fall back");
     let md_s = String::from_utf8(md).unwrap();
     let recon_s = String::from_utf8(recon).unwrap();
@@ -68,4 +68,39 @@ fn streaming_html_caps_links_and_dedups_over_100() {
     assert!(recon_s.contains("- /p/99\n"));
     assert!(!recon_s.contains("- /p/100\n"));
     assert!(recon_s.contains("- … (30 more)\n"));
+}
+
+#[test]
+fn streaming_html_accepts_only_unambiguous_ampersands() {
+    for (html, want) in [
+        ("<p>a & b && c &</p>", true),
+        ("<a href=\"/q?a=1&b=2\">x</a>", true),
+        ("<a href=\"/q?a=1&page=2\">x</a>", false),
+        ("<a href=\"/q?a=1&copy=2\">x</a>", false),
+        ("<a href=\"/q?a=1&2\">x</a>", false),
+        ("<p>a &1 b</p>", false),
+        ("<p>a &- b</p>", false),
+        ("<p>a&b</p>", false),
+        ("<p>&#0000000065;</p>", true),
+        ("<p>&#000000000065;</p>", false),
+    ] {
+        let got = try_parse_html_streaming(html.as_bytes(), true).is_some();
+        assert_eq!(got, want, "streaming accepted {html}");
+    }
+}
+
+#[test]
+fn streaming_html_scans_inline_script_with_empty_src() {
+    for html in [
+        "<script src=\"\">fetch(\"/api/v1/items\")</script>",
+        "<script\rsrc>fetch(\"/api/v1/items\")</script>",
+    ] {
+        let (_, recon) =
+            try_parse_html_streaming(html.as_bytes(), true).expect("should not fall back");
+        let recon_s = String::from_utf8(recon).unwrap();
+        assert!(
+            recon_s.contains("## INLINE ENDPOINTS\n- /api/v1/items\n"),
+            "{html:?} gave {recon_s:?}"
+        );
+    }
 }

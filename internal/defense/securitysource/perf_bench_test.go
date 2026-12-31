@@ -16,7 +16,7 @@ import (
 	"github.com/Elysia20220909/liminwall/internal/defense/investigation"
 )
 
-func BenchmarkFetchParallelLatency(b *testing.B) {
+func BenchmarkFetchLatency(b *testing.B) {
 	q := sourceQuery()
 	line := []byte(resultLine(q.Start.Add(time.Second), testCorrelation, "blocked"))
 	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

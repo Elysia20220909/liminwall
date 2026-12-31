@@ -257,10 +257,9 @@ func insertTaskCompanies(tx *sql.Tx, taskID int64, companyIDs []int64) error {
 	if len(companyIDs) == 0 {
 		return nil
 	}
-	// Company scope edits rebuild assets.company_id. Take the shared advisory
-	// lock so parallel task creations do not block each other while still
-	// serializing against exclusive CompanyStore scope mutations.
-	if err := lockCompanyScopeShared(tx); err != nil {
+	// Company scope edits rebuild assets.company_id. Serialize the creation-time
+	// snapshot with those edits so the task sees one committed attribution state.
+	if err := lockCompanyScopeMutation(tx); err != nil {
 		return err
 	}
 	var inserted int
@@ -620,7 +619,7 @@ deletable AS (
   JOIN candidate_assets c ON c.id=a.id
   WHERE NOT EXISTS (
     SELECT 1 FROM tasks t
-    WHERE t.id<>$1 AND t.deleted_at IS NULL AND a.task_ids @> ARRAY[t.id]
+    WHERE t.id<>$1 AND t.deleted_at IS NULL AND t.id=ANY(a.task_ids)
   ) AND NOT EXISTS (
     SELECT 1
     FROM exploration_anchors ea
