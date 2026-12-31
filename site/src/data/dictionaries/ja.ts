@@ -651,7 +651,8 @@ export const ja: SiteDictionary = {
           "internal/security/selfupdate/signature.go",
           "scripts/release/sign-release.sh",
         ],
-        verificationNote: "v0.1.0 公開資産に対する selfupdate.FetchLatest + Stage 往復検証完了",
+        verificationNote:
+          "2026-12-10、公開時の v0.1.0 資産で selfupdate.FetchLatest + Stage 往復検証完了（同資産は公開終了）",
       },
       {
         id: "pqarchive",
@@ -689,7 +690,7 @@ export const ja: SiteDictionary = {
           "scripts/tests/test_supply_chain.py",
         ],
         verificationNote:
-          "v0.1.0 全 8 資産（ZIP 5 種・SBOM 2 種・SHA256SUMS）の gh attestation verify 合格を確認済み",
+          "2026-12-10、公開時の v0.1.0 全 8 資産（ZIP 5 種・SBOM 2 種・SHA256SUMS）の gh attestation verify 合格を確認（同資産は公開終了）",
       },
     ],
   },
@@ -932,7 +933,7 @@ export const ja: SiteDictionary = {
         category: "supply-chain",
         status: "実装済み",
         summary:
-          "全 GitHub Actions 40 桁 SHA 固定、キャッシュ無効リリース、Go/CycloneDX SBOM、OpenPGP タグ検証、SLSA 来歴証明を自動化（v0.1.0 往復検証済）。",
+          "全 GitHub Actions 40 桁 SHA 固定、キャッシュ無効リリース、Go/CycloneDX SBOM、OpenPGP タグ検証、SLSA 来歴証明を自動化（v0.1.0 公開時に往復検証済）。",
         invariant: "自動インストールなし・未署名または改ざん資産は fail-closed で拒否",
         packages: [
           ".github/workflows/release.yml",
