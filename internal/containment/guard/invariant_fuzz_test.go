@@ -125,6 +125,8 @@ func FuzzInvJudgedEqualsUsed(f *testing.F) {
 		`{"file_path":"a:b"}`,
 		`{"file_path":"x. "}`,
 		`{"file_path":"j\\..\\notes.md"}`,
+		`{"file_path":"../1 /j/x"}`,
+		`{"path":"../1../j"}`,
 	} {
 		for i := range invTools {
 			f.Add(uint8(i), s)
