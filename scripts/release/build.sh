@@ -87,7 +87,7 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-command -v go >/dev/null 2>&1 || die "Go が見つかりません（このプロジェクトには Go 1.26 以上が必要です）"
+command -v go >/dev/null 2>&1 || die "Go が見つかりません（このプロジェクトには Go 1.27.5 以上が必要です）"
 
 LIMINWALL_GOSUMDB="${LIMINWALL_GOSUMDB:-sum.golang.org}"
 if [ -z "${LIMINWALL_BUILD_VERSION:-}" ]; then
