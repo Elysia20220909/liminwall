@@ -197,7 +197,7 @@ export default async function DetectionsPage({ params }: { params: Promise<{ loc
                   {d.triageTitle}
                 </h2>
                 <p className="m-0 font-mono text-[11px] text-[var(--text-faint)]">
-                  scripts/triage/liminwall_host_triage.py
+                  detections/triage/liminwall_host_triage.py
                 </p>
               </div>
             </div>

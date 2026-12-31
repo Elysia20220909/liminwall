@@ -62,7 +62,7 @@ AegisLoop は、Liminwall の脆弱性診断（攻撃）を土台に、インシ
 
 - README（日本語・英語）の章立てを、防御（調査・検知の改善）→ 攻撃シミュレーションの順に並べ替えます。
 - `CONTRIBUTING.md` と `MAINTAINING.md` の CI の記述を、実際のワークフロー（`ci.yml`、`detections.yml`、`release.yml`）に合わせます。存在しないワークフローへの言及を直し、コミットメッセージを韓国語で書くという古い記述を改めます。
-- **検証：** `python3 -I scripts/check-doc-links.py` の壊れたリンクが減ること（増えないこと）を確かめます。
+- **検証：** `python3 -I scripts/ci/check-doc-links.py` の壊れたリンクが減ること（増えないこと）を確かめます。
 
 ### 段階 4：サーバーの分割（この RFC では決めない）
 

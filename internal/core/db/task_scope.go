@@ -180,7 +180,7 @@ func (s *AssetStore) AddAgentScope(taskID int64, kind, value, reason, source str
 		return ts, locale.AgentError("value 不能为空", "value は空にできません")
 	}
 	// .onion は所有も許可も証明できない対象なので、スコープに入れない（固定の床。
-	// docs/whitehat-policy.md §2-1 許可の原則、package torpolicy）。企業（company）は
+	// docs/security/whitehat-policy.md §2-1 許可の原則、package torpolicy）。企業（company）は
 	// ホストではなく ID/名前なので検査しない。ErrOnionScope は locale.AgentError で、
 	// エージェントには原文を、画面には日本語を返す。
 	if kind != "company" && torpolicy.HostIsOnion(value) {

@@ -1,4 +1,4 @@
-"""scripts/ci-go-test-packages.sh（CI の go ジョブのテストの手順）を、偽の go・createdb・dropdb で確かめる。
+"""scripts/ci/ci-go-test-packages.sh（CI の go ジョブのテストの手順）を、偽の go・createdb・dropdb で確かめる。
 
 並べて動かすようにする前の手順（main b9d6105 の ci.yml にあったループ）を OLD_LOOP にそのまま写し、
 同じ入力に対して、どのパッケージを・どの DSN で・どの引数でテストし、どの DB を作って消し、

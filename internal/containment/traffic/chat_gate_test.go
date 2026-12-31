@@ -179,7 +179,7 @@ func TestChatWebFetchIsUnchangedWithoutARunner(t *testing.T) {
 	}
 }
 
-// チャットのコマンドが proxychains を使うと、包み（scripts/proxychains-task.sh）が、つなぐ前に
+// チャットのコマンドが proxychains を使うと、包み（scripts/dev/proxychains-task.sh）が、つなぐ前に
 // 「タスクのコマンドからだけ使えます」と断る。SOCKS5 の待ち受けも、タスクの認証情報でないので
 // 断るが、理由が利用者に伝わるのは包みの文言である。
 func TestProxychainsWrapperRefusesAChatBeforeItConnects(t *testing.T) {

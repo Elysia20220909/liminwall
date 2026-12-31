@@ -43,12 +43,12 @@ func (w *challengeWriter) WriteHeader(status int) {
 	w.ResponseWriter.WriteHeader(status)
 }
 
-// scripts/verify-local-page.py runs just this fixture in a disposable container.
+// scripts/dev/verify-local-page.py runs just this fixture in a disposable container.
 // Its origin is loopback-only. Only the fixture's hosts file maps localPageHost.
 func TestLocalPageProxyFixture(t *testing.T) {
 	runner, err := netip.ParseAddr(os.Getenv("LIMINWALL_VERIFY_RUNNER_IP"))
 	if err != nil || !runner.Is4() || !runner.IsPrivate() {
-		t.Fatal("run this fixture with scripts/verify-local-page.py")
+		t.Fatal("run this fixture with scripts/dev/verify-local-page.py")
 	}
 	var challenges, admitted, hits, outside atomic.Int32
 	var invalid atomic.Bool

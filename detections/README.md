@@ -4,7 +4,7 @@
 
 > このリポジトリの正本は日本語です。`LIMINWALL_LOCALE=ko` と `NEXT_PUBLIC_LOCALE=ko` は廃止され、日本語になります。
 
-> このディレクトリは、[防御・検知ガイド（../docs/defense.md）](../docs/security/defense.md)（[日本語](../docs/security/defense.md)・[English](../docs/security/defense-en.md)）第4節「検知ルール」の
+> このディレクトリは、[防御・検知ガイド（../docs/security/defense.md）](../docs/security/defense.md)（[日本語](../docs/security/defense.md)・[English](../docs/security/defense-en.md)）第4節「検知ルール」の
 > 疑似ルールを、各自の SIEM・EDR のクエリ言語へ変換してすぐ配備できる、ベンダー中立の
 > [Sigma](https://sigmahq.io) 形式へ移したものです。ここに載る指標はすべて、**推定ではなく**この
 > リポジトリのソースで実際に確認した文字列または行動に根拠を置きます。すべてのルールは、自分が所有するか書面で

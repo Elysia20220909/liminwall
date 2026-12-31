@@ -234,7 +234,7 @@ func proxySettingFrom(get func(string) (string, bool, error), key string) (value
 	v = strings.TrimSpace(v)
 	if torpolicy.ProxyIsTor(v) {
 		// 以前の版で保存された Tor プロキシは使わない（DB の値は消さず、無視して直結）。
-		log.Printf("[proxy] 保存済みのプロキシ %s（%s）は Tor を指すため無視します（docs/whitehat-policy.md）", key, torpolicy.RedactProxy(v))
+		log.Printf("[proxy] 保存済みのプロキシ %s（%s）は Tor を指すため無視します（docs/security/whitehat-policy.md）", key, torpolicy.RedactProxy(v))
 		return "", unreadable
 	}
 	return v, unreadable
@@ -566,7 +566,7 @@ func (m *Manager) ProxyCACert() string {
 
 // ErrTorProxy は、出口プロキシに Tor（SOCKS の 9050 / 9150、または .onion のホスト）を
 // 指定したときの拒否である。許可された診断は出どころを追える必要があるため、設定では
-// 外せない（docs/whitehat-policy.md §2-3 / §2-6、package torpolicy）。
+// 外せない（docs/security/whitehat-policy.md §2-3 / §2-6、package torpolicy）。
 var ErrTorProxy = errors.New(locale.T("Tor を経由するプロキシは設定できません。許可された診断は、どこから来た操作かを追跡できる必要があります（ホワイトハット方針）。直結、または通常の出口プロキシを指定してください"))
 
 // GlobalProxy returns the configured global egress proxy URL (empty = direct, unless

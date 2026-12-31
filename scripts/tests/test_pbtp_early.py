@@ -72,7 +72,7 @@ class TestPBTP65DevAutosetupProperties(unittest.TestCase):
     def setUpClass(cls):
         cls.m = load_dev_autosetup()
         if cls.m is None:
-            raise AssertionError("scripts/dev_autosetup.py is missing (pre-fix)")
+            raise AssertionError("scripts/dev/dev_autosetup.py is missing (pre-fix)")
 
     def _make_fake_pgbin(self, root: Path) -> Path:
         bindir = root / "pgbin"
