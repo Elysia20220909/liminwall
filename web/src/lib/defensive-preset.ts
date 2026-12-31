@@ -41,3 +41,10 @@ export function serializeDetectionPreset(preset?: string | null): Exclude<Detect
       return undefined;
   }
 }
+
+export function detectionPresetPayload(preset?: string | null): {
+  detection_preset?: Exclude<DetectionPreset, "">;
+} {
+  const active = serializeDetectionPreset(preset);
+  return active ? { detection_preset: active } : {};
+}

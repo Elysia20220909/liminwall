@@ -47,12 +47,20 @@ type Observation struct {
 
 type WebFields struct {
 	URI           string
+	ExtraURIs     []string
+	Queries       []string
 	ReqBody       string
+	ExtraBodies   []string
 	UserAgent     string
 	AuthAccount   string
 	JWTAccount    string
+	ExtraAccounts []string
+	ForgeryInputs []string
+	UnreadAccount bool
 	JWTAlg        string
+	ExtraJWTAlgs  []string
 	RequestedHost string
+	ExtraHosts    []string
 	StatusCode    *int
 }
 

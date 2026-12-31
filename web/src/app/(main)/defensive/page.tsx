@@ -26,7 +26,7 @@ import {
   defensiveAgentApi,
   defensiveApi,
 } from "@/lib/defensive-api";
-import { type DetectionPreset, serializeDetectionPreset } from "@/lib/defensive-preset";
+import { type DetectionPreset, detectionPresetPayload } from "@/lib/defensive-preset";
 import {
   DEFAULT_INVESTIGATION_MAPPING,
   type InvestigationMapping,
@@ -165,7 +165,6 @@ function DefensivePageContent() {
       setError(t("sourceRequired"));
       return null;
     }
-    const activePreset = serializeDetectionPreset(detectionPreset);
     return {
       title: title.trim(),
       question: question.trim(),
@@ -190,7 +189,7 @@ function DefensivePageContent() {
           : [],
       coverage_confirmed: sourceKind === "file" && coverageConfirmed,
       target_scope_confirmed: sourceKind === "file" && targetScopeConfirmed,
-      ...(activePreset ? { detection_preset: activePreset } : {}),
+      ...detectionPresetPayload(detectionPreset),
     };
   };
 

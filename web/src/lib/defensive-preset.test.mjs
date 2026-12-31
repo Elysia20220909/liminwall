@@ -1,5 +1,6 @@
 import {
   DETECTION_PRESET_OPTIONS,
+  detectionPresetPayload,
   fromDetectionPresetSelectValue,
   serializeDetectionPreset,
   toDetectionPresetSelectValue,
@@ -35,15 +36,16 @@ test("toDetectionPresetSelectValue and fromDetectionPresetSelectValue round-trip
   }
 });
 
-test("serializeDetectionPreset omits unset or unknown presets to preserve legacy payload parity", () => {
-  assert.equal(serializeDetectionPreset(""), undefined);
-  assert.equal(serializeDetectionPreset("none"), undefined);
-  assert.equal(serializeDetectionPreset(undefined), undefined);
-  assert.equal(serializeDetectionPreset("invalid"), undefined);
-
-  const legacyPayload = {
-    title: "sample",
-    ...(serializeDetectionPreset("") ? { detection_preset: serializeDetectionPreset("") } : {}),
-  };
-  assert.equal("detection_preset" in legacyPayload, false);
+test("detectionPresetPayload and serializeDetectionPreset omit unset or unknown presets to preserve legacy payload parity", () => {
+  for (const omitted of ["", "none", undefined, "invalid", "artex_splunk_v1"]) {
+    assert.equal(serializeDetectionPreset(omitted), undefined);
+    const legacyPayload = {
+      title: "sample",
+      ...detectionPresetPayload(omitted),
+    };
+    assert.equal("detection_preset" in legacyPayload, false);
+  }
+  for (const active of ["aof_splunk_v1", "aof_web_v1", "aof_audit_v1"]) {
+    assert.deepEqual(detectionPresetPayload(active), { detection_preset: active });
+  }
 });

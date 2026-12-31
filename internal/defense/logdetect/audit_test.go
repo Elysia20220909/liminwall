@@ -104,6 +104,13 @@ func TestAuditBlockedByIncompleteOrUnknownSibling(t *testing.T) {
 			rows[1].Audit.AUID = ""
 			return append(cleanRoot(), rows...)
 		}(),
+		"x32 syscall with execve": func() []Observation {
+			rows := auditRows()
+			rows[0].Ref, rows[1].Ref = "x32-e", "x32-s"
+			rows[0].Audit.AuditSerial, rows[1].Audit.AuditSerial = "204", "204"
+			rows[1].Audit.Syscall = "1073742344"
+			return append(cleanRoot(), rows...)
+		}(),
 	}
 	for name, obs := range cases {
 		t.Run(name, func(t *testing.T) {

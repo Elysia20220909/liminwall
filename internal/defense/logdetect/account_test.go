@@ -7,13 +7,13 @@ import (
 )
 
 func TestAccounts(t *testing.T) {
-	for _, v := range []string{"artex-sample", "REDTEAM-SAMPLE", "sample@lab.local", "sample@lab.test", "sample@x-1.lab.local", "sample@test.lab", "sample@test.local"} {
+	for _, v := range []string{"artex-sample", "REDTEAM-SAMPLE", `CORP\artex-sample`, `CORP\\REDTEAM-SAMPLE`, "sample@lab.local", "sample@lab.test", "sample@x-1.lab.local", "sample@test.lab", "sample@test.local"} {
 		r := web(event("ref", WebFields{AuthAccount: v, JWTAccount: v}))
 		if s := hits(r, "art_account"); len(s) != 1 {
 			t.Errorf("account %q count=%d", v, len(s))
 		}
 	}
-	for _, p := range []string{"coupon", "crypto", "pay", "acl", "bac", "bact", "ssrf", "gdpr", "csrf", "nosql", "adm", "cim"} {
+	for _, p := range []string{"coupon", "crypto", "pay", "acl", "bac", "bact", "ssrf", "gdpr", "csrf", "nosql", "adm", "cim", `CORP\adm`} {
 		r := web(event("ref", WebFields{AuthAccount: p + "42"}))
 		status(t, r, "art_typed_account_candidate", StatusManualReview)
 		status(t, r, "art_account", StatusNotObserved)

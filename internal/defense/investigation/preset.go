@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -25,9 +26,11 @@ const (
 var (
 	presetUndecidedPrefix = locale.T("収集範囲または必要なフィールドが足りないため、次の検知ルールは「観測なし」と判定できません")
 
-	// Both are anchored: a request can carry the same text further along.
-	auditHeader = regexp.MustCompile(`^(?:node=\S+ )?type=([A-Z][A-Z0-9_]*) msg=(audit\([0-9.]+:[0-9]+\)):`)
+	// Optional syslog prefix must not contain HTTP quotes or query characters, so
+	// client-controlled text later on an access-log line cannot pose as auditd.
+	auditHeader = regexp.MustCompile(`^(?:(?:<[0-9]+>)?(?:[A-Z][a-z]{2}\s+[0-9]+\s+[0-9:]+|[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.+-]+Z?)\s+\S+\s+[^":?]+:\s+)?(?:node=\S+\s+)?type=([A-Z][A-Z0-9_]*)\s+msg=(audit\([0-9.]+:[0-9]+\)):`)
 	auditID     = regexp.MustCompile(`^audit\([0-9.]+:[0-9]+\)`)
+	auditMarker = regexp.MustCompile(`\bmsg=audit\([0-9.]+:[0-9]+\):`)
 	auditToken  = regexp.MustCompile(`(?:^|\s)([a-z]+)=("[^"]*"|\S+)`)
 )
 
@@ -52,21 +55,32 @@ func applyLogDetectPreset(a Analysis, scope Scope, c Collection) Analysis {
 		a.Limitations = append(a.Limitations, locale.T("未対応のログ検知プリセットが指定されたため、追加の検知は実行していません。"))
 		return a
 	}
-	obs, sources, partial := presetObservations(scope, c)
+	obs, sources, labels, partial, pathOnlyWeb := presetObservations(scope, c)
 	result := logdetect.Analyze(logdetect.Preset(c.DetectionPreset), c.Complete && partial == 0, c.Stats.Truncated > 0, obs)
-	signals, limited := presetSignals(result.Signals, sources)
+	signals, limited := presetSignals(result.Signals, sources, labels)
 	a.Signals = append(a.Signals, signals...)
 	if len(signals) > 0 {
 		a.NextSteps = append(a.NextSteps, locale.T("検知プリセットの指標を、元のログ・通常の利用・承認済みの点検と照合してください。"))
 	}
 	undecided := []string{}
+	spikeUnfired := false
 	for _, rule := range result.Rules {
 		if rule.Status == logdetect.StatusInsufficientData {
+			if rule.RuleID == "web_http500_spike" {
+				spikeUnfired = true
+				continue
+			}
 			undecided = append(undecided, rule.RuleID)
 		}
 	}
 	if len(undecided) > 0 {
 		a.Limitations = append(a.Limitations, presetUndecidedPrefix+": "+strings.Join(undecided, ", "))
+	}
+	if spikeUnfired {
+		a.Limitations = append(a.Limitations, locale.T("HTTP 500 の急増検知（web_http500_spike）は、直前 1 時間の基準区間が揃い急増が観測された場合のみ報告します。"))
+	}
+	if pathOnlyWeb && (c.DetectionPreset == logdetect.PresetAOFWebV1 || c.DetectionPreset == logdetect.PresetAOFSplunkV1) {
+		a.Limitations = append(a.Limitations, locale.T("クエリ文字列とリクエスト本文の欄がないため、Web 系ルールは記録されたパスだけを検査しました。"))
 	}
 	if alerts := countAlerts(c.Events); alerts > 0 {
 		a.Limitations = append(a.Limitations, fmt.Sprintf(locale.T("警報の記録 %d 件は、検知プリセットの評価に含めていません。"), alerts))
@@ -90,43 +104,104 @@ func countAlerts(events []Event) int {
 	return n
 }
 
-func sanitizePresetSource(s string) string {
-	scheme, rest, isURL := strings.Cut(s, "://")
-	if !isURL {
-		return s
+func sanitizeSingleSource(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
 	}
-	if i := strings.IndexAny(rest, "?#"); i >= 0 {
-		rest = rest[:i]
+	if idx := strings.Index(s, "://"); idx > 0 {
+		scheme, rest := s[:idx], s[idx+3:]
+		rest, _, _ = strings.Cut(rest, "#")
+		hier, rawQuery, hasQuery := strings.Cut(rest, "?")
+		authority := hier
+		if slash := strings.IndexByte(hier, '/'); slash >= 0 {
+			authority = hier[:slash]
+		}
+		hasUser := strings.Contains(authority, "@")
+		if !hasUser {
+			if host, port, hasColon := strings.Cut(authority, ":"); hasColon {
+				if _, err := strconv.ParseUint(port, 10, 16); host == "" || err != nil {
+					hasUser = strings.Contains(hier, "@")
+				}
+			}
+		}
+		if hasUser {
+			if at := strings.LastIndexByte(hier, '@'); at >= 0 {
+				hier = hier[at+1:]
+			}
+		}
+		out := scheme + "://" + hier
+		if hasQuery {
+			if q, err := url.ParseQuery(rawQuery); err == nil {
+				kept := url.Values{}
+				for _, k := range []string{"host", "index", "sourcetype", "source"} {
+					for _, v := range q[k] {
+						if v != "" && !strings.ContainsAny(v, ":/\\@?#") {
+							kept.Add(k, v)
+						}
+					}
+				}
+				if enc := kept.Encode(); enc != "" {
+					out += "?" + enc
+				}
+			}
+		}
+		return out
 	}
-	authority, path, hasPath := strings.Cut(rest, "/")
-	if _, hostPort, hasUser := strings.Cut(authority, "@"); hasUser {
-		authority = hostPort
+	s, _, _ = strings.Cut(s, "?")
+	s, _, _ = strings.Cut(s, "#")
+	if strings.ContainsAny(s, `/\`) {
+		norm := strings.TrimRight(strings.ReplaceAll(s, `\`, "/"), "/")
+		if idx := strings.LastIndexByte(norm, '/'); idx >= 0 && idx+1 < len(norm) {
+			return norm[idx+1:]
+		}
 	}
-	if hasPath {
-		return scheme + "://" + authority + "/" + path
-	}
-	return scheme + "://" + authority
+	return s
 }
 
-// presetObservations also returns a display name for each source, and the
-// number of events whose values could not all be used.
-func presetObservations(scope Scope, c Collection) ([]logdetect.Observation, map[string]string, int) {
+func sanitizePresetSource(s string) (string, string) {
+	var parts []string
+	if json.Unmarshal([]byte(s), &parts) == nil && len(parts) > 0 {
+		display := []string{}
+		for i := range parts {
+			parts[i] = sanitizeSingleSource(parts[i])
+			if i < 5 && parts[i] != "" && !slices.Contains(display, parts[i]) {
+				display = append(display, parts[i])
+			}
+		}
+		clean, _ := json.Marshal(parts)
+		return string(clean), strings.Join(display, " / ")
+	}
+	clean := sanitizeSingleSource(s)
+	return clean, clean
+}
+
+// presetObservations also returns a display key and readable label for each
+// source, the count of partially unreadable events, and whether Web events
+// lacked both query and request-body fields.
+func presetObservations(scope Scope, c Collection) ([]logdetect.Observation, map[string]string, map[string]string, int, bool) {
 	headers := csvHeaders(c.Files)
 	sources := map[string]string{}
+	labels := map[string]string{}
 	obs := make([]logdetect.Observation, 0, len(c.Events))
 	partial := 0
+	webCount, richWebCount := 0, 0
 	for _, e := range c.Events {
 		// An alert describes a request that its own log already records.
 		if isAlertKind(e.EventKind) {
 			continue
 		}
-		source := sanitizePresetSource(e.Source)
-		if source == "" {
-			source = e.FileName
+		rawSource := e.Source
+		if rawSource == "" {
+			rawSource = e.FileName
 		}
+		source, label := sanitizePresetSource(rawSource)
 		sources[source] = source
+		labels[source] = label
 		if e.SourceAmbiguous {
-			sources[source] = locale.T("出所が競合する記録")
+			amb := locale.T("出所が競合する記録")
+			sources[source] = amb
+			labels[source] = amb
 		}
 		o := logdetect.Observation{Ref: e.Ref, Timestamp: e.Timestamp, Source: source, Target: presetTarget(e.Target, scope.Target), SourceIP: e.SourceIP, SourceAmbiguous: e.SourceAmbiguous, KnownLiminwall: e.KnownLiminwall}
 		r := readPresetRecord(e, headers)
@@ -137,10 +212,22 @@ func presetObservations(scope Scope, c Collection) ([]logdetect.Observation, map
 		}
 		if o.Audit == nil {
 			o.Web = r.web(e)
+			if r.hasAuditMarker() {
+				// Prevent a clean sibling audit row from claiming not_observed when an
+				// audit-like record was routed to Web due to mixed fields.
+				o.Audit = &logdetect.AuditFields{}
+			}
 			// When target scope filtering uses vhost/requested_host, non-target hosts
 			// were already removed upstream, so absence cannot be proved here.
 			if strings.EqualFold(c.Mapping.Target, "vhost") || strings.EqualFold(c.Mapping.Target, "requested_host") {
 				o.Web.RequestedHost = ""
+				o.Web.ExtraHosts = nil
+			}
+			if !e.KnownLiminwall {
+				webCount++
+				if len(o.Web.Queries) > 0 || o.Web.ReqBody != "" || len(o.Web.ExtraBodies) > 0 || strings.Contains(o.Web.URI, "?") || slices.ContainsFunc(o.Web.ExtraURIs, func(u string) bool { return strings.Contains(u, "?") }) {
+					richWebCount++
+				}
 			}
 		}
 		if r.partial && !e.KnownLiminwall {
@@ -148,7 +235,7 @@ func presetObservations(scope Scope, c Collection) ([]logdetect.Observation, map
 		}
 		obs = append(obs, o)
 	}
-	return obs, sources, partial
+	return obs, sources, labels, partial, webCount > 0 && richWebCount == 0
 }
 
 // presetTarget keeps only the host and port. An event may record its target as
@@ -217,24 +304,67 @@ func readPresetRecord(e Event, headers map[string][]string) *presetRecord {
 	return r
 }
 
-// text returns the first non-empty value. Repeated equal values are one value.
-// Conflicting or nested values are unusable, and the record becomes partial.
-func (r *presetRecord) text(names ...string) string {
+// values collects all distinct non-empty, non-"-" scalar strings across outer
+// fields and inner _raw JSON. Non-scalar or conflicting array values mark the
+// record partial.
+func (r *presetRecord) values(names ...string) []string {
+	var out []string
 	for _, name := range names {
-		v, ok := lookup(r.fields, name)
-		if !ok {
-			v, _ = lookup(r.inner, name)
-		}
-		s, ok := singleValue(v)
-		if !ok {
-			r.partial = true
-			return ""
-		}
-		if s != "" {
-			return s
+		for _, m := range []map[string]any{r.fields, r.inner} {
+			v, ok := lookup(m, name)
+			if !ok {
+				continue
+			}
+			s, ok := singleValue(v)
+			if !ok {
+				r.partial = true
+				continue
+			}
+			trimmed := strings.TrimSpace(s)
+			if trimmed == "" || trimmed == "-" {
+				continue
+			}
+			if !slices.Contains(out, s) {
+				out = append(out, s)
+			}
 		}
 	}
-	return ""
+	return out
+}
+
+func (r *presetRecord) rawStrings(names ...string) []string {
+	var out []string
+	for _, name := range names {
+		for _, m := range []map[string]any{r.fields, r.inner} {
+			if v, ok := lookup(m, name); ok {
+				if s, ok := singleValue(v); ok && s != "" {
+					if !slices.Contains(out, s) {
+						out = append(out, s)
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+func (r *presetRecord) singleMetadata(names ...string) (string, []string) {
+	vals := r.values(names...)
+	if len(vals) == 0 {
+		return "", nil
+	}
+	if len(vals) > 1 {
+		r.partial = true
+	}
+	return vals[0], vals[1:]
+}
+
+func (r *presetRecord) text(names ...string) string {
+	vals := r.values(names...)
+	if len(vals) == 0 {
+		return ""
+	}
+	return vals[0]
 }
 
 func singleValue(v any) (string, bool) {
@@ -257,34 +387,84 @@ func singleValue(v any) (string, bool) {
 }
 
 func (r *presetRecord) web(e Event) *logdetect.WebFields {
-	w := &logdetect.WebFields{
-		URI:           e.Path,
-		ReqBody:       r.text("req_body", "request_body"),
-		UserAgent:     r.text("useragent", "user_agent", "http_user_agent"),
-		AuthAccount:   accountName(r.text("auth")),
-		JWTAccount:    accountName(r.text("jwt_user")),
-		JWTAlg:        r.text("jwt_alg"),
-		RequestedHost: r.text("vhost", "requested_host"),
+	bodies := r.values("req_body", "request_body")
+	firstBody := ""
+	var extraBodies []string
+	if len(bodies) > 0 {
+		firstBody, extraBodies = bodies[0], bodies[1:]
 	}
-	// The mapped path can be decoded or normalized, and its own "?" does not
-	// prove that the query is present, so raw request target fields are inspected too.
-	for _, raw := range []string{r.text("request_uri"), r.text("uri"), r.text("uri_query", "query_string")} {
-		if raw != "" && raw != "-" && !strings.Contains(w.URI, raw) {
-			sep := "?"
-			if strings.Contains(w.URI, "?") {
-				sep = "&"
-			}
-			w.URI += sep + strings.TrimPrefix(raw, "?")
+	jwtAlg, extraAlgs := r.singleMetadata("jwt_alg")
+	reqHost, extraHosts := r.singleMetadata("vhost", "requested_host")
+
+	rawAuths := r.rawStrings("auth")
+	rawJWTUsers := r.rawStrings("jwt_user")
+	authAcct, authOpaque, authDash := "", false, false
+	for _, raw := range rawAuths {
+		if strings.TrimSpace(raw) == "-" {
+			authDash = true
+			continue
+		}
+		clean, opaque := parseAccountField(raw)
+		authOpaque = authOpaque || opaque
+		if authAcct == "" && clean != "" {
+			authAcct = clean
 		}
 	}
-	// The mapped user is often derived from the two fields above.
-	if r.text("auth") == "" && r.text("jwt_user") == "" {
-		w.AuthAccount = accountName(e.User)
+	jwtAcct, jwtOpaque := "", false
+	for _, raw := range rawJWTUsers {
+		if strings.TrimSpace(raw) == "-" {
+			continue
+		}
+		clean, opaque := parseAccountField(raw)
+		jwtOpaque = jwtOpaque || opaque
+		if jwtAcct == "" && clean != "" {
+			jwtAcct = clean
+		}
+	}
+
+	w := &logdetect.WebFields{
+		URI:           e.Path,
+		Queries:       r.values("uri_query", "query_string"),
+		ReqBody:       firstBody,
+		ExtraBodies:   extraBodies,
+		UserAgent:     r.text("useragent", "user_agent", "http_user_agent"),
+		AuthAccount:   authAcct,
+		JWTAccount:    jwtAcct,
+		ForgeryInputs: append(append([]string{}, rawAuths...), rawJWTUsers...),
+		JWTAlg:        jwtAlg,
+		ExtraJWTAlgs:  extraAlgs,
+		RequestedHost: reqHost,
+		ExtraHosts:    extraHosts,
+	}
+	for _, rawURI := range r.values("request_uri", "uri") {
+		if rawURI != w.URI && !slices.Contains(w.ExtraURIs, rawURI) {
+			w.ExtraURIs = append(w.ExtraURIs, rawURI)
+		}
+	}
+	mappedUser, userOpaque := parseAccountField(e.User)
+	if e.User != "" && !slices.Contains(w.ForgeryInputs, e.User) {
+		w.ForgeryInputs = append(w.ForgeryInputs, e.User)
+	}
+	if w.AuthAccount == "" && w.JWTAccount == "" {
+		if authDash && len(rawJWTUsers) == 0 && !authOpaque {
+			// When auth is explicitly "-", CIM user may be derived; inspect it for
+			// attacker naming rules without inflating multi-account correlation.
+			if mappedUser != "" {
+				w.ExtraAccounts = []string{mappedUser}
+			}
+		} else if mappedUser != "" {
+			w.AuthAccount = mappedUser
+		} else if authOpaque || jwtOpaque || userOpaque {
+			w.UnreadAccount = true
+		}
 	}
 	if code, err := strconv.Atoi(e.Status); err == nil {
 		w.StatusCode = &code
 	}
-	if len(w.URI) > maxPresetFieldBytes || len(w.ReqBody) > maxPresetFieldBytes {
+	if len(w.URI) > maxPresetFieldBytes || len(w.ReqBody) > maxPresetFieldBytes ||
+		slices.ContainsFunc(w.ExtraURIs, func(u string) bool { return len(u) > maxPresetFieldBytes }) ||
+		slices.ContainsFunc(w.Queries, func(q string) bool { return len(q)+1 > maxPresetFieldBytes }) ||
+		slices.ContainsFunc(w.ExtraBodies, func(b string) bool { return len(b) > maxPresetFieldBytes }) {
 		r.partial = true
 	}
 	return w
@@ -292,26 +472,42 @@ func (r *presetRecord) web(e Event) *logdetect.WebFields {
 
 func (r *presetRecord) isRequest() bool {
 	for _, name := range []string{"uri", "request_uri", "uri_query", "query_string", "req_body", "request_body", "jwt_alg", "jwt_user", "vhost", "requested_host", "useragent", "user_agent", "http_user_agent"} {
-		if r.text(name) != "" {
+		if len(r.values(name)) > 0 {
 			return true
 		}
 	}
 	return false
 }
 
-// accountName drops credentials and the placeholder for an unknown user, which
-// would otherwise be counted as distinct accounts.
-func accountName(s string) string {
-	scheme, _, credential := strings.Cut(strings.ToLower(strings.TrimSpace(s)), " ")
-	switch scheme {
-	case "unknown":
-		return ""
-	case "bearer", "basic", "digest", "negotiate", "ntlm", "apikey", "api-key", "token":
-		if credential {
-			return ""
+func (r *presetRecord) hasAuditMarker() bool {
+	if auditHeader.MatchString(r.line) || auditMarker.MatchString(r.line) {
+		return true
+	}
+	for _, m := range []map[string]any{r.fields, r.inner} {
+		if v, ok := lookup(m, "msg"); ok {
+			if s, ok := singleValue(v); ok && (auditID.MatchString(s) || auditMarker.MatchString(s)) {
+				return true
+			}
 		}
 	}
-	return s
+	return false
+}
+
+// parseAccountField drops credentials and placeholders for unknown users,
+// reporting whether an opaque credential hid the underlying identity.
+func parseAccountField(s string) (string, bool) {
+	trimmed := strings.TrimSpace(s)
+	scheme, _, credential := strings.Cut(strings.ToLower(trimmed), " ")
+	switch scheme {
+	case "", "-", "unknown", "none", "invalid", "other":
+		return "", false
+	case "bearer", "basic", "digest", "negotiate", "ntlm", "apikey", "api-key", "token", "jwt", "dpop", "aws4-hmac-sha256":
+		if credential {
+			return "", true
+		}
+		return "", false
+	}
+	return trimmed, false
 }
 
 // audit returns nil unless the record carries an auditd event ID. The ID
@@ -363,6 +559,7 @@ type presetGroup struct{ rule, source, target, ip string }
 
 type presetTotal struct {
 	presetGroup
+	label       string
 	status      string
 	count, near int
 	refs        []string
@@ -370,13 +567,13 @@ type presetTotal struct {
 
 // presetSignals merges per-event matches so that one rule yields one entry for
 // each source, target and address. It also names the rules that were cut off.
-func presetSignals(in []logdetect.Signal, sources map[string]string) ([]Signal, []string) {
+func presetSignals(in []logdetect.Signal, sources, labels map[string]string) ([]Signal, []string) {
 	totals := map[presetGroup]*presetTotal{}
 	for _, s := range in {
 		g := presetGroup{s.RuleID, sources[s.Source], s.Target, s.SourceIP}
 		t := totals[g]
 		if t == nil {
-			t = &presetTotal{presetGroup: g, status: s.Status}
+			t = &presetTotal{presetGroup: g, label: labels[s.Source], status: s.Status}
 			totals[g] = t
 		}
 		t.count += s.Count
@@ -443,6 +640,19 @@ func (t *presetTotal) summary() string {
 	s := fmt.Sprintf(format, t.count)
 	if t.rule == "art_account_epoch" {
 		s += fmt.Sprintf(locale.T("うち %d 件は、記録時刻の前 5 分以内の数値です。"), t.near)
+	}
+	scopeParts := []string{}
+	if t.target != "" {
+		scopeParts = append(scopeParts, locale.T("対象: ")+t.target)
+	}
+	if t.ip != "" {
+		scopeParts = append(scopeParts, locale.T("送信元: ")+t.ip)
+	}
+	if t.label != "" {
+		scopeParts = append(scopeParts, locale.T("出所: ")+t.label)
+	}
+	if len(scopeParts) > 0 {
+		s += "（" + strings.Join(scopeParts, "、") + "）"
 	}
 	switch t.status {
 	case logdetect.StatusSuspicious:

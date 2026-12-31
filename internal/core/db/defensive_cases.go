@@ -88,6 +88,15 @@ func (d *DB) SaveDefensiveCase(ctx context.Context, in DefensiveCase) (*Defensiv
 	if err != nil {
 		return nil, err
 	}
+	precomputed := false
+	if in.FindingID == 0 && in.SourceKind == "file" {
+		if in.EvidenceVersion != 0 || in.SourceFingerprint != "" || in.SourceID != 0 || in.SourceRevision != 0 {
+			return nil, ErrDefenseInvalid
+		}
+		in.Plan = investigation.BuildDefensivePlan()
+		in.Analysis = investigation.Analyze(in.Plan, in.Scope, in.Collection)
+		precomputed = true
+	}
 	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -96,7 +105,9 @@ func (d *DB) SaveDefensiveCase(ctx context.Context, in DefensiveCase) (*Defensiv
 	in.ID = 0
 	in.CreatedAt = time.Time{}
 	in.State = "current"
-	in.Plan = investigation.BuildDefensivePlan()
+	if !precomputed {
+		in.Plan = investigation.BuildDefensivePlan()
+	}
 	in.FindingSnapshot = nil
 	if in.FindingID > 0 {
 		if err = LockFindingEvidenceTx(tx, in.FindingID, nil); err != nil {
@@ -129,7 +140,9 @@ func (d *DB) SaveDefensiveCase(ctx context.Context, in DefensiveCase) (*Defensiv
 	} else if in.SourceID != 0 || in.SourceRevision != 0 {
 		return nil, ErrDefenseInvalid
 	}
-	in.Analysis = investigation.Analyze(in.Plan, in.Scope, in.Collection)
+	if !precomputed {
+		in.Analysis = investigation.Analyze(in.Plan, in.Scope, in.Collection)
+	}
 	raw, err := json.Marshal(in)
 	if err != nil {
 		return nil, err

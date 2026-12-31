@@ -193,7 +193,6 @@ export interface InvestigationInput {
   target_scope_confirmed: boolean;
   expected_evidence_version: number;
   expected_source_fingerprint: string;
-  detection_preset?: Exclude<DetectionPreset, "">;
 }
 
 export interface InvestigationPreview {

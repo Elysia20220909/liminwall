@@ -23,7 +23,7 @@
 - **固定シグネチャが合いにくい。** ペイロードが文脈ごとに変わるため、既知の悪意ある文字列を正確に一致させる方式のルール（WAF シグネチャ）はすり抜けやすくなります。
 - **遅く、そして人のように区切って進める。** エージェントはラウンドの間に休み、発見に応じて方向を変えます。単に「短い時間に多くのリクエスト」だけを見るレートベースの検知では、取りこぼすことがあります。
 - **偵察と侵入が一つの流れで続く。** 人が偵察結果を見て数日後に手で攻撃していた隙間がなくなり、最初の接触からデータの持ち出しまでの時間が大きく短くなります。
-- **複数の AI プロバイダ・ローカルモデルを自動切り替えする。** 自律攻撃フレームワーク（AOF）は、ある商用モデルが高リスク要求を拒否すると、制約の緩い別の商用モデルや安全機構を外したローカルのオープンウェイトモデルへタスクを自動転送できます（[OpenAI の米議会宛て書簡、2026-12-21](https://cdn.openai.com/pdf/364a0908-ffef-4282-8d0e-c5cc2d499fe9/20261221-letter-re-artex.pdf)）。そのため単一の AI 事業者からは作戦全体の一部しか見えず、事業者側の遮断だけに頼れないため、**標的側での多段階ログ相関と既知脆弱性の優先パッチ**が不可欠になります。
+- **複数の AI プロバイダ・ローカルモデルを自動切り替えする。** OpenAI の米議会宛て書簡（[2026-12-21](https://cdn.openai.com/pdf/364a0908-ffef-4282-8d0e-c5cc2d499fe9/20261221-letter-re-artex.pdf)）は、ARTEX が複数プロバイダ間でタスクを振り分け、あるモデルが高リスク要求を拒否すると制約の緩い別モデルへ自動転送できること、さらに運用者が商用モデルと自前インフラ上のオープンウェイトモデルを組み合わせうるため、単一の AI 事業者からは作戦全体の一部しか見えないことを報告しています。そのため Liminwall では、事業者側の遮断や脅威情報共有だけに依存せず、**標的側での多段階ログ相関と既知脆弱性の優先パッチ**を組み合わせる設計を採っています。
 
 ### それでも検知できる理由：行動は隠しにくい
 
@@ -298,7 +298,7 @@ level: high
 
 ### 4.5 オフライン検知プリセット（internal/defense/logdetect）
 
-Liminwall は、外部通信や生ログ・画像などのデータセットを一切含まない pure-Go のオフライン評価パッケージ `internal/defense/logdetect` により、正規化済みメモリ内イベント（`Observation`）から防御・トリアージ用の検知シグナルを算出します（[NOTICE](../../NOTICE) 項目 5 および `internal/defense/logdetect/LICENSE-MIT` を参照）。防御調査ケース作成 API（`POST /api/defensive/cases` の `detection_preset`）または `investigation.ParseFilesWithPreset` / `Collection.DetectionPreset` で明示指定して有効化でき、既定値（未指定 `""` / `PresetNone`）ではプリセット評価を無効化して従来の動作を維持します。未知のプリセット名は `ValidatePreset` および評価入口でフェイルクローズし、未信頼の入力値を結果へ反映しません。なお、AI 事業者が攻撃フレームワーク（ARTEX 等）由来と識別される通信をモデル到達前に遮断する制御を導入していることから（[OpenAI 書簡、2026-12-21](https://cdn.openai.com/pdf/364a0908-ffef-4282-8d0e-c5cc2d499fe9/20261221-letter-re-artex.pdf) p.4）、API ペイロードや保存記録での誤認を避けるため、プリセット識別子には防御側の中立名（`aof_*`）を採用しています。
+Liminwall は、外部通信や生ログ・画像などのデータセットを一切含まない pure-Go のオフライン評価パッケージ `internal/defense/logdetect` により、正規化済みメモリ内イベント（`Observation`）から防御・トリアージ用の検知シグナルを算出します（[NOTICE](../../NOTICE) 項目 5 および `internal/defense/logdetect/LICENSE-MIT` を参照）。防御調査ケース作成 API（`POST /api/defensive/cases` の `detection_preset`）または `investigation.ParseFilesWithPreset` / `Collection.DetectionPreset` で明示指定して有効化でき、既定値（未指定 `""` / `PresetNone`）ではプリセット評価を無効化して従来の動作を維持します。未知のプリセット名は `ValidatePreset` および評価入口でフェイルクローズし、未信頼の入力値を結果へ反映しません。なお、OpenAI が ARTEX や類似の攻撃フレームワーク由来と識別される通信をモデル到達前に遮断する制御を開発中としていることから（[OpenAI 書簡、2026-12-21](https://cdn.openai.com/pdf/364a0908-ffef-4282-8d0e-c5cc2d499fe9/20261221-letter-re-artex.pdf) p.4）、特定の攻撃ツール名を API ペイロードや保存記録へ載せることによる誤認を避けるため、プリセット識別子には AOF 検知用の汎用名（`aof_*`）を採用しています。
 
 #### 提供プリセット一覧
 
@@ -334,7 +334,7 @@ Liminwall は、外部通信や生ログ・画像などのデータセットを�
 
 - **調査候補であり、侵害確定・自動遮断の根拠ではありません**: すべてのシグナル（`observed` / `suspicious` / `manual_review`）はトリアージ用の調査候補です。単一のルール一致だけで侵害成立やコマンド実行を断定したり、第6節の自動遮断や隔離を無条件に起動したりせず、他のログ・ホスト証跡と突き合わせて判断してください。既知の Liminwall 自社評価イベント（`KnownLiminwall == true`）は集計からスキップされます。
 - **共有 NAT・プロキシ環境での誤検知に注意してください**: `art_multi_account` や特に `web_ua_rotation` は送信元 IP 単位の集約であるため、企業の共有 NAT ゲートウェイ、CDN、リバースプロキシ経由の複数利用者トラフィックが単一 IP に合流し、多数のアカウントや User-Agent として見える場合があります。送信元の特定が曖昧な経路では `SourceAmbiguous` を設定し、しきい値超過だけで単一攻撃者と見なさないでください。
-- **欠損・切り詰め時の `insufficient_data` 契約と調査応答への射影**: 各ルールは初期状態が `insufficient_data` です。収集が完全かつ切り詰めなし（`complete == true && truncated == false`）であり、評価不能な値を含む兄弟イベントが存在せず、さらに**そのルール判定に必要な有効フィールドが実際に観測された場合**にのみ、未検出の結論として `not_observed` へ遷移します（`web_http500_spike` は常に陽性時のみ発出）。`investigation.Analyze` 統合時は JSON / CSV の原本から `uri` / `request_uri` / `uri_query`、`req_body` / `request_body`、`useragent` / `user_agent` / `http_user_agent`、`auth`、`jwt_user`、`jwt_alg`、`vhost` / `requested_host` および `auditd` の `_raw` / `msg` / `type` / `arch` / `syscall` / `uid` / `auid` / `success` を読み取り、一致結果を `signals`（1 ルール最大 20 件）、未判定ルール ID 一覧や除外した警報記録件数を `limitations` に出力します（`Mapping.Target` に `vhost` / `requested_host` を使った場合は対象外ホストが前段で除外されるため、`web_ssrf_metadata` と `web_oast_host` は未判定に留まります）。
+- **欠損・切り詰め時の `insufficient_data` 契約と調査応答への射影**: 各ルールは初期状態が `insufficient_data` です。収集が完全かつ切り詰めなし（`complete == true && truncated == false`）であり、評価不能な値を含む兄弟イベントが存在せず、さらに**そのルール判定に必要な有効フィールドが実際に観測された場合**にのみ、未検出の結論として `not_observed` へ遷移します（`web_http500_spike` は常に陽性時のみ発出）。`investigation.Analyze` 統合時は JSON / CSV の原本（および `_raw` 内 JSON）から `uri` / `request_uri` / `uri_query` / `query_string`、`req_body` / `request_body`、`useragent` / `user_agent` / `http_user_agent`、`auth` / `jwt_user`（および対応付けた `user`）、`jwt_alg`、`vhost` / `requested_host` ならびに `auditd` の `_raw` / `msg` / `type` / `record_type` / `audit_serial` / `arch` / `syscall` / `uid` / `auid` / `success` を読み取り、一致結果を `signals`（1 ルール最大 20 件）、未判定ルール ID 一覧・陽性専用急増ルールの注記・除外した警報記録件数を `limitations` に出力します（`Mapping.Target` に `vhost` / `requested_host` を使った場合は対象外ホストが前段で除外されるため、`web_ssrf_metadata` と `web_oast_host` は未判定に留まります）。
 
 ---
 

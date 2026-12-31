@@ -24,6 +24,9 @@ var (
 const maxFieldBytes = 64 << 10
 
 func decodeOnce(raw string) string {
+	if !strings.ContainsAny(raw, "%+") {
+		return raw
+	}
 	var b strings.Builder
 	b.Grow(len(raw))
 	for i := 0; i < len(raw); i++ {
@@ -59,22 +62,23 @@ func (a *analysis) inspectWeb(o Observation) {
 		}
 		a.emit(s)
 	}
-	var sql, quote, xss, traversal, command, scanned bool
-	for i, raw := range []string{w.URI, w.ReqBody} {
+	var sql, quote, xss, traversal, command, crlf, scanned, scannedURI bool
+	scanField := func(raw string, isURI bool) {
 		if len(raw) > maxFieldBytes {
 			a.blocked("web_sqli", "web_sqli_quote_probe", "web_xss", "web_traversal", "web_cmd_webshell")
-			if i == 0 {
+			if isURI {
 				a.blocked("web_uri_crlf")
 			}
-			continue
+			return
 		}
 		if !present(raw) {
-			continue
+			return
 		}
 		scanned = true
 		decoded := decodeOnce(raw)
-		if i == 0 {
-			check("web_uri_crlf", strings.ContainsAny(decoded, "\r\n"))
+		if isURI {
+			scannedURI = true
+			crlf = crlf || strings.ContainsAny(decoded, "\r\n")
 		}
 		variants := []string{raw, decoded}
 		if raw == decoded {
@@ -88,6 +92,22 @@ func (a *analysis) inspectWeb(o Observation) {
 			command = command || commandPattern.MatchString(v)
 		}
 	}
+	scanField(w.URI, true)
+	for _, u := range w.ExtraURIs {
+		scanField(u, true)
+	}
+	for _, q := range w.Queries {
+		if present(q) {
+			scanField("?"+strings.TrimPrefix(q, "?"), true)
+		}
+	}
+	scanField(w.ReqBody, false)
+	for _, body := range w.ExtraBodies {
+		scanField(body, false)
+	}
+	if scannedURI {
+		check("web_uri_crlf", crlf)
+	}
 	if scanned {
 		check("web_sqli", sql)
 		check("web_sqli_quote_probe", quote && !sql)
@@ -95,25 +115,65 @@ func (a *analysis) inspectWeb(o Observation) {
 		check("web_traversal", traversal)
 		check("web_cmd_webshell", command)
 	}
-	if alg := strings.TrimSpace(w.JWTAlg); present(alg) {
-		check("web_jwt_none", strings.EqualFold(alg, "none"))
-		check("web_jwt_invalid", strings.EqualFold(alg, "invalid"))
+	var jwtNone, jwtInvalid, jwtSeen bool
+	for _, rawAlg := range append([]string{w.JWTAlg}, w.ExtraJWTAlgs...) {
+		if alg := strings.TrimSpace(rawAlg); present(alg) {
+			jwtSeen = true
+			jwtNone = jwtNone || strings.EqualFold(alg, "none")
+			jwtInvalid = jwtInvalid || strings.EqualFold(alg, "invalid")
+		}
 	}
-	if host := requestedHost(w.RequestedHost); present(host) {
-		check("web_ssrf_metadata", host == "169.254.169.254" || host == "100.100.100.200")
-		check("web_oast_host", strings.Contains("."+host, ".oast."))
-	} else if present(w.RequestedHost) {
-		a.blocked("web_ssrf_metadata", "web_oast_host")
+	if jwtSeen {
+		check("web_jwt_none", jwtNone)
+		check("web_jwt_invalid", jwtInvalid)
+	}
+	var ssrfHost, oastHost, hostSeen bool
+	for _, rawHost := range append([]string{w.RequestedHost}, w.ExtraHosts...) {
+		if !present(rawHost) {
+			continue
+		}
+		if host := requestedHost(rawHost); present(host) {
+			hostSeen = true
+			ssrfHost = ssrfHost || host == "169.254.169.254" || host == "100.100.100.200"
+			oastHost = oastHost || strings.Contains("."+host, ".oast.")
+		} else {
+			a.blocked("web_ssrf_metadata", "web_oast_host")
+		}
+	}
+	if hostSeen {
+		check("web_ssrf_metadata", ssrfHost)
+		check("web_oast_host", oastHost)
 	}
 	// Never interpret ordinary JSON escapes in a request body as log forgery.
-	forgery := forgedAccount(w.AuthAccount) || forgedAccount(w.JWTAccount)
-	if forgery || present(w.AuthAccount) || present(w.JWTAccount) {
+	var forgery, authSeen bool
+	for _, candidate := range append([]string{w.AuthAccount, w.JWTAccount}, w.ForgeryInputs...) {
+		if present(candidate) {
+			authSeen = true
+		}
+		if forgedAccount(candidate) {
+			forgery = true
+		}
+	}
+	if forgery || authSeen {
 		check("web_log_forgery", forgery)
 	}
 }
 
 func forgedAccount(s string) bool {
-	return forgeryPattern.MatchString(s) && (escapedBreak.MatchString(s) || !domainAccount.MatchString(s))
+	if !forgeryPattern.MatchString(s) {
+		return false
+	}
+	if escapedBreak.MatchString(s) {
+		return true
+	}
+	trimmed := strings.TrimSpace(s)
+	if domainAccount.MatchString(trimmed) {
+		return false
+	}
+	if _, rest, ok := strings.Cut(trimmed, " "); ok && domainAccount.MatchString(strings.TrimSpace(rest)) {
+		return false
+	}
+	return true
 }
 
 func requestedHost(raw string) string {

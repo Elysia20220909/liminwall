@@ -79,7 +79,7 @@ func (g auditGroups) evaluate(a *analysis) {
 		o := group.calls[0]
 		f := o.Audit
 		exec, known := execCall(f)
-		if !known || f.Success == nil {
+		if !known || !exec || f.Success == nil {
 			a.blocked(auditRules...)
 			continue
 		}
