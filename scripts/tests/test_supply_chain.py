@@ -725,8 +725,6 @@ class SupplyChainPolicyTests(unittest.TestCase):
 
         ambient_home = tmp / "ambient-gnupg"
         ambient_home.mkdir()
-        other_home = tmp / "trusted-gnupg"
-        other_home.mkdir()
         def gpg_home_str(p):
             s = str(p)
             if __import__("os").name == "nt" and "git\\usr\\bin" in gpg.lower() and len(s) >= 3 and s[1] == ":":
@@ -734,35 +732,17 @@ class SupplyChainPolicyTests(unittest.TestCase):
             return s
 
         env_ambient = dict(__import__("os").environ, GNUPGHOME=gpg_home_str(ambient_home), MSYS2_ENV_CONV_EXCL="GNUPGHOME", GIT_CONFIG_GLOBAL=__import__("os").devnull)
-        env_other = dict(__import__("os").environ, GNUPGHOME=gpg_home_str(other_home), MSYS2_ENV_CONV_EXCL="GNUPGHOME", GIT_CONFIG_GLOBAL=__import__("os").devnull)
         gpgconf = shutil.which("gpgconf")
         if gpgconf:
             self.addCleanup(subprocess.run, [gpgconf, "--homedir", gpg_home_str(ambient_home), "--kill", "gpg-agent"], capture_output=True)
-            self.addCleanup(subprocess.run, [gpgconf, "--homedir", gpg_home_str(other_home), "--kill", "gpg-agent"], capture_output=True)
 
-        # Generate an untrusted/ambient GPG key (not in release-signers.asc) and sign a tag with it.
+        # Generate an untrusted/ambient GPG key (not in .github/release-signers.asc) and sign a tag with it.
         subprocess.run(
             [gpg, "--batch", "--pinentry-mode", "loopback", "--passphrase", "", "--quick-generate-key", "Ambient <ambient@example.com>", "nistp384", "cert,sign", "1d"],
             env=env_ambient,
             capture_output=True,
             check=True,
         )
-        # Generate a different key for trusted.asc so .asc is non-empty and requires that specific key.
-        subprocess.run(
-            [gpg, "--batch", "--pinentry-mode", "loopback", "--passphrase", "", "--quick-generate-key", "Trusted <trusted@example.com>", "nistp384", "cert,sign", "1d"],
-            env=env_other,
-            capture_output=True,
-            check=True,
-        )
-        trusted_pub = subprocess.run(
-            [gpg, "--batch", "--armor", "--export", "trusted@example.com"],
-            env=env_other,
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout
-        trusted_asc = tmp / "trusted.asc"
-        trusted_asc.write_text(trusted_pub, encoding="utf-8")
 
         repo = tmp / "repo"
         repo.mkdir()
@@ -781,7 +761,7 @@ class SupplyChainPolicyTests(unittest.TestCase):
 
         # Even with valid P-384 SSH signers present, an ambient-GPG-signed tag MUST NOT pass via SSH bypass!
         res = subprocess.run(
-            [sh, str(ROOT / "scripts" / "release" / "verify-release-tag.sh"), "v0.0.9", str(ROOT / ".github" / "release-signers"), str(trusted_asc)],
+            [sh, str(ROOT / "scripts" / "release" / "verify-release-tag.sh"), "v0.0.9", str(ROOT / ".github" / "release-signers"), str(ROOT / ".github" / "release-signers.asc")],
             cwd=repo,
             env=env_ambient,
             capture_output=True,
