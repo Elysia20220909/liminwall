@@ -549,6 +549,18 @@ class SupplyChainPolicyTests(unittest.TestCase):
         self.assertIn("./scripts/release/verify-release-tag.sh", text)
         self.assertIn("SHA256SUMS.mldsa87.sig", text)
         self.assertNotIn("SHA256SUMS.pq.sig", text)
+        self.assertNotIn("SHA256SUMS.sig", text)
+
+    def test_sign_release_script_uses_mldsa87_sig(self):
+        text = (ROOT / "scripts" / "release" / "sign-release.sh").read_text(encoding="utf-8")
+        self.assertIn("SHA256SUMS.mldsa87.sig", text)
+        self.assertNotIn("SHA256SUMS.pq.sig", text)
+        self.assertNotIn("SHA256SUMS.sig", text)
+
+    def test_release_signers_template_uses_p384_not_ed25519(self):
+        text = (ROOT / ".github" / "release-signers").read_text(encoding="utf-8")
+        self.assertIn("ecdsa-sha2-nistp384", text)
+        self.assertNotIn("ssh-ed25519", text)
 
     def test_npm_ci_uses_ignore_scripts_in_build_and_update_scripts(self):
         for name in ("scripts/release/build.sh", "update.sh"):
@@ -583,10 +595,10 @@ class SupplyChainPolicyTests(unittest.TestCase):
         res_req = subprocess.run([sh, str(script), "v0.0.1", str(empty_signers)], cwd=tmp, env=env_req, capture_output=True, text=True)
         self.assertNotEqual(res_req.returncode, 0)
 
-        # Register a dummy Ed25519 allowed_signers entry -> unsigned tag MUST fail!
+        # Register a dummy ECDSA P-384 allowed_signers entry -> unsigned tag MUST fail!
         signers = tmp / "release-signers"
         signers.write_text(
-            'release@example.com namespaces="git" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n',
+            'release@example.com namespaces="git" ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABhBE8HD5zH23SJFwFUNJKgCFqnRQCu8P33tuEbh8hLVcqxyEO7RkKLfAnUeCso9g+0XeNBm2TVM3DXstsh56voa7oBIpTxOUzfhvu6lHAeo/CwwokiuGlzqpqMw8nalkV7FA==\n',
             encoding="utf-8",
         )
         res_unsigned = subprocess.run([sh, str(script), "v0.0.1", str(signers)], cwd=tmp, capture_output=True, text=True)
@@ -664,6 +676,122 @@ class SupplyChainPolicyTests(unittest.TestCase):
                     f"release signer key expires within 90 days (exp={exp}, now={now}); rotate/extend .github/release-signers.asc",
                 )
         self.assertGreaterEqual(signing_keys, 1, "at least one active OpenPGP signing key must be present")
+
+    def test_release_signers_active_keys_use_p384_and_reject_unsigned_tag(self):
+        signers_path = ROOT / ".github" / "release-signers"
+        raw = signers_path.read_text(encoding="utf-8")
+        self.assertNotIn("PRIVATE KEY", raw)
+        active = [
+            ln.strip()
+            for ln in raw.splitlines()
+            if ln.strip() and not ln.lstrip().startswith("#")
+        ]
+        self.assertGreaterEqual(len(active), 1, ".github/release-signers must contain an active P-384 signer")
+        line_re = re.compile(r'^\S+\s+namespaces="git"\s+(?:ecdsa-sha2-nistp384|ecdsa-sha2-nistp521)\s+[A-Za-z0-9+/=]+(?:\s+.*)?$')
+        for ln in active:
+            self.assertRegex(ln, line_re, f"unexpected or deprecated signer line in .github/release-signers: {ln}")
+
+        sh = find_sh()
+        if not sh or not shutil.which("git"):
+            self.skipTest("sh or git unavailable")
+        tmp = Path(tempfile.mkdtemp(prefix="liminwall-ssh-signers-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        subprocess.run(["git", "init", "-q"], cwd=tmp, check=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=tmp, check=True)
+        subprocess.run(["git", "config", "user.name", "Test"], cwd=tmp, check=True)
+        (tmp / "README.md").write_text("hi\n", encoding="utf-8")
+        subprocess.run(["git", "add", "README.md"], cwd=tmp, check=True)
+        subprocess.run(["git", "-c", "commit.gpgSign=false", "commit", "-q", "--no-gpg-sign", "-m", "init"], cwd=tmp, check=True)
+        subprocess.run(["git", "-c", "tag.gpgSign=false", "-c", "tag.forceSignAnnotated=false", "tag", "v0.0.1"], cwd=tmp, check=True)
+
+        script = ROOT / "scripts" / "release" / "verify-release-tag.sh"
+        empty_asc = tmp / "empty.asc"
+        empty_asc.write_text("", encoding="utf-8")
+        res = subprocess.run(
+            [sh, str(script), "v0.0.1", str(signers_path), str(empty_asc)],
+            cwd=tmp,
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(res.returncode, 0, "unsigned tag must be rejected by active .github/release-signers")
+
+    def test_verify_release_tag_rejects_untrusted_ambient_pgp_even_with_ssh_signers(self):
+        sh = find_sh()
+        gpg = find_gpg()
+        if not sh or not gpg or not shutil.which("git"):
+            self.skipTest("sh, gpg, or git unavailable")
+        tmp = Path(tempfile.mkdtemp(prefix="liminwall-ambient-gpg-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+
+        ambient_home = tmp / "ambient-gnupg"
+        ambient_home.mkdir()
+        other_home = tmp / "trusted-gnupg"
+        other_home.mkdir()
+        def gpg_home_str(p):
+            s = str(p)
+            if __import__("os").name == "nt" and "git\\usr\\bin" in gpg.lower() and len(s) >= 3 and s[1] == ":":
+                return "/" + s[0].lower() + "/" + s[3:].replace("\\", "/")
+            return s
+
+        env_ambient = dict(__import__("os").environ, GNUPGHOME=gpg_home_str(ambient_home), MSYS2_ENV_CONV_EXCL="GNUPGHOME", GIT_CONFIG_GLOBAL=__import__("os").devnull)
+        env_other = dict(__import__("os").environ, GNUPGHOME=gpg_home_str(other_home), MSYS2_ENV_CONV_EXCL="GNUPGHOME", GIT_CONFIG_GLOBAL=__import__("os").devnull)
+        gpgconf = shutil.which("gpgconf")
+        if gpgconf:
+            self.addCleanup(subprocess.run, [gpgconf, "--homedir", gpg_home_str(ambient_home), "--kill", "gpg-agent"], capture_output=True)
+            self.addCleanup(subprocess.run, [gpgconf, "--homedir", gpg_home_str(other_home), "--kill", "gpg-agent"], capture_output=True)
+
+        # Generate an untrusted/ambient GPG key (not in release-signers.asc) and sign a tag with it.
+        subprocess.run(
+            [gpg, "--batch", "--pinentry-mode", "loopback", "--passphrase", "", "--quick-generate-key", "Ambient <ambient@example.com>", "nistp384", "cert,sign", "1d"],
+            env=env_ambient,
+            capture_output=True,
+            check=True,
+        )
+        # Generate a different key for trusted.asc so .asc is non-empty and requires that specific key.
+        subprocess.run(
+            [gpg, "--batch", "--pinentry-mode", "loopback", "--passphrase", "", "--quick-generate-key", "Trusted <trusted@example.com>", "nistp384", "cert,sign", "1d"],
+            env=env_other,
+            capture_output=True,
+            check=True,
+        )
+        trusted_pub = subprocess.run(
+            [gpg, "--batch", "--armor", "--export", "trusted@example.com"],
+            env=env_other,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        trusted_asc = tmp / "trusted.asc"
+        trusted_asc.write_text(trusted_pub, encoding="utf-8")
+
+        repo = tmp / "repo"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.email", "ambient@example.com"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.name", "Ambient"], cwd=repo, check=True)
+        (repo / "README.md").write_text("hi\n", encoding="utf-8")
+        subprocess.run(["git", "add", "README.md"], cwd=repo, check=True)
+        subprocess.run(["git", "-c", "commit.gpgSign=false", "commit", "-q", "--no-gpg-sign", "-m", "init"], cwd=repo, check=True)
+        subprocess.run(
+            ["git", "-c", "gpg.format=openpgp", "-c", f"gpg.program={gpg}", "-c", "user.signingkey=ambient@example.com", "tag", "-s", "v0.0.9", "-m", "ambient tag"],
+            cwd=repo,
+            env=env_ambient,
+            check=True,
+        )
+
+        # Even with valid P-384 SSH signers present, an ambient-GPG-signed tag MUST NOT pass via SSH bypass!
+        res = subprocess.run(
+            [sh, str(ROOT / "scripts" / "release" / "verify-release-tag.sh"), "v0.0.9", str(ROOT / ".github" / "release-signers"), str(trusted_asc)],
+            cwd=repo,
+            env=env_ambient,
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(
+            res.returncode,
+            0,
+            f"untrusted ambient OpenPGP tag must be rejected even when SSH signers exist; stdout={res.stdout} stderr={res.stderr}",
+        )
 
 
 if __name__ == "__main__":

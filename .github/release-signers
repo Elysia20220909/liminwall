@@ -1,8 +1,14 @@
 # Allowed SSH release tag signers for scripts/release/verify-release-tag.sh (RFC 0010 / #250).
 # Format (OpenSSH allowed_signers):
-#   <principal-email> namespaces="git" ssh-ed25519 <base64-pubkey>
+#   <principal-email> namespaces="git" ecdsa-sha2-nistp384 <base64-pubkey>
+#
+# Note: Per the 2026-12-30 U.S. government 5-agency PQC follow-up statement
+# (RFC 0008), <384-bit elliptic curves (such as Ed25519 and NIST P-256) are
+# deprecated; register ECDSA P-384 (`ecdsa-sha2-nistp384`) keys instead.
 #
 # When one or more active (non-comment) signer lines are registered here, or
 # when OpenPGP public keys are registered in .github/release-signers.asc,
 # .github/workflows/release.yml enforces `git verify-tag` and rejects unsigned
 # or untrusted tags before building any release artifacts.
+250109115+Elysia20220909@users.noreply.github.com namespaces="git" ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABhBJlEYtbuXtb3IFKhaa1Nzae8cdux8FQ6kdY0lzrRY0YfXBFwwe8gjGCg4Y2Ta9JDmXRhtuPk4CMWncBaB0D8TaTpNJFE9wdW4yvnwYSFPNCpHDveoSUbGeISjSNv0yZohA== Elysia <250109115+Elysia20220909@users.noreply.github.com> liminwall P-384 release-signing 2026-12-31
+elysia20210806@outlook.jp namespaces="git" ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABhBJlEYtbuXtb3IFKhaa1Nzae8cdux8FQ6kdY0lzrRY0YfXBFwwe8gjGCg4Y2Ta9JDmXRhtuPk4CMWncBaB0D8TaTpNJFE9wdW4yvnwYSFPNCpHDveoSUbGeISjSNv0yZohA== Elysia <elysia20210806@outlook.jp> liminwall P-384 release-signing 2026-12-31
