@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -15,6 +17,8 @@ import (
 	"github.com/Elysia20220909/liminwall/internal/core/db"
 	"github.com/Elysia20220909/liminwall/internal/core/locale"
 	"github.com/Elysia20220909/liminwall/internal/defense/investigation"
+	"github.com/Elysia20220909/liminwall/internal/defense/logdetect"
+	"github.com/Elysia20220909/liminwall/internal/defense/securitysource"
 )
 
 func defensiveAPIFixture(t *testing.T) (*Server, func(string, string, string) *httptest.ResponseRecorder) {
@@ -114,6 +118,116 @@ func TestDefensiveCaseAuthAndRequestValidation(t *testing.T) {
 	in.SourceID = 2
 	if err := validateDefensiveCaseRequest(in); err == nil {
 		t.Fatal("file request with remote source accepted")
+	}
+}
+
+// Without a database a valid request stops at 503. A rejected preset must stop
+// earlier, before the saved Splunk connection could be read or contacted.
+func TestDefensiveCaseUnknownPresetRejectedBeforeNetwork(t *testing.T) {
+	s := &Server{m: &Manager{}, jwtKey: []byte("defensive-test-only-signing-key-32-bytes")}
+	token, err := signJWT(s.jwtKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := s.Handler()
+	post := func(path string, in defensiveCaseRequest) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(in)
+		r := httptest.NewRequest("POST", path, strings.NewReader(string(raw)))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		return w
+	}
+	file := defensiveAPIInput()
+	splunk := defensiveAPIInput()
+	splunk.SourceKind, splunk.FileLabel, splunk.Files = "splunk", "", nil
+	splunk.SourceID, splunk.ExpectedSourceRevision = 1, 1
+	const unknown = "synthetic-unknown-preset"
+	for _, tt := range []struct {
+		name, path string
+		in         defensiveCaseRequest
+	}{{"file", "/api/defensive/cases", file}, {"splunk", "/api/defensive/cases", splunk}, {"preview", "/api/defensive/cases/preview", splunk}} {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, preset := range []string{"", logdetect.PresetAOFSplunkV1, logdetect.PresetAOFWebV1, logdetect.PresetAOFAuditV1} {
+				tt.in.DetectionPreset = preset
+				if w := post(tt.path, tt.in); w.Code != http.StatusServiceUnavailable {
+					t.Errorf("preset %q did not pass validation: %d", preset, w.Code)
+				}
+			}
+			for _, bad := range []string{unknown, "artex_splunk_v1"} {
+				tt.in.DetectionPreset = bad
+				w := post(tt.path, tt.in)
+				if w.Code != http.StatusBadRequest || strings.Contains(w.Body.String(), bad) {
+					t.Errorf("disallowed preset %q reached the data layer or was echoed: %d %s", bad, w.Code, w.Body.String())
+				}
+			}
+		})
+	}
+}
+
+func TestDefensiveCasePresetReachesSavedAnalysis(t *testing.T) {
+	s, request := defensiveAPIFixture(t)
+	in := defensiveAPIInput()
+	in.Files[0].Content = strings.Replace(in.Files[0].Content, `"path"`, `"jwt_alg":"none","path"`, 1)
+	plain := createAPICase(t, s, request, in)
+	in.DetectionPreset = logdetect.PresetAOFWebV1
+	c := createAPICase(t, s, request, in)
+	if plain.Collection.DetectionPreset != "" || len(plain.Analysis.Signals) != 0 {
+		t.Fatal("preset applied without being requested")
+	}
+	if c.Collection.DetectionPreset != logdetect.PresetAOFWebV1 || len(c.Analysis.Signals) != 1 || c.Analysis.Signals[0].Kind != "web_jwt_none" {
+		t.Fatalf("requested preset lost: %q %+v", c.Collection.DetectionPreset, c.Analysis.Signals)
+	}
+}
+
+func TestDefensiveCasePresetReachesSplunkAnalysis(t *testing.T) {
+	s, request := defensiveAPIFixture(t)
+	in := defensiveAPIInput()
+	endpoint := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintf(w, `{"preview":false,"lastrow":true,"result":{"_time":%q,"target":"app.example","path":"/ftp/a","vhost":"169.254.169.254"}}`+"\n", in.Scope.Start.Add(time.Minute).Format(time.RFC3339Nano))
+	}))
+	defer endpoint.Close()
+	pin := sha256.Sum256(endpoint.Certificate().Raw)
+	cfg := securitysource.Config{BaseURL: endpoint.URL, Index: "test_index", AuditSourcetype: "web", AlertSourcetype: "alerts", CorrelationField: "liminwall_verification_id", ActionField: "action", TLSFingerprint: hex.EncodeToString(pin[:])}
+	cipher, err := s.encryptSourceCredentials(securitysource.Credentials{Token: "test-only-investigation-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, err := s.m.pg.SaveSecuritySource(t.Context(), 0, 0, "mocked preset source", cfg, true, cipher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.m.pg.Exec(`DELETE FROM security_sources WHERE id=$1`, source.ID) })
+	in.SourceKind, in.FileLabel, in.Files = "splunk", "", nil
+	in.SourceID, in.ExpectedSourceRevision = source.ID, source.Revision
+	in.DetectionPreset = logdetect.PresetAOFSplunkV1
+	c := createAPICase(t, s, request, in)
+	if c.Collection.DetectionPreset != logdetect.PresetAOFSplunkV1 || len(c.Analysis.Signals) != 1 || c.Analysis.Signals[0].Kind != "web_ssrf_metadata" || c.Collection.Events[0].Target != "app.example" {
+		t.Fatalf("preset lost for Splunk: %q %+v", c.Collection.DetectionPreset, c.Analysis.Signals)
+	}
+}
+
+// The run window is applied before analysis, so a marker replayed outside the
+// registered run cannot hide the request.
+func TestDefensiveCasePresetUsesActualRunWindow(t *testing.T) {
+	in := defensiveAPIInput()
+	const marker = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	at := in.Scope.Start.Add(time.Minute)
+	in.Files[0].Content = fmt.Sprintf(`{"timestamp":%q,"target":"app.example","path":"/ftp/a","jwt_alg":"none","liminwall_verification_id":%q}`, at.Format(time.RFC3339Nano), marker)
+	for _, tt := range []struct {
+		name  string
+		start time.Time
+		want  int
+	}{{"inside", at.Add(-time.Second), 0}, {"outside", at.Add(time.Second), 1}} {
+		c, err := investigation.ParseFilesWithPreset(in.Files, in.Scope, in.Mapping, true, false, []string{marker}, logdetect.PresetAOFWebV1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		boundDefensiveCaseMarkers(&c, []db.InvestigationVerification{{ID: marker, Start: tt.start, End: tt.start.Add(time.Minute)}})
+		if got := len(investigation.Analyze(investigation.BuildDefensivePlan(), in.Scope, c).Signals); got != tt.want {
+			t.Errorf("%s the run: %d signals, want %d", tt.name, got, tt.want)
+		}
 	}
 }
 func TestDefensiveCaseFileNoFindingAndExplicitExport(t *testing.T) {

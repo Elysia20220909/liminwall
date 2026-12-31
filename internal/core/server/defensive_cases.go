@@ -12,6 +12,7 @@ import (
 	"github.com/Elysia20220909/liminwall/internal/core/db"
 	"github.com/Elysia20220909/liminwall/internal/core/locale"
 	"github.com/Elysia20220909/liminwall/internal/defense/investigation"
+	"github.com/Elysia20220909/liminwall/internal/defense/logdetect"
 	"github.com/Elysia20220909/liminwall/internal/defense/securitysource"
 )
 
@@ -31,6 +32,7 @@ type defensiveCaseRequest struct {
 	FindingID                 int64                     `json:"finding_id,string"`
 	ExpectedEvidenceVersion   *int64                    `json:"expected_evidence_version"`
 	ExpectedSourceFingerprint string                    `json:"expected_source_fingerprint"`
+	DetectionPreset           string                    `json:"detection_preset,omitempty"`
 }
 
 func (s *Server) registerDefensiveCases(mux *http.ServeMux) {
@@ -54,6 +56,9 @@ func defensiveCaseError(w http.ResponseWriter, err error) {
 }
 
 func validateDefensiveCaseRequest(in defensiveCaseRequest) error {
+	if logdetect.ValidatePreset(in.DetectionPreset) != nil {
+		return errors.New(locale.T("ログ検知プリセットを確認してください"))
+	}
 	if in.SourceKind != "file" && in.SourceKind != "splunk" {
 		return errors.New(locale.T("ログ接続の方式を選んでください"))
 	}
@@ -193,7 +198,7 @@ func (s *Server) createDefensiveCase(w http.ResponseWriter, r *http.Request) {
 		out.EvidenceVersion = *in.ExpectedEvidenceVersion
 	}
 	if in.SourceKind == "file" {
-		out.Collection, err = investigation.ParseFiles(in.Files, in.Scope, in.Mapping, in.CoverageConfirmed, in.TargetScopeConfirmed, known)
+		out.Collection, err = investigation.ParseFilesWithPreset(in.Files, in.Scope, in.Mapping, in.CoverageConfirmed, in.TargetScopeConfirmed, known, in.DetectionPreset)
 		if err != nil {
 			writeErr(w, 400, err.Error())
 			return
@@ -221,6 +226,7 @@ func (s *Server) createDefensiveCase(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, code, err.Error())
 			return
 		}
+		out.Collection.DetectionPreset = in.DetectionPreset
 		out.SourceSnapshot, _ = json.Marshal(struct {
 			*db.SecuritySource
 			InvestigationSourcetypes []string `json:"investigation_sourcetypes"`

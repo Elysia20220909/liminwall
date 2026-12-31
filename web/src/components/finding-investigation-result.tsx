@@ -14,6 +14,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
+import { toDetectionPresetSelectValue } from "@/lib/defensive-preset";
 import { fmtBytes, fmtDateTime } from "@/lib/format";
 import { type InvestigationAgentObservation, isKnownLiminwallObservation } from "@/lib/investigation-agent-api";
 import type {
@@ -569,6 +570,15 @@ export function InvestigationResult({
                 target: t(record.collection.target_scope_confirmed ? "confirmed" : "unconfirmed"),
               })}
             </p>
+            {toDetectionPresetSelectValue(record.collection.detection_preset) !== "none" ? (
+              <p className="text-muted-foreground text-xs">
+                {t("detectionPresetSaved", {
+                  preset: t(
+                    `detectionPresetOptions.${toDetectionPresetSelectValue(record.collection.detection_preset)}`,
+                  ),
+                })}
+              </p>
+            ) : null}
             {(record.collection.files ?? []).length ? (
               <div className="border-border bg-secondary divide-border divide-y rounded-[6px] border">
                 {(record.collection.files ?? []).map((file) => (

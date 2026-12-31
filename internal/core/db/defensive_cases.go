@@ -10,6 +10,7 @@ import (
 
 	"github.com/Elysia20220909/liminwall/internal/core/locale"
 	"github.com/Elysia20220909/liminwall/internal/defense/investigation"
+	"github.com/Elysia20220909/liminwall/internal/defense/logdetect"
 )
 
 var ErrDefensiveCaseNotFound = errors.New(locale.T("防御調査ケースが見つかりません"))
@@ -77,12 +78,24 @@ func (d *DB) SaveDefensiveCase(ctx context.Context, in DefensiveCase) (*Defensiv
 	if in.Collection.Scope != in.Scope || in.Collection.Mapping != in.Mapping || in.Collection.SourceKind != in.SourceKind {
 		return nil, ErrDefenseInvalid
 	}
+	if logdetect.ValidatePreset(in.Collection.DetectionPreset) != nil {
+		return nil, ErrDefenseInvalid
+	}
 	if len(in.Collection.Events) > investigation.MaxEvents {
 		return nil, ErrDefenseInvalid
 	}
 	in.SourceSnapshot, err = investigationRunObject(in.SourceSnapshot, 64<<10)
 	if err != nil {
 		return nil, err
+	}
+	precomputed := false
+	if in.FindingID == 0 && in.SourceKind == "file" {
+		if in.EvidenceVersion != 0 || in.SourceFingerprint != "" || in.SourceID != 0 || in.SourceRevision != 0 {
+			return nil, ErrDefenseInvalid
+		}
+		in.Plan = investigation.BuildDefensivePlan()
+		in.Analysis = investigation.Analyze(in.Plan, in.Scope, in.Collection)
+		precomputed = true
 	}
 	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
@@ -92,7 +105,9 @@ func (d *DB) SaveDefensiveCase(ctx context.Context, in DefensiveCase) (*Defensiv
 	in.ID = 0
 	in.CreatedAt = time.Time{}
 	in.State = "current"
-	in.Plan = investigation.BuildDefensivePlan()
+	if !precomputed {
+		in.Plan = investigation.BuildDefensivePlan()
+	}
 	in.FindingSnapshot = nil
 	if in.FindingID > 0 {
 		if err = LockFindingEvidenceTx(tx, in.FindingID, nil); err != nil {
@@ -125,7 +140,9 @@ func (d *DB) SaveDefensiveCase(ctx context.Context, in DefensiveCase) (*Defensiv
 	} else if in.SourceID != 0 || in.SourceRevision != 0 {
 		return nil, ErrDefenseInvalid
 	}
-	in.Analysis = investigation.Analyze(in.Plan, in.Scope, in.Collection)
+	if !precomputed {
+		in.Analysis = investigation.Analyze(in.Plan, in.Scope, in.Collection)
+	}
 	raw, err := json.Marshal(in)
 	if err != nil {
 		return nil, err

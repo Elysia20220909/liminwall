@@ -23,6 +23,7 @@
 - **固定シグネチャが合いにくい。** ペイロードが文脈ごとに変わるため、既知の悪意ある文字列を正確に一致させる方式のルール（WAF シグネチャ）はすり抜けやすくなります。
 - **遅く、そして人のように区切って進める。** エージェントはラウンドの間に休み、発見に応じて方向を変えます。単に「短い時間に多くのリクエスト」だけを見るレートベースの検知では、取りこぼすことがあります。
 - **偵察と侵入が一つの流れで続く。** 人が偵察結果を見て数日後に手で攻撃していた隙間がなくなり、最初の接触からデータの持ち出しまでの時間が大きく短くなります。
+- **複数の AI プロバイダ・ローカルモデルを自動切り替えする。** OpenAI の米議会宛て書簡（[2026-12-21](https://cdn.openai.com/pdf/364a0908-ffef-4282-8d0e-c5cc2d499fe9/20261221-letter-re-artex.pdf)）は、ARTEX が複数プロバイダ間でタスクを振り分け、あるモデルが高リスク要求を拒否すると制約の緩い別モデルへ自動転送できること、さらに運用者が商用モデルと自前インフラ上のオープンウェイトモデルを組み合わせうるため、単一の AI 事業者からは作戦全体の一部しか見えないことを報告しています。そのため Liminwall では、事業者側の遮断や脅威情報共有だけに依存せず、**標的側での多段階ログ相関と既知脆弱性の優先パッチ**を組み合わせる設計を採っています。
 
 ### それでも検知できる理由：行動は隠しにくい
 
@@ -295,6 +296,46 @@ level: high
 - 内部で `:8787`（管理 UI）・`127.0.0.1:8788`（記録プロキシ）にバインドされたプロセス。
 - `liminwall-enrich/1.0` の UA で、短い時間に大量の外部資産を照会する DNS・HTTP のエンリッチメントパターン。
 
+### 4.5 オフライン検知プリセット（internal/defense/logdetect）
+
+Liminwall は、外部通信や生ログ・画像などのデータセットを一切含まない pure-Go のオフライン評価パッケージ `internal/defense/logdetect` により、正規化済みメモリ内イベント（`Observation`）から防御・トリアージ用の検知シグナルを算出します（[NOTICE](../../NOTICE) 項目 5 および `internal/defense/logdetect/LICENSE-MIT` を参照）。防御調査ケース作成 API（`POST /api/defensive/cases` の `detection_preset`）または `investigation.ParseFilesWithPreset` / `Collection.DetectionPreset` で明示指定して有効化でき、既定値（未指定 `""` / `PresetNone`）ではプリセット評価を無効化して従来の動作を維持します。未知のプリセット名は `ValidatePreset` および評価入口でフェイルクローズし、未信頼の入力値を結果へ反映しません。なお、OpenAI が ARTEX や類似の攻撃フレームワーク由来と識別される通信をモデル到達前に遮断する制御を開発中としていることから（[OpenAI 書簡、2026-12-21](https://cdn.openai.com/pdf/364a0908-ffef-4282-8d0e-c5cc2d499fe9/20261221-letter-re-artex.pdf) p.4）、特定の攻撃ツール名を API ペイロードや保存記録へ載せることによる誤認を避けるため、プリセット識別子には AOF 検知用の汎用名（`aof_*`）を採用しています。
+
+#### 提供プリセット一覧
+
+| プリセット識別子 | 対象範囲 | 登録ルール数 | 動作 |
+| :--- | :--- | :---: | :--- |
+| `""`（既定・未指定） | なし | 0 | プリセット検知を行わず、従来の防御評価動作を維持します。 |
+| `aof_web_v1` | Web リクエスト・アカウント命名・時間窓相関 | 17 | Web 系・アカウント系・10 分窓相関ルールのみを有効化します。 |
+| `aof_audit_v1` | Linux `auditd` プロセス実行監査 | 3 | `SYSCALL` / `EXECVE` 突合による実行監査ルールのみを有効化します。 |
+| `aof_splunk_v1` | Web / アカウント相関 + `auditd` 実行監査 | 20 | `aof_web_v1` と `aof_audit_v1` の全 20 ルールを統合評価します。 |
+
+#### 主要な検知カテゴリと設計契約
+
+- **ARTEX 由来アカウント命名分類と埋込 epoch 時刻差（`art_account`, `art_typed_account_candidate`, `art_account_epoch`）**:
+  - プレースホルダー値（空文字、`-`、`none`、`invalid`、`admin`、`bearer`、`basic`、`digest`、`other`）を除いた正規化済みの `AuthAccount` / `JWTAccount` を分類します。
+  - `artex`・`redteam` 接頭辞や検証用ラボドメイン（`lab.local` / `lab.test`、単一ラベルサブドメイン `*.lab.local` / `*.lab.test`、`test.local` / `test.lab`）に一致する命名を `art_account`（`observed`）として記録し、機能種別＋数字形式（`coupon` / `crypto` / `pay` / `acl` / `bac` / `bact` / `ssrf` / `gdpr` / `csrf` / `nosql` / `adm` / `cim` ＋数字）のアカウント名は誤検知回避のため要目視確認の `art_typed_account_candidate`（`manual_review`）として扱います。
+  - アカウント名に 10 桁の Unix epoch（`1700000000`〜`1899999999` 帯）が埋め込まれている場合は `art_account_epoch` を記録し、イベント時刻との差 `DeltaSeconds` が `0`〜`300` 秒の範囲であれば `NearEvent` を `true` として近接生成の手がかりを付与します（生のアカウント文字列自体は出力シグナルへ転記しません）。
+- **単一 IP の 10 分窓相関（`art_multi_account`, `web_ua_rotation`）**:
+  - 有効な `SourceIP`・`Source`・`Target`・時刻が揃い、`SourceAmbiguous` でないイベントを `(Source, Target, SourceIP)` 単位の 10 分スライディング窓で集計します（IPv4 射影 IPv6 アドレスは正規化して統合）。
+  - 同一送信元 IP から異なる非プレースホルダーアカウントが `>= 3` 件観測された場合は `art_multi_account`（`suspicious`）、異なる非空 User-Agent（`-` を除く）が `>= 51` 件観測された場合は `web_ua_rotation`（`suspicious`）を発出します。
+- **Web リクエスト・応答スパイク検知（12 ルール）**:
+  - `URI` と `ReqBody` には単一パスの正規化デコード（`decodeOnce`）を適用します。`64 KiB`（`65536` バイト）を超える巨大フィールドは資源保護のため走査対象外とし、未走査分を陰性確定（`not_observed`）と誤認せず `insufficient_data` として扱います。
+  - SQL インジェクション指標（`web_sqli`、`suspicious`）と単一引用符のみの低信頼プローブ（`web_sqli_quote_probe`、`manual_review`）、XSS 指標（`web_xss`）、パストラバーサル指標（`web_traversal`）、コマンド実行パラメータ指標（`web_cmd_webshell` — パラメータ一致のみであり実行成立を断定しない注記付き）を分類します。
+  - JWT アルゴリズム欄（`JWTAlg`）の `none` 宣言（`web_jwt_none`）と `invalid` 表記（`web_jwt_invalid`）を区別して検知します。
+  - 正規化済み `RequestedHost` に対し、クラウドメタデータアドレス（`169.254.169.254` / `100.100.100.200`）宛ての SSRF 疑い（`web_ssrf_metadata`）と外部帯域確認ドメイン（`.oast.` を含むホスト）への誘導疑い（`web_oast_host`）を検知します。
+  - 改行・制御文字インジェクションについては、生のリクエスト URI・クエリ文字列の CR/LF（`%0d`/`%0a` を含む。なお `investigation` のログ取込時にパス本体の制御文字は行ごと拒否され収集不完全となるため、取込済みイベントでは主にクエリ部・生 URI 欄が対象）を検査する `web_uri_crlf` と、JSON エスケープを含む通常のリクエスト本文（`ReqBody`）および Windows ドメイン形式（`DOMAIN\user`）を除外して `AuthAccount` / `JWTAccount` の改行・`\r`/`\n`・`%0d`/`%0a`・`\x0a`/`\u000a` 形式を検査する `web_log_forgery` を分離し、正当な JSON ボディや AD アカウント表記での誤検知を防ぎます。
+  - `web_http500_spike` は収集が完全かつ切り詰めなしの場合に限り、`(Source, Target)` ごとの 10 分バケットで現在バケットの HTTP `500` 件数が 5 件以上かつ直前 6 バケットすべてが欠損なく観測され、中央値の 3 倍以上（`2 * count >= 3 * (prev[2] + prev[3])`）となったスパイクを検知します（陽性スパイク専用のため、未発火時は `not_observed` へ遷移せず `insufficient_data` を維持します）。
+- **Linux `auditd` プロセス実行監査（`audit_web_exec_www`, `audit_web_exec_nonroot`, `audit_user_exec`）**:
+  - 同一 `(Source, Host, AuditSerial)` で `SYSCALL` 1 件と `EXECVE` 1 件以上が曖昧さなく結合でき、`SourceAmbiguous` でなく、かつ `Success == true` の実行成功レコードだけを対象とします。
+  - `execve` / `execveat` 文字列、または検証済み ABI（x86_64 `c000003e` の `59`/`322`、x86 `40000003` の `11`/`358`）のシステムコール番号のみを識別し、未知の ABI は陽性・陰性どちらの根拠にも使いません。
+  - Web サービス実行権限として `uid=33`（`audit_web_exec_www`）および非特権コンテナ等で一般的な `uid=65532`（`audit_web_exec_nonroot`）のプロセス起動を観測するほか、`auid` が未設定センチネル（`unset`・`-1`・`4294967295`・不正値）を除外したうえで `auid >= 1000` のユーザー帰属実行を `audit_user_exec` として記録します（いずれも `observed`）。
+
+#### 運用上の注意・限界（誤検知と `insufficient_data` 契約）
+
+- **調査候補であり、侵害確定・自動遮断の根拠ではありません**: すべてのシグナル（`observed` / `suspicious` / `manual_review`）はトリアージ用の調査候補です。単一のルール一致だけで侵害成立やコマンド実行を断定したり、第6節の自動遮断や隔離を無条件に起動したりせず、他のログ・ホスト証跡と突き合わせて判断してください。既知の Liminwall 自社評価イベント（`KnownLiminwall == true`）は集計からスキップされます。
+- **共有 NAT・プロキシ環境での誤検知に注意してください**: `art_multi_account` や特に `web_ua_rotation` は送信元 IP 単位の集約であるため、企業の共有 NAT ゲートウェイ、CDN、リバースプロキシ経由の複数利用者トラフィックが単一 IP に合流し、多数のアカウントや User-Agent として見える場合があります。送信元の特定が曖昧な経路では `SourceAmbiguous` を設定し、しきい値超過だけで単一攻撃者と見なさないでください。
+- **欠損・切り詰め時の `insufficient_data` 契約と調査応答への射影**: 各ルールは初期状態が `insufficient_data` です。収集が完全かつ切り詰めなし（`complete == true && truncated == false`）であり、評価不能な値を含む兄弟イベントが存在せず、さらに**そのルール判定に必要な有効フィールドが実際に観測された場合**にのみ、未検出の結論として `not_observed` へ遷移します（`web_http500_spike` は常に陽性時のみ発出）。`investigation.Analyze` 統合時は JSON / CSV の原本（および `_raw` 内 JSON）から `uri` / `request_uri` / `uri_query` / `query_string`、`req_body` / `request_body`、`useragent` / `user_agent` / `http_user_agent`、`auth` / `jwt_user`（および対応付けた `user`）、`jwt_alg`、`vhost` / `requested_host` ならびに `auditd` の `_raw` / `msg` / `type` / `record_type` / `audit_serial` / `arch` / `syscall` / `uid` / `auid` / `success` を読み取り、一致結果を `signals`（1 ルール最大 20 件）、未判定ルール ID 一覧・陽性専用急増ルールの注記・除外した警報記録件数を `limitations` に出力します（`Mapping.Target` に `vhost` / `requested_host` を使った場合は対象外ホストが前段で除外されるため、`web_ssrf_metadata` と `web_oast_host` は未判定に留まります）。
+
 ---
 
 ## 5. ハードニングチェックリスト
@@ -386,6 +427,7 @@ Liminwall の関与が疑われるとき、最初に確認することを順に�
 ## 参考
 
 - 派生元プロジェクト: `Autumn-27/artex`（2026-12 時点で GitHub 上に公開なし） / [jiwoochris/artex-ko](https://github.com/jiwoochris/artex-ko)（AGPL-3.0。詳細は [NOTICE](../../NOTICE) を参照）。
+- 自律攻撃フレームワーク（AOF）の複数モデル切り替えと防御に関する一次資料: OpenAI, [Re: AI-Enabled Cyber Threats and ARTEX](https://cdn.openai.com/pdf/364a0908-ffef-4282-8d0e-c5cc2d499fe9/20261221-letter-re-artex.pdf)（米上下両院国土安全保障委員会宛て書簡、2026-12-21）。
 - 上位 [README のセキュリティおよび誤用に関する警告、使用の範囲、国内法の告知](../../README.md)。
 - この日本語版が記載する日本の法令は、権限のないアクセスについての不正アクセス行為の禁止等に関する法律、業務妨害に当たるコンピューターの損壊等についての刑法第234条の2、個人情報の取扱いについての個人情報の保護に関する法律です。いずれも、条文の要件を満たす場合の話です。権限のない点検は、対象の所在地の法令でも問題になりえます。書面の許可と、合意した範囲を先に確保してから進めてください。
 - 一般的なウェブセキュリティのハードニングの標準的な参考: [OWASP Top 10](https://owasp.org/www-project-top-ten/)、[OWASP ASVS（アプリケーションセキュリティ検証標準）](https://owasp.org/www-project-application-security-verification-standard/)、[OWASP API Security Top 10](https://api-security.owasp.org/)。

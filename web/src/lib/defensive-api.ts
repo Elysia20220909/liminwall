@@ -1,4 +1,5 @@
 import { http } from "@/lib/api";
+import type { DetectionPreset } from "@/lib/defensive-preset";
 import type { InvestigationAgentRun, InvestigationAgentRunSummary } from "@/lib/investigation-agent-api";
 import type {
   InvestigationInput,
@@ -29,7 +30,12 @@ export type DefensiveCase = Omit<
   evidence_version?: number;
   source_fingerprint?: string;
 };
-export type DefensiveCaseInput = Omit<InvestigationInput, "expected_evidence_version" | "expected_source_fingerprint">;
+export type DefensiveCaseInput = Omit<
+  InvestigationInput,
+  "expected_evidence_version" | "expected_source_fingerprint"
+> & {
+  detection_preset?: Exclude<DetectionPreset, "">;
+};
 
 const casePath = (id: string) => `/defensive/cases/${encodeURIComponent(id)}`;
 const runPath = (id: string) => `${casePath(id)}/runs`;

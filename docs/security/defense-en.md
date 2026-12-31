@@ -23,6 +23,7 @@ A traditional vulnerability scanner (for example a fixed-signature tool) fires a
 - **Fixed signatures match poorly.** Because payloads change with context, rules that match a known malicious string exactly (WAF signatures) are easy to slip past.
 - **It can proceed slowly, and in human-like bursts.** The agent rests between rounds and changes direction based on findings, so detection based purely on rate ("many requests in a short window") can miss it.
 - **Reconnaissance and intrusion run as one flow.** The gap in which a human reviews recon results and then attacks manually days later disappears, so the time from first contact to data exfiltration shrinks dramatically.
+- **Tasks automatically switch across multiple AI providers and local models.** OpenAI's letter to U.S. Congressional committees ([2026-12-21](https://cdn.openai.com/pdf/364a0908-ffef-4282-8d0e-c5cc2d499fe9/20261221-letter-re-artex.pdf)) reports that ARTEX can distribute tasks across models from different providers — automatically redirecting a refused request to a model with fewer safeguards — and that operators can combine hosted models with open-weight models running on their own infrastructure, leaving any single AI provider with only a partial view of an operation. For Liminwall, this reinforces why defenders should combine provider-side threat-intelligence sharing with **target-side multi-stage log correlation and risk-prioritized patching**.
 
 ### Why it can still be detected — behavior is hard to hide
 
@@ -296,6 +297,46 @@ Notes for using this template:
 - Processes bound internally to `:8787` (the management UI) or `127.0.0.1:8788` (the recording proxy).
 - A DNS/HTTP enrichment pattern that looks up a large number of external assets in a short time with the `liminwall-enrich/1.0` UA.
 
+### 4.5 Offline detection presets (internal/defense/logdetect)
+
+Liminwall includes `internal/defense/logdetect`, a pure-Go offline evaluation package with zero network I/O and no external datasets or images, that derives defensive triage signals from normalized in-memory observations (`Observation`; see [NOTICE](../../NOTICE) item 5 and `internal/defense/logdetect/LICENSE-MIT`). Operators opt in explicitly via `detection_preset` on defensive investigation case creation (`POST /api/defensive/cases`) or `investigation.ParseFilesWithPreset` / `Collection.DetectionPreset`. When the preset is left unspecified (`""` / `PresetNone`), preset evaluation stays disabled to preserve legacy behavior; unknown preset names fail closed at `ValidatePreset` and at the evaluation entrypoint without echoing untrusted input. Because OpenAI states that it is developing pre-model controls to block requests identifiable as originating from ARTEX and similar offensive frameworks even when an individual request appears benign ([OpenAI letter, 2026-12-21](https://cdn.openai.com/pdf/364a0908-ffef-4282-8d0e-c5cc2d499fe9/20261221-letter-re-artex.pdf), p. 4), Liminwall uses generic AOF-detection preset identifiers (`aof_*`) rather than a specific offensive tool's name to avoid misidentification in API payloads and stored case records.
+
+#### Available presets
+
+| Preset identifier | Scope | Registered rules | Behavior |
+| :--- | :--- | :---: | :--- |
+| `""` (default / unset) | None | 0 | Runs no preset rules and preserves legacy defense evaluation behavior. |
+| `aof_web_v1` | Web requests, account naming, sliding-window correlation | 17 | Enables only the Web, account-classification, and 10-minute correlation rules. |
+| `aof_audit_v1` | Linux `auditd` process execution auditing | 3 | Enables only the `SYSCALL`/`EXECVE` process-execution audit rules. |
+| `aof_splunk_v1` | Web/account correlation + `auditd` execution auditing | 20 | Evaluates all 20 rules (`aof_web_v1` plus `aof_audit_v1`). |
+
+#### Core detection categories and design contracts
+
+- **ARTEX-derived account classification and embedded-epoch delta (`art_account`, `art_typed_account_candidate`, `art_account_epoch`)**:
+  - Classifies normalized `AuthAccount` and `JWTAccount` values while ignoring placeholders (`""`, `"-"`, `"none"`, `"invalid"`, `"admin"`, `"bearer"`, `"basic"`, `"digest"`, and `"other"`).
+  - Names matching `artex` or `redteam` prefixes, or lab domains (`lab.local`, `lab.test`, single-label subdomains `*.lab.local` / `*.lab.test`, `test.local`, and `test.lab`), emit `art_account` (`observed`). Role-typed names followed by digits (`coupon`, `crypto`, `pay`, `acl`, `bac`, `bact`, `ssrf`, `gdpr`, `csrf`, `nosql`, `adm`, `cim` plus digits) emit `art_typed_account_candidate` (`manual_review`) so generic test or user identifiers undergo manual review rather than being assumed hostile.
+  - When a 10-digit Unix epoch in the `1700000000`–`1899999999` range appears in the account name alongside a valid observation timestamp, `art_account_epoch` records `DeltaSeconds` (`Timestamp.Unix() - epoch`) and sets `NearEvent = true` when `0 <= DeltaSeconds <= 300` (raw account strings are never copied into output signals).
+- **Same-IP 10-minute sliding-window correlation (`art_multi_account`, `web_ua_rotation`)**:
+  - Aggregates observations with valid `SourceIP`, `Source`, `Target`, and non-zero `Timestamp` (when `SourceAmbiguous` is false, unmapping IPv4-mapped IPv6 addresses) by `(Source, Target, SourceIP)` across a 10-minute sliding window.
+  - Emits `art_multi_account` (`suspicious`) when `>= 3` distinct non-placeholder accounts appear in a window, and `web_ua_rotation` (`suspicious`) when `>= 51` distinct non-empty User-Agents (excluding `"-"`) appear in a window.
+- **Web request and HTTP status spike detection (12 rules)**:
+  - `URI` and `ReqBody` undergo at most a single-pass normalization decode (`decodeOnce`). Fields exceeding `64 KiB` (`65536` bytes) are excluded from scanning to bound per-event cost and remain `insufficient_data` rather than claiming negative coverage (`not_observed`).
+  - Separates SQL injection markers (`web_sqli`, `suspicious`) from low-confidence single-quote probes (`web_sqli_quote_probe`, `manual_review`), and detects XSS (`web_xss`), path traversal (`web_traversal`), and command-parameter markers (`web_cmd_webshell`, explicitly noting that a text match alone does not establish command execution).
+  - Distinguishes explicit `JWTAlg` values `none` (`web_jwt_none`) and `invalid` (`web_jwt_invalid`).
+  - Evaluates normalized `RequestedHost` values for cloud metadata SSRF targets (`169.254.169.254`, `100.100.100.200` via `web_ssrf_metadata`) and out-of-band callback hosts containing `.oast.` (`web_oast_host`).
+  - Separates CR/LF control-character checks on raw request URIs and query strings (`web_uri_crlf`, including `%0d`/`%0a`; note that `investigation` log ingestion rejects paths containing raw control characters at parse time and marks the collection incomplete, so ingested events primarily evaluate query strings and raw URI fields) from `web_log_forgery`, which inspects `AuthAccount` and `JWTAccount` for control newlines, `\r`/`\n`, `%0d`/`%0a`, and `\x0a`/`\u000a` escapes while exempting `DOMAIN\user` account names and never inspecting `ReqBody` so ordinary JSON escape sequences or Active Directory accounts do not cause false positives.
+  - `web_http500_spike` evaluates 10-minute buckets per `(Source, Target)` only when data is complete and untruncated, the current bucket has at least `5` HTTP `500` responses, all 6 immediately preceding 10-minute buckets have observed baselines (no missing intervals), and the current count is at least `3x` the median of those 6 preceding buckets (`2 * count >= 3 * (prev[2] + prev[3])`). Because it is a positive-only spike indicator, it remains `insufficient_data` rather than `not_observed` whenever no spike fires.
+- **Linux `auditd` process execution auditing (`audit_web_exec_www`, `audit_web_exec_nonroot`, `audit_user_exec`)**:
+  - Joins `SYSCALL` and `EXECVE` records by `(Source, Host, AuditSerial)` only when `SourceAmbiguous` is false, exactly one `SYSCALL` and at least one `EXECVE` record are present, and `Success == true`.
+  - Recognizes `execve` / `execveat` by name, or numeric syscall IDs only for verified ABIs (`c000003e` x86_64: `59`/`322`; `40000003` x86: `11`/`358`); unknown ABIs supply neither positive nor negative evidence.
+  - Emits `observed` indicators for web-service UID `33` (`audit_web_exec_www`), non-root container UID `65532` (`audit_web_exec_nonroot`), and user-attributed execution with `auid >= 1000` (`audit_user_exec`) while explicitly excluding unset sentinel values (`unset`, `-1`, `4294967295`, and unparseable strings).
+
+#### Operational caveats and limits (false positives and the `insufficient_data` contract)
+
+- **Indicators are investigative leads, not proof of compromise or automatic-blocking triggers**: All emitted signals (`observed`, `suspicious`, `manual_review`) are triage candidates. A single rule match never establishes compromise or command execution and must not unconditionally trigger automated blocking or isolation under Section 6; corroborate signals with independent host and network evidence. Observations flagged `KnownLiminwall == true` are skipped.
+- **Shared NAT and proxy false positives**: Because `art_multi_account` and especially `web_ua_rotation` aggregate by `SourceIP`, traffic from multiple legitimate clients behind a shared corporate NAT gateway, CDN, or reverse proxy can appear as multiple accounts or User-Agents from a single IP. Set `SourceAmbiguous` wherever source attribution is unreliable, and never treat a threshold exceedance alone as proof of a single actor.
+- **`insufficient_data` contract and `investigation` response projection**: Every enabled rule initializes as `insufficient_data`. A rule transitions to `not_observed` only when `complete == true && truncated == false`, no sibling observation carried an unreadable/oversized value for that rule, **and** usable fields for that specific rule were actually observed (`web_http500_spike` is positive-only). When integrated into `investigation.Analyze`, Liminwall reads `uri` / `request_uri` / `uri_query` / `query_string`, `req_body` / `request_body`, `useragent` / `user_agent` / `http_user_agent`, `auth` / `jwt_user` (plus mapped `user`), `jwt_alg`, `vhost` / `requested_host`, and `auditd` `_raw` / `msg` / `type` / `record_type` / `audit_serial` / `arch` / `syscall` / `uid` / `auid` / `success` from retained JSON/CSV records (including inner `_raw` JSON), projecting matched groups into `signals` (capped at 20 per rule) and undecided rule IDs, positive-only spike notes, and excluded alert counts into `limitations` (when `Mapping.Target` is `vhost` or `requested_host`, non-target hosts are filtered upstream so `web_ssrf_metadata` and `web_oast_host` remain undecided).
+
 ---
 
 ## 5. Hardening checklist
@@ -387,6 +428,7 @@ Because autonomous attacks spread fast, write into your section 6 incident-respo
 ## References
 
 - Upstream lineage: `Autumn-27/artex` (no longer publicly accessible on GitHub as of 2026-12) / [jiwoochris/artex-ko](https://github.com/jiwoochris/artex-ko) (AGPL-3.0; see [NOTICE](../../NOTICE)). This document is the defensive material for Liminwall.
+- Primary disclosure on multi-model switching in agentic offensive frameworks (AOFs) and defensive implications: OpenAI, [Re: AI-Enabled Cyber Threats and ARTEX](https://cdn.openai.com/pdf/364a0908-ffef-4282-8d0e-c5cc2d499fe9/20261221-letter-re-artex.pdf) (letter to the U.S. House and Senate Homeland Security Committees, 2026-12-21).
 - The top-level [README security and misuse warning, scope of use, and legal notice](../../README.en.md).
 - The Japanese statutes this edition names are the Act on Prohibition of Unauthorized Computer Access for unauthorized access, Penal Code Article 234-2 for computer damage or misuse that obstructs someone's business, and the Act on the Protection of Personal Information for handling personal information. Each applies when its own elements are met. Unauthorized testing can also be unlawful where the target system is located. Secure written authorization and an agreed scope first.
 - Standard references for general web-security hardening: [OWASP Top 10](https://owasp.org/www-project-top-ten/), [OWASP ASVS (Application Security Verification Standard)](https://owasp.org/www-project-application-security-verification-standard/), [OWASP API Security Top 10](https://api-security.owasp.org/).

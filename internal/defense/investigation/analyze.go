@@ -10,6 +10,12 @@ import (
 	"github.com/Elysia20220909/liminwall/internal/core/locale"
 )
 
+// alert / 警報 are the edition's labels. 경보 stays so logs mapped with the
+// former Korean label still count as alerts.
+func isAlertKind(kind string) bool {
+	return kind == "alert" || kind == "警報" || kind == "경보"
+}
+
 // Analyze links every observation to selected evidence. Follow-on hypotheses
 // require domain-specific evidence and remain manual review in this version.
 func Analyze(plan Plan, scope Scope, c Collection) Analysis {
@@ -49,9 +55,7 @@ func Analyze(plan Plan, scope Scope, c Collection) Analysis {
 			continue
 		}
 		pathRefs = append(pathRefs, e.Ref)
-		// alert / 警報 are the edition's labels. 경보 stays so logs mapped with the
-		// former Korean label still count as alerts.
-		if e.EventKind == "alert" || e.EventKind == "警報" || e.EventKind == "경보" || e.SourceAmbiguous {
+		if isAlertKind(e.EventKind) || e.SourceAmbiguous {
 			continue
 		}
 		identity := ""
@@ -177,5 +181,5 @@ func Analyze(plan Plan, scope Scope, c Collection) Analysis {
 		a.NextSteps = append(a.NextSteps, locale.T("複数パスの流れが通常利用・承認済みの点検かどうかを、元のログと運用履歴で照合してください。"))
 	}
 	a.NextSteps = append(a.NextSteps, locale.T("仮説ごとの成立条件と、必要な追加ログを確認してください。"), locale.T("確認された行動に合った検知ルールを検討し、既存の防御検証で効果を確認してください。"))
-	return a
+	return applyLogDetectPreset(a, scope, c)
 }

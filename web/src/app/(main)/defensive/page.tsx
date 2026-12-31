@@ -26,6 +26,7 @@ import {
   defensiveAgentApi,
   defensiveApi,
 } from "@/lib/defensive-api";
+import { type DetectionPreset, detectionPresetPayload } from "@/lib/defensive-preset";
 import {
   DEFAULT_INVESTIGATION_MAPPING,
   type InvestigationMapping,
@@ -65,6 +66,7 @@ function DefensivePageContent() {
   const [busy, setBusy] = React.useState<"load" | "read" | "preview" | "create" | "record" | null>("load");
   const [newMode, setNewMode] = React.useState(params.get("new") === "1");
   const [sourceKind, setSourceKind] = React.useState<"file" | "splunk">("file");
+  const [detectionPreset, setDetectionPreset] = React.useState<DetectionPreset>("");
   const [sourceId, setSourceId] = React.useState("");
   const [sourcetypes, setSourcetypes] = React.useState("");
   const [title, setTitle] = React.useState("");
@@ -187,6 +189,7 @@ function DefensivePageContent() {
           : [],
       coverage_confirmed: sourceKind === "file" && coverageConfirmed,
       target_scope_confirmed: sourceKind === "file" && targetScopeConfirmed,
+      ...detectionPresetPayload(detectionPreset),
     };
   };
 
@@ -399,6 +402,11 @@ function DefensivePageContent() {
           hasCases={cases.length > 0}
           sourceKind={sourceKind}
           onChangeMode={changeMode}
+          detectionPreset={detectionPreset}
+          onChangeDetectionPreset={(next) => {
+            setDetectionPreset(next);
+            setPendingEvidence(true);
+          }}
           sourceId={sourceId}
           onSelectSource={selectSource}
           sources={sources}

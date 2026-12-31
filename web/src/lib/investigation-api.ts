@@ -1,4 +1,5 @@
 import { http } from "@/lib/api";
+import type { DetectionPreset } from "@/lib/defensive-preset";
 
 export interface InvestigationScope {
   target: string;
@@ -106,6 +107,7 @@ export interface InvestigationCollection {
     truncated: number;
   };
   query?: string;
+  detection_preset?: DetectionPreset;
 }
 
 export interface InvestigationAnalysis {
