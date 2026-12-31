@@ -62,4 +62,4 @@
 
 - **自動インストールは行いません：** Liminwall は新版のバイナリを自動でダウンロード・適用しません。更新の適用は管理者が明示的にワンクリック更新（`POST /api/update/apply`）を実行したときだけ行われます。
 - **更新確認の外部通信：** 管理画面を開くと `/api/update/check` が `api.github.com` の最新リリース情報を参照します（サーバー側で 30 分キャッシュ）。
-- **署名・SBOM・来歴の検証：** バイナリ配布物は `SHA256SUMS`（ZIP 5 種＋`sbom-go.json`・`sbom-web.cdx.json`）に対してオフライン秘密鍵の Ed25519（`SHA256SUMS.sig`）および耐量子 ML-DSA-87（`SHA256SUMS.mldsa87.sig`）の 2 重署名を必須とし、未署名・改ざんリリースを拒否します。公開リリース資産のビルド来歴は `gh attestation verify <asset> --repo Elysia20220909/liminwall` で検証できます（詳細は [RFC 0010](docs/rfcs/0010-supply-chain.md)）。
+- **署名・SBOM・来歴の検証：** バイナリ配布物は `SHA256SUMS`（ZIP 5 種＋`sbom-go.json`・`sbom-web.cdx.json`）に対してオフライン秘密鍵の耐量子 NIST FIPS 204 ML-DSA-87（`SHA256SUMS.mldsa87.sig`、コンテキスト `liminwall-release-v1`）単独署名を必須（fail-closed）とし、未署名・改ざんリリースを拒否します（従来の Ed25519 署名 `SHA256SUMS.sig` は 2026-12-30 米国政府 5 機関 PQC 声明に基づき廃止）。公開リリース資産のビルド来歴は `gh attestation verify <asset> --repo Elysia20220909/liminwall` で検証できます（詳細は [RFC 0008](docs/rfcs/0008-post-quantum.md)・[RFC 0010](docs/rfcs/0010-supply-chain.md)）。

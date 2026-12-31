@@ -1,8 +1,6 @@
 module github.com/Elysia20220909/liminwall
 
-go 1.26.10
-
-toolchain go1.26.12
+go 1.27.5
 
 require (
 	github.com/Autumn-27/norma v0.4.4

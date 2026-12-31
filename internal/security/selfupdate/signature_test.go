@@ -3,14 +3,12 @@ package selfupdate
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -20,15 +18,15 @@ import (
 
 const testSums = "0000000000000000000000000000000000000000000000000000000000000001  liminwall-1.2.3-linux-amd64.zip\n"
 
-// signedRelease は、SHA256SUMS と（sig が空でなければ）SHA256SUMS.sig を持つリリースと、
+// signedRelease は、SHA256SUMS と（pqSig が空でなければ）SHA256SUMS.mldsa87.sig を持つリリースと、
 // その中身を返す偽のクライアントを作る。GitHub には接続しない。
-func signedRelease(sums, sig string) (*Release, *http.Client) {
+func signedRelease(sums, pqSig string) (*Release, *http.Client) {
 	const base = "https://github.com/" + Repo + "/releases/download/v1.2.3/"
 	files := map[string]string{base + sumsAsset: sums}
 	rel := &Release{TagName: "v1.2.3", Assets: []Asset{{Name: sumsAsset, URL: base + sumsAsset}}}
-	if sig != "" {
-		files[base+sigAsset] = sig
-		rel.Assets = append(rel.Assets, Asset{Name: sigAsset, URL: base + sigAsset})
+	if pqSig != "" {
+		files[base+pqSigAsset] = pqSig
+		rel.Assets = append(rel.Assets, Asset{Name: pqSigAsset, URL: base + pqSigAsset})
 	}
 	client := &http.Client{Transport: rtFunc(func(r *http.Request) (*http.Response, error) {
 		body, ok := files[r.URL.String()]
@@ -41,31 +39,33 @@ func signedRelease(sums, sig string) (*Release, *http.Client) {
 	return rel, client
 }
 
-// trustTestKey は、このテストの間だけ、新しく作った鍵を配布物の署名鍵にする。
-func trustTestKey(t *testing.T) ed25519.PrivateKey {
+// trustTestKey は、このテストの間だけ、新しく作った ML-DSA-87 鍵を配布物の署名鍵にする。
+func trustTestKey(t *testing.T) (pubPEM, privPEM []byte) {
 	t.Helper()
-	pub, priv, err := ed25519.GenerateKey(nil)
+	pubPEM, privPEM, pubB64, err := GenerateReleasePQKey()
 	if err != nil {
 		t.Fatal(err)
 	}
-	prev := releaseKeys
 	prevPQ := releasePQKeys
-	releaseKeys = []string{base64.StdEncoding.EncodeToString(pub)}
-	releasePQKeys = nil
+	releasePQKeys = []string{pubB64}
 	t.Cleanup(func() {
-		releaseKeys = prev
 		releasePQKeys = prevPQ
 	})
-	return priv
+	return pubPEM, privPEM
 }
 
-func sign(priv ed25519.PrivateKey, msg string) string {
-	return base64.StdEncoding.EncodeToString(ed25519.Sign(priv, []byte(msg)))
+func signTestSums(t *testing.T, privPEM []byte, msg string) string {
+	t.Helper()
+	sig, err := SignReleaseSumsPQ(privPEM, []byte(msg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sig
 }
 
 func TestFetchSumsAcceptsSignedChecksums(t *testing.T) {
-	priv := trustTestKey(t)
-	rel, client := signedRelease(testSums, sign(priv, testSums)+"\n")
+	_, privPEM := trustTestKey(t)
+	rel, client := signedRelease(testSums, signTestSums(t, privPEM, testSums)+"\n")
 	sums, err := fetchSums(context.Background(), client, rel)
 	if err != nil {
 		t.Fatalf("a correctly signed SHA256SUMS must be accepted: %v", err)
@@ -76,16 +76,19 @@ func TestFetchSumsAcceptsSignedChecksums(t *testing.T) {
 }
 
 // 配布元を書き換えられる攻撃者は zip と SHA256SUMS を両方差し替えられる。
-// 署名が合わないかぎり、どの形でも更新を拒否する。
+// ML-DSA-87 署名が合わないかぎり、どの形でも更新を拒否する。
 func TestFetchSumsRejectsUnsignedOrTamperedChecksums(t *testing.T) {
-	priv := trustTestKey(t)
-	_, otherPriv, _ := ed25519.GenerateKey(nil)
+	_, privPEM := trustTestKey(t)
+	_, otherPrivPEM, _, err := GenerateReleasePQKey()
+	if err != nil {
+		t.Fatal(err)
+	}
 	tampered := strings.Replace(testSums, "1  liminwall", "2  liminwall", 1)
 
 	for name, c := range map[string]struct{ sums, sig string }{
 		"no signature asset":       {testSums, ""},
-		"checksums changed":        {tampered, sign(priv, testSums)},
-		"signed by another key":    {testSums, sign(otherPriv, testSums)},
+		"checksums changed":        {tampered, signTestSums(t, privPEM, testSums)},
+		"signed by another key":    {testSums, signTestSums(t, otherPrivPEM, testSums)},
 		"signature is not base64":  {testSums, "not a signature"},
 		"signature has wrong size": {testSums, base64.StdEncoding.EncodeToString([]byte("short"))},
 	} {
@@ -96,25 +99,13 @@ func TestFetchSumsRejectsUnsignedOrTamperedChecksums(t *testing.T) {
 	}
 }
 
-// 鍵を 1 本も埋め込んでいないビルドは、どの配布物も受け入れない。
+// 鍵を 1 本も埋め込んでいないビルドは、どの配布物も受け入れない（fail-closed）。
 func TestFetchSumsRejectsWhenNoKeyIsTrusted(t *testing.T) {
-	priv := trustTestKey(t)
-	releaseKeys = nil
-	rel, client := signedRelease(testSums, sign(priv, testSums))
+	_, privPEM := trustTestKey(t)
+	releasePQKeys = nil
+	rel, client := signedRelease(testSums, signTestSums(t, privPEM, testSums))
 	if _, err := fetchSums(context.Background(), client, rel); err == nil {
-		t.Error("with no trusted key, fetchSums accepted the checksums")
-	}
-}
-
-// 埋め込んだ公開鍵は、どれも Ed25519 の公開鍵として読める。
-func TestEmbeddedReleaseKeysAreValid(t *testing.T) {
-	if len(releaseKeys) == 0 {
-		t.Fatal("no release key is embedded; one-click update would refuse every release")
-	}
-	for _, k := range releaseKeys {
-		if raw, err := base64.StdEncoding.DecodeString(k); err != nil || len(raw) != ed25519.PublicKeySize {
-			t.Errorf("release key %q is not a base64 Ed25519 public key", k)
-		}
+		t.Error("with no trusted PQ key, fetchSums accepted the checksums")
 	}
 }
 
@@ -137,28 +128,9 @@ func TestEmbeddedReleasePQKeysAreValid(t *testing.T) {
 
 // Liminwall のリリース署名鍵は派生元の ARTEX 鍵と完全に分離されており、主鍵・予備鍵が重複しないこと。
 func TestEmbeddedReleaseKeysAreDedicatedToLiminwall(t *testing.T) {
-	legacyEd25519 := map[string]bool{
-		"8n2r3qcklqC3JXAPITW4M8WYSEfaLMMdUbfl1b/DlX8=": true,
-		"YqocfGSc1DbeapVcaco6GRjb6/uI4W3krCP52OKSArc=": true,
-	}
 	legacyPQSHA256 := map[string]bool{
 		"9a6b0dd956718ce4fc15db59504c64b22843ff7f3bd02798b38235f65a5f66a0": true,
 		"f4f29af1c2d1fd1161f62e09aad2bac704e35a659d16257d1fc2646dc6fd1119": true,
-	}
-
-	if len(releaseKeys) < 2 {
-		t.Fatalf("releaseKeys has %d entries, want at least 2 (primary + backup)", len(releaseKeys))
-	}
-	seenEd := make(map[string]bool, len(releaseKeys))
-	for i, k := range releaseKeys {
-		trimmed := strings.TrimSpace(k)
-		if legacyEd25519[trimmed] {
-			t.Errorf("releaseKeys[%d] reuses a legacy ARTEX Ed25519 public key", i)
-		}
-		if seenEd[trimmed] {
-			t.Errorf("releaseKeys[%d] duplicates another Ed25519 key", i)
-		}
-		seenEd[trimmed] = true
 	}
 
 	if len(releasePQKeys) < 2 {
@@ -182,61 +154,50 @@ func TestEmbeddedReleaseKeysAreDedicatedToLiminwall(t *testing.T) {
 	}
 }
 
-// scripts/release/sign-release.sh は openssl で署名する。その署名を、この検証が受け入れること。
-func TestOpenSSLSignatureVerifies(t *testing.T) {
-	if _, err := exec.LookPath("openssl"); err != nil {
-		t.Skip("openssl unavailable")
+// OpenSSL を使わずに、純正 Go ML-DSA-87 の署名・PEM 検証・fetchSums 検証が一貫して通ること。
+func TestPureMLDSA87SignatureVerifiesWithoutOpenSSL(t *testing.T) {
+	pubPEM, privPEM := trustTestKey(t)
+	sig := signTestSums(t, privPEM, testSums)
+	if err := VerifyReleaseSumsPQWithPEM(pubPEM, []byte(testSums), sig); err != nil {
+		t.Fatalf("VerifyReleaseSumsPQWithPEM failed: %v", err)
 	}
-	dir := t.TempDir()
-	key, sums := filepath.Join(dir, "key.pem"), filepath.Join(dir, "SHA256SUMS")
-	if err := os.WriteFile(sums, []byte(testSums), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	run := func(args ...string) []byte {
-		t.Helper()
-		out, err := exec.Command("openssl", args...).Output()
-		if err != nil {
-			t.Skipf("openssl %v: %v", args, err)
-		}
-		return out
-	}
-	run("genpkey", "-algorithm", "ed25519", "-out", key)
-	der := run("pkey", "-in", key, "-pubout", "-outform", "DER")
-	sig := run("pkeyutl", "-sign", "-rawin", "-inkey", key, "-in", sums)
-
-	prev := releaseKeys
-	prevPQ := releasePQKeys
-	// Ed25519 の公開鍵の DER は、末尾の 32 バイトが鍵そのものである。
-	releaseKeys = []string{base64.StdEncoding.EncodeToString(der[len(der)-ed25519.PublicKeySize:])}
-	releasePQKeys = nil
-	t.Cleanup(func() {
-		releaseKeys = prev
-		releasePQKeys = prevPQ
-	})
-
-	rel, client := signedRelease(testSums, base64.StdEncoding.EncodeToString(sig))
+	rel, client := signedRelease(testSums, sig)
 	if _, err := fetchSums(context.Background(), client, rel); err != nil {
-		t.Errorf("a signature made by openssl must verify: %v", err)
+		t.Errorf("fetchSums failed on pure ML-DSA-87 signature: %v", err)
 	}
 }
 
 // release.yml は下書きまでを作り（公開は署名の後）、main に無いコミットのタグを拒否する。
+// sign-release.sh は Ed25519（SHA256SUMS.sig / release.pem）を使わず、ML-DSA-87 のみで署名・公開する。
 func TestReleaseWorkflowDraftsAndRequiresMain(t *testing.T) {
 	workflow, err := os.ReadFile(filepath.Join("..", "..", "..", ".github", "workflows", "release.yml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, needle := range []string{"--draft", `git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD`} {
-		if !strings.Contains(string(workflow), needle) {
+	wf := string(workflow)
+	for _, needle := range []string{"--draft", `git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD`, pqSigAsset} {
+		if !strings.Contains(wf, needle) {
 			t.Errorf("release.yml に %q がありません", needle)
 		}
 	}
+	if strings.Contains(wf, "SHA256SUMS.sig") {
+		t.Error("release.yml に廃止された SHA256SUMS.sig への参照が残っています")
+	}
+
 	script, err := os.ReadFile(filepath.Join("..", "..", "..", "scripts", "release", "sign-release.sh"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(script), sigAsset) || !strings.Contains(string(script), pqSigAsset) || !strings.Contains(string(script), "--draft=false") {
-		t.Error("scripts/release/sign-release.sh がハイブリッド署名（Ed25519 + ML-DSA-87）を付けて公開する手順になっていません")
+	sh := string(script)
+	for _, required := range []string{pqSigAsset, "--draft=false", "pq sign", "pq verify"} {
+		if !strings.Contains(sh, required) {
+			t.Errorf("scripts/release/sign-release.sh に必須要素 %q がありません", required)
+		}
+	}
+	for _, forbidden := range []string{"SHA256SUMS.sig", "release.pem", "openssl", "LIMINWALL_RELEASE_KEY", "LIMINWALL_REQUIRE_PQ_SIGN"} {
+		if strings.Contains(sh, forbidden) {
+			t.Errorf("scripts/release/sign-release.sh に廃止された Ed25519 要素 %q が残っています", forbidden)
+		}
 	}
 }
 

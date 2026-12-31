@@ -1,7 +1,6 @@
 package selfupdate
 
 import (
-	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/pem"
@@ -13,13 +12,9 @@ import (
 	"github.com/Elysia20220909/liminwall/internal/core/locale"
 )
 
-// sigAsset は、SHA256SUMS に対する Ed25519 の署名（base64）である。
-// scripts/release/sign-release.sh が、管理者の手元の秘密鍵で作ってリリースに置く。
-const sigAsset = "SHA256SUMS.sig"
-
 // pqSigAsset は、SHA256SUMS に対する NIST FIPS 204 ML-DSA-87 の署名（base64）である（RFC 0008）。
-// releasePQKeys が 1 本以上設定されている場合、Ed25519 と ML-DSA-87 の両方が検証に合格しなければ
-// アップデートを受け入れない（ハイブリッド二重検証・fail-closed）。
+// 2026-12-30 の米国政府 PQC 移行方針に基づき Ed25519 は廃止され、ML-DSA-87 署名が単独で必須となる。
+// 検証に合格しなければアップデートを受け入れない（fail-closed）。
 const pqSigAsset = "SHA256SUMS.mldsa87.sig"
 
 // pqSigContext は FIPS 204 のドメイン分離コンテキスト文字列である。
@@ -45,23 +40,14 @@ func isMLDSA87PrivatePEM(typ string) bool {
 	return typ == pemTypeMLDSA87Private || typ == legacyKurogakiPEMTypeMLDSA87Private || typ == legacyPEMTypeMLDSA87Private
 }
 
-// releaseKeys は、配布物の署名を検証する公開鍵（base64 の Ed25519 公開鍵）である。
+// releasePQKeys は、配布物の耐量子署名を検証する公開鍵（base64 の ML-DSA-87 公開鍵）である（RFC 0008）。
 // どれか 1 本で検証できれば受け入れる。2 本目は、1 本目を失ったときの予備である。
 //
 // SHA256SUMS は zip と同じリリースに置かれるので、チェックサムの照合だけでは、
 // リリースを書き換えられる者（リポジトリの書き込み権限、乗っ取られたアカウント）が
-// 両方を差し替えるのを防げない。秘密鍵は GitHub に置かないので、署名はその外にある。
+// 両方を差し替えるのを防げない。秘密鍵は GitHub にもバイナリにも一切置かない。
 //
 // 設定で変えられないようにしてある。更新元（Repo）と同じ理由である。
-var releaseKeys = []string{
-	"2kfPrdX3ovY+BwhGSf1iiJjI8Ev8mcocC5ddaK1P4O8=",
-	"WwRj+XsKlZMkxVL7vNGV6I+Pqa/kck9nI9GFEz/Vxhw=",
-}
-
-// releasePQKeys は、配布物の耐量子署名を検証する公開鍵（base64 の ML-DSA-87 公開鍵）である（RFC 0008）。
-// 管理者がオフライン環境で `liminwall pq sign-keygen` を実行して生成した公開鍵（base64）をここに
-// ピン留めした時点から、SHA256SUMS.mldsa87.sig の検証が必須（Ed25519 との AND 条件）になる。
-// 秘密鍵は GitHub にもバイナリにも一切置かない。
 var releasePQKeys = []string{
 	// Primary ML-DSA-87 public key (FIPS 204, pinned per RFC 0008).
 	"0mV2aZqpcvEfJbAXGFPg3FsgUGlfzOrF1MLvyOT965KXFIgopDBRNGdgecLXTmPAcjqpHGjJ" +
@@ -163,26 +149,29 @@ var releasePQKeys = []string{
 		"M1PPft9FM/VJjvqZbpGmHerx5AFl52PGZcaiHjInD17qZg07Ql7FGGZ7HQ9YwcZhLnWWxtK+",
 }
 
-// verifySums は、sums が releaseKeys のどれかで署名されているかを確かめる。
-func verifySums(sums []byte, sigB64 string) error {
+type pqSigFormatError struct{}
+
+func (pqSigFormatError) Error() string {
+	return locale.T("耐量子署名（ML-DSA-87）の形式が正しくありません")
+}
+
+// verifyMLDSA87Signature verifies a base64-encoded FIPS 204 ML-DSA-87 signature
+// under pqSigContext against a parsed ML-DSA-87 public key.
+func verifyMLDSA87Signature(pub *mldsa87.PublicKey, sums []byte, sigB64 string) error {
 	sig, err := base64.StdEncoding.DecodeString(strings.TrimSpace(sigB64))
-	if err != nil || len(sig) != ed25519.SignatureSize {
-		return errors.New(locale.T("署名の形式が正しくありません"))
+	if err != nil || len(sig) != mldsa87.SignatureSize {
+		return pqSigFormatError{}
 	}
-	for _, k := range releaseKeys {
-		pub, err := base64.StdEncoding.DecodeString(k)
-		if err == nil && len(pub) == ed25519.PublicKeySize && ed25519.Verify(pub, sums, sig) {
-			return nil
-		}
+	if !mldsa87.Verify(pub, sums, pqSigContext, sig) {
+		return errors.New(locale.T("耐量子署名（ML-DSA-87）が一致しません(配布元が改ざんされた可能性があります)"))
 	}
-	return errors.New(locale.T("署名が一致しません(配布元が改ざんされた可能性があります)"))
+	return nil
 }
 
 // verifySumsPQ は、sums が releasePQKeys のいずれかの ML-DSA-87 鍵で署名されているかを確かめる（RFC 0008）。
 func verifySumsPQ(sums []byte, sigB64 string) error {
-	sig, err := base64.StdEncoding.DecodeString(strings.TrimSpace(sigB64))
-	if err != nil || len(sig) != mldsa87.SignatureSize {
-		return errors.New(locale.T("耐量子署名（ML-DSA-87）の形式が正しくありません"))
+	if len(releasePQKeys) == 0 {
+		return errors.New(locale.T("耐量子署名（ML-DSA-87）の公開鍵が設定されていないため、アップデートを拒否します"))
 	}
 	for _, k := range releasePQKeys {
 		rawPub, err := base64.StdEncoding.DecodeString(strings.TrimSpace(k))
@@ -193,16 +182,21 @@ func verifySumsPQ(sums []byte, sigB64 string) error {
 		if err := pub.UnmarshalBinary(rawPub); err != nil {
 			continue
 		}
-		if mldsa87.Verify(&pub, sums, pqSigContext, sig) {
+		err = verifyMLDSA87Signature(&pub, sums, sigB64)
+		if err == nil {
 			return nil
+		}
+		var fmtErr pqSigFormatError
+		if errors.As(err, &fmtErr) {
+			return err
 		}
 	}
 	return errors.New(locale.T("耐量子署名（ML-DSA-87）が一致しません(配布元が改ざんされた可能性があります)"))
 }
 
 // GenerateReleasePQKey creates a fresh offline FIPS 204 ML-DSA-87 keypair for
-// hybrid release signing, returning PEM-encoded public/private keys and the
-// base64 public key string suitable for pinning in releasePQKeys.
+// FIPS 204 ML-DSA-87 release signing, returning PEM-encoded public/private keys
+// and the base64 public key string suitable for pinning in releasePQKeys.
 func GenerateReleasePQKey() (pubPEM, privPEM []byte, pubBase64 string, err error) {
 	pub, priv, err := mldsa87.GenerateKey(rand.Reader)
 	if err != nil {
@@ -250,12 +244,5 @@ func VerifyReleaseSumsPQWithPEM(pubPEM, sums []byte, sigB64 string) error {
 	if err := pub.UnmarshalBinary(blk.Bytes); err != nil {
 		return err
 	}
-	sig, err := base64.StdEncoding.DecodeString(strings.TrimSpace(sigB64))
-	if err != nil || len(sig) != mldsa87.SignatureSize {
-		return errors.New(locale.T("耐量子署名（ML-DSA-87）の形式が正しくありません"))
-	}
-	if !mldsa87.Verify(&pub, sums, pqSigContext, sig) {
-		return errors.New(locale.T("耐量子署名（ML-DSA-87）が一致しません(配布元が改ざんされた可能性があります)"))
-	}
-	return nil
+	return verifyMLDSA87Signature(&pub, sums, sigB64)
 }

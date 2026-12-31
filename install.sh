@@ -130,7 +130,7 @@ JSON
   ok "config.json ファイルを作成しました"
 
   # go 環境の確認
-  command -v go >/dev/null 2>&1 || die "Go が見つかりません。先に Go (>=1.26) をインストールしてください: https://go.dev/dl/"
+  command -v go >/dev/null 2>&1 || die "Go が見つかりません。先に Go (>=1.27.5) をインストールしてください: https://go.dev/dl/"
   ok "Go: $(go version)"
 
   # フロントエンドを埋め込むには、node で静的成果物を作る

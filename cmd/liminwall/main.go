@@ -78,13 +78,14 @@ func main() {
 
 func run() int {
 	var (
-		addr      = flag.String("addr", defaultAddr, "HTTP listen address (use :8787 to serve other hosts)")
-		dataDir   = flag.String("data", filepath.Join(config.BaseDir(), "data"), "data directory for SQLite stores (default: data/ next to the executable)")
-		proxy     = flag.String("proxy", "127.0.0.1:8788", "traffic recording proxy address (empty to disable)")
-		tlsCert   = flag.String("tls-cert", "", "certificate file (PEM) to serve HTTPS; needs -tls-key (env: LIMINWALL_TLS_CERT)")
-		tlsKey    = flag.String("tls-key", "", "private key file (PEM) to serve HTTPS; needs -tls-cert (env: LIMINWALL_TLS_KEY)")
-		tlsAuto   = flag.Bool("tls-auto", false, "serve HTTPS with a self-signed certificate made on first start (env: LIMINWALL_TLS_AUTO=1)")
-		tlsPQOnly = flag.Bool("tls-pq-only", false, "require hybrid post-quantum TLS 1.3 key exchange (ML-KEM) for HTTPS clients (env: LIMINWALL_TLS_PQ_ONLY=1)")
+		addr        = flag.String("addr", defaultAddr, "HTTP listen address (use :8787 to serve other hosts)")
+		dataDir     = flag.String("data", filepath.Join(config.BaseDir(), "data"), "data directory for SQLite stores (default: data/ next to the executable)")
+		proxy       = flag.String("proxy", "127.0.0.1:8788", "traffic recording proxy address (empty to disable)")
+		tlsCert     = flag.String("tls-cert", "", "certificate file (PEM) to serve HTTPS; needs -tls-key (env: LIMINWALL_TLS_CERT)")
+		tlsKey      = flag.String("tls-key", "", "private key file (PEM) to serve HTTPS; needs -tls-cert (env: LIMINWALL_TLS_KEY)")
+		tlsAuto     = flag.Bool("tls-auto", false, "serve HTTPS with a self-signed certificate made on first start (env: LIMINWALL_TLS_AUTO=1)")
+		tlsPQOnly   = flag.Bool("tls-pq-only", false, "require ML-KEM key exchange for HTTPS clients (env: LIMINWALL_TLS_PQ_ONLY=1)")
+		tlsPQStrict = flag.Bool("tls-pq-strict", false, "require ML-KEM-1024 alone or with P-384 for HTTPS clients (implies -tls-pq-only, env: LIMINWALL_TLS_PQ_STRICT=1)")
 	)
 	flag.Parse()
 
@@ -101,9 +102,10 @@ func run() int {
 	}
 
 	pqOnly := *tlsPQOnly || os.Getenv("LIMINWALL_TLS_PQ_ONLY") == "1"
+	pqStrict := *tlsPQStrict || os.Getenv("LIMINWALL_TLS_PQ_STRICT") == "1"
 	// Refuse to start on a broken HTTPS setup before anything else runs: serving plain HTTP
 	// instead would expose the login token and the LLM API keys on the wire.
-	tlsConfig, err := listenTLSWithOptions(*tlsCert, *tlsKey, pqOnly)
+	tlsConfig, err := listenTLSWithPolicy(*tlsCert, *tlsKey, pqOnly, pqStrict)
 	if err != nil {
 		log.Printf("[config] %v", err)
 		return 1
@@ -246,10 +248,12 @@ func run() int {
 	}
 	scheme := "https"
 	if tlsConfig != nil {
-		if pqOnly {
-			log.Printf(locale.T("[config] HTTPS（TLS 1.3 · 耐量子ハイブリッド鍵交換必須: %v）で待ち受けます。証明書の SHA-256 フィンガープリント: %s"), server.PostQuantumCurveNames(), certFingerprint(tlsConfig))
+		if pqStrict {
+			log.Printf(locale.T("[config] HTTPS（TLS 1.3 · 厳格な耐量子鍵交換必須: %v）で待ち受けます。証明書の SHA-256 フィンガープリント: %s"), server.StrictPostQuantumCurveNames(), certFingerprint(tlsConfig))
+		} else if pqOnly {
+			log.Printf(locale.T("[config] HTTPS（TLS 1.3 · 耐量子鍵交換必須: %v）で待ち受けます。証明書の SHA-256 フィンガープリント: %s"), server.PostQuantumCurveNames(), certFingerprint(tlsConfig))
 		} else {
-			log.Printf(locale.T("[config] HTTPS（TLS 1.3 · 耐量子ハイブリッド鍵交換対応: %v）で待ち受けます。証明書の SHA-256 フィンガープリント: %s"), server.PostQuantumCurveNames(), certFingerprint(tlsConfig))
+			log.Printf(locale.T("[config] HTTPS（TLS 1.3 · Go 既定の鍵交換）で待ち受けます。証明書の SHA-256 フィンガープリント: %s"), certFingerprint(tlsConfig))
 		}
 	} else {
 		scheme = "http"

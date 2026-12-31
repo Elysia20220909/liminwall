@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -130,7 +131,7 @@ func Stage(ctx context.Context, c *http.Client, rel *Release, currentVersion str
 }
 
 // fetchSums 下载并解析 SHA256SUMS，返回 文件名 → 十六进制摘要。
-// 署名（SHA256SUMS.sig）を検証できない一覧は、中身を見る前に拒否する。
+// 耐量子署名（SHA256SUMS.mldsa87.sig）を検証できない一覧は、中身を見る前に拒否する。
 func fetchSums(ctx context.Context, c *http.Client, rel *Release) (map[string]string, error) {
 	asset, ok := rel.FindAsset(sumsAsset)
 	if !ok {
@@ -146,39 +147,24 @@ func fetchSums(ctx context.Context, c *http.Client, rel *Release) (map[string]st
 	if err != nil {
 		return nil, fmt.Errorf(locale.T("%s の読み取りに失敗しました: %w"), sumsAsset, err)
 	}
-	sigFile, ok := rel.FindAsset(sigAsset)
+	if len(releasePQKeys) == 0 {
+		return nil, errors.New(locale.T("耐量子署名（ML-DSA-87）の公開鍵が設定されていないため、アップデートを拒否します"))
+	}
+	pqSigFile, ok := rel.FindAsset(pqSigAsset)
 	if !ok {
-		return nil, fmt.Errorf(locale.T("このリリースに %s がなく、配布元を検証できないため、アップデートを拒否します"), sigAsset)
+		return nil, fmt.Errorf(locale.T("このリリースに %s がなく、耐量子署名を検証できないため、アップデートを拒否します"), pqSigAsset)
 	}
-	sigBody, err := get(ctx, c, sigFile.URL)
+	pqSigBody, err := get(ctx, c, pqSigFile.URL)
 	if err != nil {
-		return nil, fmt.Errorf(locale.T("%s のダウンロードに失敗しました: %w"), sigAsset, err)
+		return nil, fmt.Errorf(locale.T("%s のダウンロードに失敗しました: %w"), pqSigAsset, err)
 	}
-	defer sigBody.Close()
-	sig, err := io.ReadAll(io.LimitReader(sigBody, 4096))
+	defer pqSigBody.Close()
+	pqSig, err := io.ReadAll(io.LimitReader(pqSigBody, 16<<10))
 	if err != nil {
-		return nil, fmt.Errorf(locale.T("%s の読み取りに失敗しました: %w"), sigAsset, err)
+		return nil, fmt.Errorf(locale.T("%s の読み取りに失敗しました: %w"), pqSigAsset, err)
 	}
-	if err := verifySums(raw, string(sig)); err != nil {
-		return nil, fmt.Errorf(locale.T("%s の署名を検証できないため、アップデートを拒否します: %w"), sumsAsset, err)
-	}
-	if len(releasePQKeys) > 0 {
-		pqSigFile, ok := rel.FindAsset(pqSigAsset)
-		if !ok {
-			return nil, fmt.Errorf(locale.T("このリリースに %s がなく、耐量子署名を検証できないため、アップデートを拒否します"), pqSigAsset)
-		}
-		pqSigBody, err := get(ctx, c, pqSigFile.URL)
-		if err != nil {
-			return nil, fmt.Errorf(locale.T("%s のダウンロードに失敗しました: %w"), pqSigAsset, err)
-		}
-		defer pqSigBody.Close()
-		pqSig, err := io.ReadAll(io.LimitReader(pqSigBody, 16<<10))
-		if err != nil {
-			return nil, fmt.Errorf(locale.T("%s の読み取りに失敗しました: %w"), pqSigAsset, err)
-		}
-		if err := verifySumsPQ(raw, string(pqSig)); err != nil {
-			return nil, fmt.Errorf(locale.T("%s の耐量子署名を検証できないため、アップデートを拒否します: %w"), sumsAsset, err)
-		}
+	if err := verifySumsPQ(raw, string(pqSig)); err != nil {
+		return nil, fmt.Errorf(locale.T("%s の耐量子署名を検証できないため、アップデートを拒否します: %w"), sumsAsset, err)
 	}
 	out := parseSums(string(raw))
 	if len(out) == 0 {

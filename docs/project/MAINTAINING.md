@@ -216,7 +216,7 @@ detections/tests/indicators/run.sh   # Docker で隔離実行。RESULT: PASS な
 ```bash
 docker run --rm -v "$PWD":/src -w /src \
   -v liminwall-gomod:/go/pkg/mod -v liminwall-gocache:/root/.cache/go-build \
-  golang:1.26 sh -c 'pkgs=$(./scripts/ci/go-packages.sh) && go build $pkgs && go vet $pkgs && go test -count=1 $pkgs'
+  golang:1.27.5 sh -c 'pkgs=$(./scripts/ci/go-packages.sh) && go build $pkgs && go vet $pkgs && go test -count=1 $pkgs'
 ```
 
 環境変数を付けない `go test` は日本語で動きます。`LIMINWALL_LOCALE=ko` を付けても日本語のままです。
@@ -359,7 +359,7 @@ git push origin v0.3.15
 linux/amd64 バイナリには `liminwall -h` のスモークテストを回します。
 
 最後に、**下書き**の GitHub Release をこのリポジトリに作り、すべての zip・`sbom-go.json`・`sbom-web.cdx.json` と `SHA256SUMS` を添付します。
-管理者が手元で `scripts/release/sign-release.sh` を実行すると、署名（`SHA256SUMS.sig` / `SHA256SUMS.mldsa87.sig`）が付いて公開されます
+管理者が手元で `scripts/release/sign-release.sh` を実行すると、耐量子 ML-DSA-87 署名（`SHA256SUMS.mldsa87.sig`）が付いて公開されます
 （[手順](../guides/release.md#バイナリーのリリースと署名)）。画面のワンクリックアップデートは
 `GET /repos/Elysia20220909/liminwall/releases/latest` を見るため、下書きやプリリリースだけだと
 「まだ正式なリリースがありません」になります。リポジトリが非公開のあいだも同じです。
@@ -402,7 +402,7 @@ docker run --rm -v "$PWD":/app -w /app \
   -e LIMINWALL_SKIP_FRONTEND=1 -e LIMINWALL_SKIP_NPM_CI=1 \
   -e LIMINWALL_COMPRESS=0 -e LIMINWALL_PACKAGE=1 -e LIMINWALL_PACKAGE_DIR=dist \
   -e LIMINWALL_BUILD_VERSION=v0.0.0-local \
-  golang:1.26 bash -c 'apt-get update && apt-get install -y zip && ./scripts/release/build.sh --target linux/amd64'
+  golang:1.27.5 bash -c 'apt-get update && apt-get install -y zip && ./scripts/release/build.sh --target linux/amd64'
 # 4) 成果物の確認: dist/liminwall-linux-amd64/liminwall · dist/*.zip · dist/SHA256SUMS
 ```
 

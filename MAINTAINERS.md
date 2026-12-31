@@ -16,7 +16,7 @@
 1. **防御中心と安全境界の維持**: 既定のビルドは常に防御専用（Defense-Only、RFC 0003）とし、攻撃シミュレーション経路を既定有効化しません。
 2. **Pull Request とテストゲート**:
    - すべての変更は `main` への直接コミットではなく Pull Request と CI ゲート（`ci.yml`, `ci-go.yml`, `ci-web.yml`, `detections.yml`, `runner-isolation.yml`）を通過させます。
-   - コミットとリリースタグ（`v*`）は登録済みの OpenPGP 鍵およびオフライン ML-DSA-87 署名鍵（`.github/release-signers.asc`）で署名・検証します。
+   - リリースタグ（`v*`）は `.github/release-signers.asc`（OpenPGP）または `.github/release-signers`（OpenSSH `ecdsa-sha2-nistp384`）で検証し、リリース資産の `SHA256SUMS` はオフライン NIST FIPS 204 ML-DSA-87 署名鍵（`SHA256SUMS.mldsa87.sig`）単独で署名・検証します。
 3. **依存関係と脆弱性対応**:
    - Dependabot の自動 PR を定期的に審査し、CVE・供給網・Go ツールチェーンピン留め検査（`scripts/tests/test_supply_chain.py`）に合格することを確認して取り込みます。
    - 脆弱性報告の手順は [`SECURITY.md`](SECURITY.md) に従います。

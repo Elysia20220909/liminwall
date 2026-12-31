@@ -129,7 +129,7 @@ update_docker(){
 
 # ── ② ローカルコンパイル更新 ──────────────────────────────
 update_local(){
-  command -v go >/dev/null 2>&1 || die "Go が見つかりません（>=1.26）: https://go.dev/dl/"
+  command -v go >/dev/null 2>&1 || die "Go が見つかりません（>=1.27.5）: https://go.dev/dl/"
   [ -f config.json ] || warn "config.json が見つかりません。初回デプロイなら ./install.sh を使ってください"
   ok "Go: $(go version)"
 

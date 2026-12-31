@@ -2,36 +2,26 @@ package selfupdate
 
 import (
 	"context"
-	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/cloudflare/circl/sign/mldsa/mldsa87"
 )
 
-func TestHybridReleaseSignatureMLDSA87(t *testing.T) {
-	prevEd := releaseKeys
+func TestReleaseSignatureMLDSA87(t *testing.T) {
 	prevPQ := releasePQKeys
 	t.Cleanup(func() {
-		releaseKeys = prevEd
 		releasePQKeys = prevPQ
 	})
 
-	// Generate two Ed25519 + two ML-DSA-87 keypairs (primary + backup rotation).
-	edPub1, edPriv1, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	edPub2, _, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// Generate two ML-DSA-87 keypairs (primary + backup rotation) plus an untrusted key.
 	pqPubPEM1, pqPrivPEM1, pqPubB64_1, err := GenerateReleasePQKey()
 	if err != nil {
 		t.Fatal(err)
@@ -45,17 +35,12 @@ func TestHybridReleaseSignatureMLDSA87(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	releaseKeys = []string{
-		base64.StdEncoding.EncodeToString(edPub1),
-		base64.StdEncoding.EncodeToString(edPub2),
-	}
 	releasePQKeys = []string{pqPubB64_1, pqPubB64_2}
 
 	payload := []byte("liminwall-binary-payload-v1")
 	sum := sha256.Sum256(payload)
 	sums := []byte(hex.EncodeToString(sum[:]) + "  liminwall-1.2.3-linux-amd64.zip\n")
 
-	edSig := base64.StdEncoding.EncodeToString(ed25519.Sign(edPriv1, sums))
 	pqSig1, err := SignReleaseSumsPQ(pqPrivPEM1, sums)
 	if err != nil {
 		t.Fatalf("SignReleaseSumsPQ(1): %v", err)
@@ -115,7 +100,7 @@ func TestHybridReleaseSignatureMLDSA87(t *testing.T) {
 		t.Fatal("verifySumsPQ accepted signature with mismatched FIPS 204 domain context")
 	}
 
-	// E2E fetchSums hybrid enforcement tests.
+	// E2E fetchSums ML-DSA-87 enforcement tests.
 	const base = "https://github.com/Elysia20220909/liminwall/releases/download/v1.2.3/"
 	makeClient := func(files map[string]string) *http.Client {
 		return &http.Client{Transport: fetchSumsPBTRT(func(req *http.Request) (*http.Response, error) {
@@ -132,55 +117,139 @@ func TestHybridReleaseSignatureMLDSA87(t *testing.T) {
 		})}
 	}
 
-	// 1) Both valid Ed25519 + ML-DSA-87 -> accepted.
-	relBoth := &Release{
+	// 1) Valid ML-DSA-87 -> accepted (including trailing whitespace).
+	relPQ := &Release{
 		TagName: "v1.2.3",
 		Assets: []Asset{
 			{Name: sumsAsset, URL: base + sumsAsset},
-			{Name: sigAsset, URL: base + sigAsset},
 			{Name: pqSigAsset, URL: base + pqSigAsset},
 		},
 	}
 	got, err := fetchSums(context.Background(), makeClient(map[string]string{
 		base + sumsAsset:  string(sums),
-		base + sigAsset:   edSig,
-		base + pqSigAsset: pqSig1,
-	}), relBoth)
+		base + pqSigAsset: " " + pqSig1 + "\n",
+	}), relPQ)
 	if err != nil || got["liminwall-1.2.3-linux-amd64.zip"] != hex.EncodeToString(sum[:]) {
-		t.Fatalf("fetchSums hybrid valid failed: got=%v err=%v", got, err)
+		t.Fatalf("fetchSums ML-DSA-87 valid failed: got=%v err=%v", got, err)
 	}
 
-	// 2) Valid Ed25519 but MISSING ML-DSA-87 asset while releasePQKeys is pinned -> REJECTED.
+	// 2) MISSING ML-DSA-87 asset -> REJECTED.
 	relNoPQ := &Release{
 		TagName: "v1.2.3",
 		Assets: []Asset{
 			{Name: sumsAsset, URL: base + sumsAsset},
-			{Name: sigAsset, URL: base + sigAsset},
 		},
 	}
 	if _, err := fetchSums(context.Background(), makeClient(map[string]string{
 		base + sumsAsset: string(sums),
-		base + sigAsset:  edSig,
 	}), relNoPQ); err == nil {
-		t.Fatal("fetchSums accepted release missing ML-DSA-87 signature while releasePQKeys is pinned")
+		t.Fatal("fetchSums accepted release missing ML-DSA-87 signature")
 	}
 
-	// 3) Valid Ed25519 + INVALID ML-DSA-87 -> REJECTED.
+	// 3) INVALID ML-DSA-87 -> REJECTED.
 	if _, err := fetchSums(context.Background(), makeClient(map[string]string{
 		base + sumsAsset:  string(sums),
-		base + sigAsset:   edSig,
 		base + pqSigAsset: wrongPQSig,
-	}), relBoth); err == nil {
-		t.Fatal("fetchSums accepted valid Ed25519 with invalid ML-DSA-87 signature")
+	}), relPQ); err == nil {
+		t.Fatal("fetchSums accepted invalid ML-DSA-87 signature")
 	}
 
-	// 4) INVALID Ed25519 + valid ML-DSA-87 -> REJECTED (true AND hybrid!).
-	badEdSig := base64.StdEncoding.EncodeToString(make([]byte, ed25519.SignatureSize))
+	// 4) Empty releasePQKeys -> REJECTED even with a valid signature.
+	releasePQKeys = nil
 	if _, err := fetchSums(context.Background(), makeClient(map[string]string{
 		base + sumsAsset:  string(sums),
-		base + sigAsset:   badEdSig,
 		base + pqSigAsset: pqSig1,
-	}), relBoth); err == nil {
-		t.Fatal("fetchSums accepted invalid Ed25519 even when ML-DSA-87 was valid")
+	}), relPQ); err == nil {
+		t.Fatal("fetchSums accepted release when releasePQKeys is empty")
+	}
+}
+
+func TestFetchSumsMLDSA87OnlyMandatoryAndNoEd25519Fallback(t *testing.T) {
+	prevPQ := releasePQKeys
+	t.Cleanup(func() { releasePQKeys = prevPQ })
+
+	_, pqPrivPEM, pqPubB64, err := GenerateReleasePQKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	releasePQKeys = []string{pqPubB64}
+
+	payload := []byte("liminwall-binary-payload-mldsa87-only")
+	sum := sha256.Sum256(payload)
+	sums := []byte(hex.EncodeToString(sum[:]) + "  liminwall-1.2.3-linux-amd64.zip\n")
+	pqSig, err := SignReleaseSumsPQ(pqPrivPEM, sums)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const base = "https://github.com/" + Repo + "/releases/download/v1.2.3/"
+	makeClient := func(files map[string]string) *http.Client {
+		return &http.Client{Transport: fetchSumsPBTRT(func(req *http.Request) (*http.Response, error) {
+			body, ok := files[req.URL.String()]
+			code := http.StatusOK
+			if !ok {
+				code = http.StatusNotFound
+			}
+			return &http.Response{
+				StatusCode: code,
+				Body:       io.NopCloser(strings.NewReader(body)),
+				Header:     make(http.Header),
+			}, nil
+		})}
+	}
+
+	// 1) ML-DSA-87 only (without legacy SHA256SUMS.sig) MUST be accepted.
+	relPQOnly := &Release{
+		TagName: "v1.2.3",
+		Assets: []Asset{
+			{Name: sumsAsset, URL: base + sumsAsset},
+			{Name: pqSigAsset, URL: base + pqSigAsset},
+		},
+	}
+	got, err := fetchSums(context.Background(), makeClient(map[string]string{
+		base + sumsAsset:  string(sums),
+		base + pqSigAsset: pqSig,
+	}), relPQOnly)
+	if err != nil || got["liminwall-1.2.3-linux-amd64.zip"] != hex.EncodeToString(sum[:]) {
+		t.Fatalf("fetchSums must accept valid ML-DSA-87 without legacy SHA256SUMS.sig: got=%v err=%v", got, err)
+	}
+
+	// 2) Legacy SHA256SUMS.sig only (without SHA256SUMS.mldsa87.sig) MUST be rejected.
+	relLegacyOnly := &Release{
+		TagName: "v1.2.3",
+		Assets: []Asset{
+			{Name: sumsAsset, URL: base + sumsAsset},
+			{Name: "SHA256SUMS.sig", URL: base + "SHA256SUMS.sig"},
+		},
+	}
+	if _, err := fetchSums(context.Background(), makeClient(map[string]string{
+		base + sumsAsset:        string(sums),
+		base + "SHA256SUMS.sig": "dummy-legacy-sig",
+	}), relLegacyOnly); err == nil {
+		t.Fatal("fetchSums accepted legacy SHA256SUMS.sig without SHA256SUMS.mldsa87.sig")
+	}
+
+	// 3) Empty releasePQKeys MUST fail closed even if SHA256SUMS.mldsa87.sig is present.
+	releasePQKeys = nil
+	if _, err := fetchSums(context.Background(), makeClient(map[string]string{
+		base + sumsAsset:  string(sums),
+		base + pqSigAsset: pqSig,
+	}), relPQOnly); err == nil {
+		t.Fatal("fetchSums accepted release when releasePQKeys is empty")
+	}
+}
+
+func TestSelfupdateSourceDeprecatesEd25519(t *testing.T) {
+	for _, name := range []string{"signature.go", "stage.go"} {
+		data, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		src := string(data)
+		for _, forbidden := range []string{"crypto/ed25519", "SHA256SUMS.sig", "sigAsset", "releaseKeys", "verifySums("} {
+			if strings.Contains(src, forbidden) {
+				t.Errorf("%s must not contain deprecated Ed25519 artifact/symbol %q", name, forbidden)
+			}
+		}
 	}
 }

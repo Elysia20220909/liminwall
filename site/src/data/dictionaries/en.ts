@@ -256,7 +256,7 @@ export const en: SiteDictionary = {
     sec04Index: "04 // PQC & SUPPLY CHAIN",
     sec04Title: "Post-Quantum Cryptography & Supply Chain",
     sec04Rfc: "RFC 0008 · 0010",
-    sec04Invariant: "NIST_CAT_5 · DUAL_SIG_FAIL_CLOSED",
+    sec04Invariant: "NIST_CAT_5 · MLDSA87_FAIL_CLOSED",
     sec04Lead:
       "To mitigate both Shor's algorithm (Harvest Now, Decrypt Later) and Grover's symmetric/hash security halving, Liminwall upgrades six layers across transport, at-rest secrets, session tokens, release signing, offline evidence archives, and CI provenance.",
     pqcQkdNote:
@@ -474,7 +474,7 @@ export const en: SiteDictionary = {
           "internal/security/pqarchive/",
         ],
         httpBehavior:
-          "Permanent task quarantine + runner PGID SIGKILL + automatic HPKE (LIMWPQ01) evidence archive",
+          "Permanent task quarantine + runner PGID SIGKILL + automatic HPKE (pqarchive) evidence archive",
         persistence:
           "Preserves quarantine state, audit chain, and offline post-quantum encrypted evidence",
         recoveryGate: "Contained to the offending task; operator intervention required",
@@ -629,21 +629,21 @@ export const en: SiteDictionary = {
         id: "tls",
         index: "01",
         shortLabel: "01 TLS",
-        layerName: "Hybrid PQ TLS Key Exchange (Go 1.26)",
-        classical: "X25519 / P-256 classical key exchange only",
+        layerName: "PQ TLS Key Exchange (Go 1.27.5) & ECDSA P-384 Auto Certs",
+        classical: "X25519 / P-256 classical key exchange + ECDSA P-256 self-signed cert",
         pqcUpgrade:
-          "X25519MLKEM768 / SecP256r1MLKEM768 / SecP384r1MLKEM1024 + strict opt-in (-tls-pq-only / LIMINWALL_TLS_PQ_ONLY=1)",
+          "X25519MLKEM768 / SecP256r1MLKEM768 / SecP384r1MLKEM1024 / pure MLKEM1024 + -tls-pq-only / -tls-pq-strict + ECDSA P-384 auto cert",
         threatAddressed:
           "Shor's algorithm against ECDHE and Harvest Now, Decrypt Later (HNDL) interception",
         compatibility:
-          "Defaults preserve fallback; strict mode checks negotiated CurveID in VerifyConnection and rejects classical-only clients fail-closed",
+          "Defaults preserve fallback; -tls-pq-only requires any of the 4 PQ groups (browser-compatible); -tls-pq-strict permits only SecP384r1MLKEM1024 or pure MLKEM1024 (no <384-bit ECC)",
         sourcePaths: [
           "cmd/liminwall/listen.go",
           "internal/core/server/tls_pq.go",
           "internal/core/server/tls_policy_test.go",
         ],
         verificationNote:
-          "Repository-wide tests forbid CurvePreferences, tlsmlkem, or tlssecpmlkem downgrades",
+          "AST tests forbid CurvePreferences, tlsmlkem, tlssecpmlkem, tlskex, or tlsdemote256ecc downgrades outside the strict policy helper, and verify P-384 auto certs plus all 4 PQ groups",
       },
       {
         id: "secretbox",
@@ -680,21 +680,21 @@ export const en: SiteDictionary = {
       {
         id: "release",
         index: "04",
-        shortLabel: "04 Dual Sig",
-        layerName: "Hybrid Dual-Signed Releases",
-        classical: "Ed25519 (SHA256SUMS.sig) alone",
+        shortLabel: "04 ML-DSA-87",
+        layerName: "ML-DSA-87 Post-Quantum Release Signing",
+        classical: "Ed25519 (SHA256SUMS.sig) signature",
         pqcUpgrade:
-          'Dual Ed25519 + NIST FIPS 204 ML-DSA-87 (SHA256SUMS.mldsa87.sig, context "liminwall-release-v1") required fail-closed',
+          'Mandatory NIST FIPS 204 ML-DSA-87 (SHA256SUMS.mldsa87.sig, context "liminwall-release-v1") fail-closed signature (Ed25519 removed)',
         threatAddressed:
-          "Future quantum forgery of Ed25519 signatures and release binary tampering",
+          "Future quantum forgery of classical elliptic-curve signatures and release binary tampering",
         compatibility:
-          "ML-DSA-87 public key pinning is enabled; missing or invalid signature on either algorithm aborts staging",
+          "ML-DSA-87 public keys (primary + rotation backup) are pinned; missing or invalid signature aborts staging fail-closed",
         sourcePaths: [
           "internal/security/selfupdate/signature.go",
           "scripts/release/sign-release.sh",
         ],
         verificationNote:
-          "End-to-end FetchLatest + Stage round-trip verified against the public v0.1.0 release on 2026-12-10 (those assets have since been withdrawn)",
+          "End-to-end FetchLatest + Stage round-trip verified on v0.1.0 on 2026-12-10 (those assets have since been withdrawn); migrated to ML-DSA-87-only on 2026-12-31 per the 5-agency PQC statement",
       },
       {
         id: "pqarchive",
@@ -703,17 +703,18 @@ export const en: SiteDictionary = {
         layerName: "Offline Evidence Encryption (RFC 9180 HPKE)",
         classical: "Plaintext .tar.zst task archives",
         pqcUpgrade:
-          "Go 1.26 crypto/hpke streaming hybrid encryption (MLKEM1024-P384 / MLKEM768-X25519 + AES-256-GCM, header LIMWPQ01)",
+          "Go 1.27.5 crypto/hpke streaming encryption (mlkem1024-p384 [default] / pure mlkem1024 + AES-256-GCM, header KUROPQ01 / decrypt compat LIMWPQ01)",
         threatAddressed:
           "Harvest Now, Decrypt Later attacks on long-lived offline forensic archives",
         compatibility:
-          "Available via liminwall pq CLI, POST /api/task-archives/{id}/export-pq, and automatic BLACK ICE evidence sealing",
+          "Available via liminwall pq CLI, POST /api/task-archives/{id}/export-pq, and automatic BLACK ICE evidence sealing; legacy mlkem768-x25519 is rejected for new keygen/encryption while preserving decrypt compatibility",
         sourcePaths: [
           "internal/security/pqarchive/",
           "cmd/liminwall/pq.go",
           "internal/core/server/pq_archive.go",
         ],
-        verificationNote: "Domain-separated LIMWPQ01 format with 1-byte tamper rejection tests",
+        verificationNote:
+          "Header-authenticated format (KUROPQ01 / LIMWPQ01 decrypt compat) with 1-byte tamper rejection tests",
       },
       {
         id: "supply",
@@ -947,8 +948,9 @@ export const en: SiteDictionary = {
         category: "crypto",
         status: "Implemented",
         summary:
-          "Adopts Go 1.26 hybrid PQ TLS, secretbox enc:v2: (HKDF-SHA3-512), HS512 JWTs, dual Ed25519 + ML-DSA-87 release signing, and HPKE pqarchive.",
-        invariant: "Pinned ML-DSA-87 verification is enforced fail-closed alongside Ed25519",
+          "Adopts Go 1.27.5 PQ TLS (MLKEM1024, -tls-pq-strict, ECDSA P-384 auto certs), secretbox enc:v2: (HKDF-SHA3-512), HS512 JWTs, ML-DSA-87-only release signing, and HPKE pqarchive (mlkem1024-p384 / pure mlkem1024).",
+        invariant:
+          "Mandatory ML-DSA-87 release verification fails closed; new mlkem768-x25519 encryption is rejected",
         packages: [
           "internal/core/server/tls_pq.go",
           "internal/security/pqarchive/",

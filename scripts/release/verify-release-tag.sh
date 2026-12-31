@@ -42,8 +42,12 @@ if [ "$has_ssh_signers" -eq 0 ] && [ "$has_pgp_signers" -eq 0 ]; then
 fi
 
 # 1. Try OpenSSH signed tag verification when allowed_signers has active entries.
-if [ "$has_ssh_signers" -eq 1 ]; then
-  if git -c gpg.format=ssh -c "gpg.ssh.allowedSignersFile=$signers" verify-tag "$tag" >/dev/null 2>&1; then
+# Require an actual SSH signature block and neutralize gpg.program so Git cannot
+# silently fall back to OpenPGP verification against an ambient GNUPGHOME.
+if [ "$has_ssh_signers" -eq 1 ] && [ "$(git cat-file -t "$tag" 2>/dev/null || true)" = "tag" ]; then
+  tag_body=$(git cat-file tag "$tag" 2>/dev/null || true)
+  if printf '%s\n' "$tag_body" | grep -qx -- '-----BEGIN SSH SIGNATURE-----' \
+    && git -c gpg.format=ssh -c "gpg.ssh.allowedSignersFile=$signers" -c "gpg.program=false" verify-tag "$tag" >/dev/null 2>&1; then
     printf 'Verified OpenSSH signature on tag %s against %s.\n' "$tag" "$signers"
     exit 0
   fi
@@ -59,20 +63,23 @@ cleanup() {
 }
 trap cleanup EXIT
 
-if [ "$has_pgp_signers" -eq 1 ]; then
-  if ! command -v gpg >/dev/null 2>&1; then
-    printf 'OpenPGP signers are configured in %s, but gpg is unavailable on PATH.\n' "$pgp_signers" >&2
-    exit 1
-  fi
-  tmp_gpg=$(mktemp -d "${TMPDIR:-/tmp}/liminwall-gpg-verify.XXXXXX")
-  chmod 700 "$tmp_gpg"
-  GNUPGHOME="$tmp_gpg" gpg --batch --quiet --import "$pgp_signers" >/dev/null 2>&1
-  if MSYS2_ENV_CONV_EXCL=GNUPGHOME GNUPGHOME="$tmp_gpg" git -c gpg.format=openpgp -c gpg.program=gpg verify-tag --raw "$tag" 2>"$tmp_gpg/raw.out" \
-    && grep -q '^\[GNUPG:\] GOODSIG ' "$tmp_gpg/raw.out" \
-    && grep -q '^\[GNUPG:\] VALIDSIG ' "$tmp_gpg/raw.out" \
-    && ! grep -Eq '^\[GNUPG:\] (EXPSIG|EXPKEYSIG|REVKEYSIG) ' "$tmp_gpg/raw.out"; then
-    printf 'Verified OpenPGP signature on tag %s against %s.\n' "$tag" "$pgp_signers"
-    exit 0
+if [ "$has_pgp_signers" -eq 1 ] && [ "$(git cat-file -t "$tag" 2>/dev/null || true)" = "tag" ]; then
+  tag_body=${tag_body:-$(git cat-file tag "$tag" 2>/dev/null || true)}
+  if printf '%s\n' "$tag_body" | grep -qx -- '-----BEGIN PGP SIGNATURE-----'; then
+    if ! command -v gpg >/dev/null 2>&1; then
+      printf 'OpenPGP signers are configured in %s, but gpg is unavailable on PATH.\n' "$pgp_signers" >&2
+      exit 1
+    fi
+    tmp_gpg=$(mktemp -d "${TMPDIR:-/tmp}/liminwall-gpg-verify.XXXXXX")
+    chmod 700 "$tmp_gpg"
+    GNUPGHOME="$tmp_gpg" gpg --batch --quiet --import "$pgp_signers" >/dev/null 2>&1
+    if MSYS2_ENV_CONV_EXCL=GNUPGHOME GNUPGHOME="$tmp_gpg" git -c gpg.format=openpgp -c gpg.program=gpg verify-tag --raw "$tag" 2>"$tmp_gpg/raw.out" \
+      && grep -q '^\[GNUPG:\] GOODSIG ' "$tmp_gpg/raw.out" \
+      && grep -q '^\[GNUPG:\] VALIDSIG ' "$tmp_gpg/raw.out" \
+      && ! grep -Eq '^\[GNUPG:\] (EXPSIG|EXPKEYSIG|REVKEYSIG) ' "$tmp_gpg/raw.out"; then
+      printf 'Verified OpenPGP signature on tag %s against %s.\n' "$tag" "$pgp_signers"
+      exit 0
+    fi
   fi
 fi
 

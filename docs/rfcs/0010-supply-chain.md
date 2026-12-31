@@ -14,11 +14,11 @@ Liminwall のリリース配布物およびビルド経路における供給網�
    - `build.sh` と `update.sh` の `npm ci` に `--ignore-scripts` を付与し、依存パッケージの postinstall スクリプト実行を遮断します。
    - `.github/workflows/release.yml`（`contents: write` 権限）では `setup-go`（`cache: false`）および `setup-node` のキャッシュを完全に無効化し、PR 側のキャッシュ汚染がリリースジョブへ混入する経路を閉じます。
    - 全ワークフローの `uses:` を 40 桁コミット SHA 固定とし、`scripts/tests/test_supply_chain.py` で機械的に検証します。
-3. **SBOM 生成と 2 段階オフライン署名による保護（案 A）：**
+3. **SBOM 生成とオフライン ML-DSA-87 署名による保護（案 A）：**
    - `release.yml` でフロントエンド CycloneDX SBOM（`sbom-web.cdx.json`、`npm sbom --sbom-format=cyclonedx --omit=dev`）および Go モジュール依存一覧（`sbom-go.json`、`go list -m -json all`）を標準ツールのみで生成し、5 プラットフォームの ZIP と共に `SHA256SUMS` に収めます。
-   - オフライン鍵による `scripts/release/sign-release.sh` の Ed25519（`SHA256SUMS.sig`）＋ ML-DSA-87（`SHA256SUMS.mldsa87.sig`、RFC 0008）署名が ZIP と SBOM の双方を覆います。`selfupdate/sbom_sums_test.go` で SBOM 行混在時の ZIP 照合互換と 1 バイト改ざん拒否を検証します。
+   - オフライン鍵（`release-mldsa87.key.pem`）による `scripts/release/sign-release.sh` の NIST FIPS 204 ML-DSA-87 単独署名（`SHA256SUMS.mldsa87.sig`、コンテキスト `liminwall-release-v1`、RFC 0008）が ZIP と SBOM の双方を覆います（従来の Ed25519 署名 `SHA256SUMS.sig` は 2026-12-30 米国政府 5 機関 PQC 声明に基づき廃止）。`selfupdate/sbom_sums_test.go` で SBOM 行混在時の ZIP 照合互換と 1 バイト改ざん拒否を検証します。
 4. **署名付きタグ検証（案 D）：**
-   - `scripts/release/verify-release-tag.sh` が `.github/release-signers`（OpenSSH `allowed_signers` 形式）および `.github/release-signers.asc`（OpenPGP 公開鍵ブロック）の双方に対応し、いずれかに公開鍵が登録されると `release.yml` 冒頭で `git verify-tag` を強制します（隔離一時 `GNUPGHOME` で `GOODSIG` + `VALIDSIG` を検査し、秘密鍵混入や未署名タグをフェイルクローズで拒否）。
+   - `scripts/release/verify-release-tag.sh` が `.github/release-signers`（OpenSSH `allowed_signers` 形式、推奨鍵種 `ecdsa-sha2-nistp384`）および `.github/release-signers.asc`（OpenPGP 公開鍵ブロック）の双方に対応し、いずれかに公開鍵が登録されると `release.yml` 冒頭で `git verify-tag` を強制します（隔離一時 `GNUPGHOME` で `GOODSIG` + `VALIDSIG` を検査し、秘密鍵混入や未署名タグをフェイルクローズで拒否）。
 5. **ビルド来歴証明（案 B）：**
    - `release.yml` に 40 桁 SHA 固定の `actions/attest-build-provenance`（`id-token: write`, `attestations: write`）を追加し、公開リポジトリ上の全 ZIP・SBOM・`SHA256SUMS` に対して `gh attestation verify` で第三者検証できる来歴証明を付与します。
 
