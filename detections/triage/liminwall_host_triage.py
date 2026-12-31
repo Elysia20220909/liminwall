@@ -91,6 +91,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zlib
 
 # --- grounded constants (every value is verified in this repository's source) ---
 
@@ -376,9 +377,8 @@ def scan_logs(logs, log_dirs):
                         else:
                             still.append((marker, mbytes))
                     pending = still
-                    if pending and LOG_OVERLAP > 0:
-                        tail = (tail + chunk)[-LOG_OVERLAP:] if len(chunk) < LOG_OVERLAP else chunk[-LOG_OVERLAP:]
-        except (OSError, EOFError, lzma.LZMAError):
+                    tail = (tail + chunk[-LOG_OVERLAP:])[-LOG_OVERLAP:]
+        except (OSError, EOFError, lzma.LZMAError, zlib.error):
             continue
     return findings, skipped
 
@@ -750,21 +750,22 @@ def self_test():
         check("logs: all three markers fire", len(lf) == 3)
         # Chunk-boundary overlap: place the multi-byte UTF-8 marker across two chunks.
         boundlog = os.path.join(tmp, "boundary.log")
-        guard_b = LOG_MARKERS[2]["value"].encode("utf-8")
         with open(boundlog, "wb") as f:
-            f.write(b"x" * (LOG_CHUNK_SIZE - 5) + guard_b + b"\n")
-        bf, _ = scan_logs([boundlog], [])
-        check("logs: multi-byte marker across a chunk boundary fires", len(bf) == 1)
+            f.write(b"x" * (LOG_CHUNK_SIZE - 5) + LOG_MARKER_BYTES[2][1] + b"\n")
+        check("logs: multi-byte marker across a chunk boundary fires", len(scan_logs([boundlog], [])[0]) == 1)
 
         # 3b. rotated (compressed) logs under a --log-dir are scanned too, not
         # silently skipped. A responder pointing at /var/log/liminwall expects the
         # rotated history to be covered; a plain read of the compressed bytes
         # would miss every marker inside. Plant one marker per container: a
-        # plaintext current log, a .gz, a .bz2, and an .xz rotation.
+        # plaintext current log, a .gz, a .bz2, and an .xz rotation. A damaged .gz
+        # among them (that type of deflate block does not exist) must not end the scan.
         rot = os.path.join(tmp, "rotated")
         os.makedirs(rot)
         with open(os.path.join(rot, "liminwall.log"), "w", encoding="utf-8") as f:
             f.write("outbound liminwall-selfupdate to release host\n")
+        with open(os.path.join(rot, "liminwall.log.0.gz"), "wb") as f:
+            f.write(gzip.compress(b"")[:10] + b"\x07")
         with gzip.open(os.path.join(rot, "liminwall.log.1.gz"), "wt", encoding="utf-8") as f:
             f.write("GET / HTTP/1.1 liminwall-enrich/1.0\n")
         with bz2.open(os.path.join(rot, "liminwall.log.2.bz2"), "wt", encoding="utf-8") as f:
