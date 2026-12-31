@@ -2,6 +2,9 @@ package server
 
 import (
 	"bytes"
+	"crypto/hpke"
+	"encoding/pem"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -10,7 +13,13 @@ import (
 )
 
 func TestResolveArchivePQPublicKeyAndStreamEncrypt(t *testing.T) {
-	pub, priv, err := pqarchive.GenerateKey(pqarchive.SuiteMLKEM1024P384)
+	for _, suite := range []pqarchive.Suite{pqarchive.SuiteMLKEM1024P384, pqarchive.SuiteMLKEM1024} {
+		t.Run(suite.String(), func(t *testing.T) { testArchivePQStream(t, suite) })
+	}
+}
+
+func testArchivePQStream(t *testing.T, suite pqarchive.Suite) {
+	pub, priv, err := pqarchive.GenerateKey(suite)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -21,7 +30,7 @@ func TestResolveArchivePQPublicKeyAndStreamEncrypt(t *testing.T) {
 
 	// 1. Inline PEM from request body
 	got, err := resolveArchivePQPublicKey(string(pubPEM))
-	if err != nil || got.Suite != pqarchive.SuiteMLKEM1024P384 {
+	if err != nil || got.Suite != suite {
 		t.Fatalf("inline PEM: got=%v err=%v", got, err)
 	}
 
@@ -32,7 +41,7 @@ func TestResolveArchivePQPublicKeyAndStreamEncrypt(t *testing.T) {
 	}
 	t.Setenv(archivePQPubKeyVar, pubFile)
 	got, err = resolveArchivePQPublicKey("")
-	if err != nil || got.Suite != pqarchive.SuiteMLKEM1024P384 {
+	if err != nil || got.Suite != suite {
 		t.Fatalf("env file PEM: got=%v err=%v", got, err)
 	}
 
@@ -53,5 +62,26 @@ func TestResolveArchivePQPublicKeyAndStreamEncrypt(t *testing.T) {
 	// 4. Reject invalid PEM
 	if _, err := resolveArchivePQPublicKey("not-a-pem"); err == nil {
 		t.Fatal("accepted invalid PEM")
+	}
+}
+
+func legacyArchivePublicPEM(t *testing.T) []byte {
+	t.Helper()
+	key, err := hpke.MLKEM768X25519().GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pem.EncodeToMemory(&pem.Block{
+		Type: "LIMINWALL PQ ARCHIVE PUBLIC KEY", Headers: map[string]string{"Suite": "mlkem768-x25519"}, Bytes: key.PublicKey().Bytes(),
+	})
+}
+
+func TestResolveArchivePQRejectsDeprecatedSuite(t *testing.T) {
+	data := string(legacyArchivePublicPEM(t))
+	t.Setenv(archivePQPubKeyVar, data)
+	for _, req := range []string{data, ""} {
+		if pub, err := resolveArchivePQPublicKey(req); pub != nil || !errors.Is(err, pqarchive.ErrDeprecatedSuite) {
+			t.Errorf("legacy archive public key: %v", err)
+		}
 	}
 }

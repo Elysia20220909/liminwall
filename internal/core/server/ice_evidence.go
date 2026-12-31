@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log"
@@ -120,15 +121,17 @@ func iceRequirePQEvidence() bool {
 	}
 }
 
-// ValidateICEStartupConfig fails fast at server startup when strict PQ evidence
-// mode (LIMINWALL_ICE_REQUIRE_PQ_EVIDENCE=1) is enabled without a valid recipient
-// public key in LIMINWALL_ARCHIVE_PQ_PUBKEY or <keyDir>/archive-pq.pub.pem.
+// ValidateICEStartupConfig rejects deprecated keys even in optional mode.
+// Strict mode additionally requires a valid recipient key.
 func ValidateICEStartupConfig(keyDir string) error {
+	probe := &Server{keyDir: keyDir}
+	pub, src, err := probe.resolveICEPQPublicKey()
+	if errors.Is(err, pqarchive.ErrDeprecatedSuite) {
+		return fmt.Errorf("ice-evidence: %s: %w", src, err)
+	}
 	if !iceRequirePQEvidence() {
 		return nil
 	}
-	probe := &Server{keyDir: keyDir}
-	pub, src, err := probe.resolveICEPQPublicKey()
 	if err != nil {
 		return fmt.Errorf(locale.T("%s=1 が有効ですが、耐量子証拠公開鍵（%s）を読み込めません: %w"), iceRequirePQEvidenceVar, src, err)
 	}
@@ -152,6 +155,9 @@ func (s *Server) resolveICEPQPublicKey() (pub *pqarchive.PublicKey, source strin
 		raw, rerr := os.ReadFile(keyPath)
 		if rerr == nil {
 			p, perr := pqarchive.ParsePublicKeyPEM(raw)
+			if errors.Is(perr, pqarchive.ErrDeprecatedSuite) {
+				return nil, "keydir", perr
+			}
 			if perr != nil {
 				return nil, "keydir", fmt.Errorf(locale.T("%s の耐量子アーカイブ公開鍵の形式が正しくありません: %w"), keyPath, perr)
 			}
@@ -179,7 +185,8 @@ func (s *Server) icePQEvidenceStatus() (configured bool, suite string, source st
 // audit ledger and Liminal deception telemetry into <keyDir>/ice-evidence/
 // (outside browsable dataDir). When LIMINWALL_ARCHIVE_PQ_PUBKEY or
 // <keyDir>/archive-pq.pub.pem is available, the evidence bundle is encrypted
-// immediately with hybrid post-quantum HPKE (pqarchive.EncryptStream).
+// immediately with post-quantum HPKE (pqarchive.EncryptStream).
+// Deprecated keys always prevent plaintext fallback.
 // When LIMINWALL_ICE_REQUIRE_PQ_EVIDENCE=1 is set, plaintext fallback is refused
 // (fail-closed) if no valid public key is available.
 func (s *Server) preserveICEEvidence(level ice.Level, trigger, scope, target, reason string) (*ICEEvidenceRecord, error) {
@@ -212,6 +219,12 @@ func (s *Server) preserveICEEvidence(level ice.Level, trigger, scope, target, re
 
 	pub, src, perr := s.resolveICEPQPublicKey()
 	if perr != nil {
+		// A key can be replaced after startup. Never turn a deprecated
+		// encryption configuration into an unencrypted evidence file.
+		if errors.Is(perr, pqarchive.ErrDeprecatedSuite) {
+			s.ice.RecordEvidencePreserved(level, scope, target, "pq_refused deprecated_suite source="+src)
+			return nil, fmt.Errorf("ice-evidence: %s refuses plaintext fallback: %w", src, perr)
+		}
 		if strictPQ {
 			detail := fmt.Sprintf("strict_pq_refused source=%s err=%v", src, perr)
 			s.ice.RecordEvidencePreserved(level, scope, target, detail)

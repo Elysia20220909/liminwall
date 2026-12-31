@@ -12,9 +12,9 @@ import (
 )
 
 // runPQ implements the `liminwall pq` CLI subcommands (RFC 0008):
-//   - keygen      Generate an offline HPKE hybrid ML-KEM keypair for archive encryption
-//   - encrypt     Encrypt a file/archive using a recipient HPKE hybrid ML-KEM public key
-//   - decrypt     Decrypt an LIMWPQ01 archive using the offline private key (atomic rename on verify)
+//   - keygen      Generate an offline HPKE ML-KEM keypair for archive encryption
+//   - encrypt     Encrypt a file/archive using a recipient HPKE ML-KEM public key
+//   - decrypt     Decrypt a v1 archive using the offline private key (atomic rename on verify)
 //   - sign-keygen Generate an offline FIPS 204 ML-DSA-87 keypair for hybrid release signing
 //   - sign        Sign SHA256SUMS with an offline ML-DSA-87 private key
 //   - verify      Verify a base64 ML-DSA-87 signature against a PEM public key
@@ -45,7 +45,7 @@ func runPQ(args []string) int {
 func pqUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage: liminwall pq <subcommand> [flags]")
 	fmt.Fprintln(w, "Subcommands:")
-	fmt.Fprintln(w, "  keygen       -out <prefix> [-suite mlkem1024-p384|mlkem768-x25519]")
+	fmt.Fprintln(w, "  keygen       -out <prefix> [-suite mlkem1024-p384|mlkem1024]")
 	fmt.Fprintln(w, "  encrypt      -pub <pub.pem> -in <plain> -out <encrypted.pq>")
 	fmt.Fprintln(w, "  decrypt      -key <key.pem> -in <encrypted.pq> -out <plain>")
 	fmt.Fprintln(w, "  sign-keygen  -out <prefix>")
@@ -56,7 +56,7 @@ func pqUsage(w io.Writer) {
 func runPQKeygen(args []string) int {
 	fs := flag.NewFlagSet("pq keygen", flag.ContinueOnError)
 	out := fs.String("out", "", "output file prefix (writes <prefix>.pub.pem and <prefix>.key.pem)")
-	suiteName := fs.String("suite", "mlkem1024-p384", "HPKE hybrid suite: mlkem1024-p384 or mlkem768-x25519")
+	suiteName := fs.String("suite", "mlkem1024-p384", "HPKE suite: mlkem1024-p384 or mlkem1024")
 	if err := fs.Parse(args); err != nil || *out == "" {
 		return 2
 	}
@@ -115,32 +115,13 @@ func runPQEncrypt(args []string) int {
 	}
 	defer in.Close()
 
-	tmp, err := os.CreateTemp(filepath.Dir(*outPath), ".liminwall-pq-enc-*")
+	err = writeFileAtomicallyFromStream(*outPath, ".liminwall-pq-enc-*", func(dst io.Writer) error {
+		return pqarchive.EncryptStream(dst, in, pub, 0)
+	})
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "pq encrypt: create output: %v\n", err)
-		return 1
-	}
-	tmpName := tmp.Name()
-	ok := false
-	defer func() {
-		if !ok {
-			_ = tmp.Close()
-			_ = os.Remove(tmpName)
-		}
-	}()
-	if err := pqarchive.EncryptStream(tmp, in, pub, 0); err != nil {
 		fmt.Fprintf(os.Stderr, "pq encrypt: %v\n", err)
 		return 1
 	}
-	if err := tmp.Close(); err != nil {
-		fmt.Fprintf(os.Stderr, "pq encrypt: close output: %v\n", err)
-		return 1
-	}
-	if err := os.Rename(tmpName, *outPath); err != nil {
-		fmt.Fprintf(os.Stderr, "pq encrypt: finalize output: %v\n", err)
-		return 1
-	}
-	ok = true
 	return 0
 }
 
@@ -169,34 +150,41 @@ func runPQDecrypt(args []string) int {
 	}
 	defer in.Close()
 
-	// Write to a sibling temp file and rename only after full authentication of the final chunk.
-	tmp, err := os.CreateTemp(filepath.Dir(*outPath), ".liminwall-pq-dec-*")
+	err = writeFileAtomicallyFromStream(*outPath, ".liminwall-pq-dec-*", func(dst io.Writer) error {
+		return pqarchive.DecryptStream(dst, in, priv)
+	})
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "pq decrypt: create temp output: %v\n", err)
-		return 1
-	}
-	tmpName := tmp.Name()
-	ok := false
-	defer func() {
-		if !ok {
-			_ = tmp.Close()
-			_ = os.Remove(tmpName)
-		}
-	}()
-	if err := pqarchive.DecryptStream(tmp, in, priv); err != nil {
 		fmt.Fprintf(os.Stderr, "pq decrypt: %v\n", err)
 		return 1
 	}
-	if err := tmp.Close(); err != nil {
-		fmt.Fprintf(os.Stderr, "pq decrypt: close output: %v\n", err)
-		return 1
-	}
-	if err := os.Rename(tmpName, *outPath); err != nil {
-		fmt.Fprintf(os.Stderr, "pq decrypt: finalize output: %v\n", err)
-		return 1
-	}
-	ok = true
 	return 0
+}
+
+// Publish a sibling temp file only after the entire stream has been verified
+// and closed. In particular, a failed final chunk must leave no plaintext.
+func writeFileAtomicallyFromStream(path, pattern string, write func(io.Writer) error) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), pattern)
+	if err != nil {
+		return fmt.Errorf("create output: %w", err)
+	}
+	published := false
+	defer func() {
+		if !published {
+			_ = tmp.Close()
+			_ = os.Remove(tmp.Name())
+		}
+	}()
+	if err := write(tmp); err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("close output: %w", err)
+	}
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return fmt.Errorf("finalize output: %w", err)
+	}
+	published = true
+	return nil
 }
 
 func runPQSignKeygen(args []string) int {

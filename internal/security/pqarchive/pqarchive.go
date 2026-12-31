@@ -1,12 +1,13 @@
-// Package pqarchive provides streaming hybrid post-quantum public-key encryption
-// for Liminwall task archives and evidence bundles using Go 1.26's standard library
+// Package pqarchive provides streaming post-quantum public-key encryption
+// for Liminwall task archives and evidence bundles using Go's standard library
 // RFC 9180 HPKE implementation (RFC 0008).
 //
-// Supported hybrid suites (zero external dependencies):
+// Supported suites:
 //   - mlkem1024-p384 (default, NIST Category 5): MLKEM1024-P384 + HKDF-SHA512 + AES-256-GCM
-//   - mlkem768-x25519 (NIST Category 3):         MLKEM768-X25519 + HKDF-SHA256 + AES-256-GCM
+//   - mlkem1024: ML-KEM-1024 + HKDF-SHA512 + AES-256-GCM
+//   - mlkem768-x25519 (decrypt only): MLKEM768-X25519 + HKDF-SHA256 + AES-256-GCM
 //
-// Wire format ("LIMWPQ01"):
+// Wire format (writers use "KUROPQ01", readers also accept "LIMWPQ01"):
 //
 //	header := magic[8] || version[1]=1 || suiteID[1] || chunkSize[4 BE] || encLen[2 BE] || enc[encLen]
 //	chunk  := ctLen[4 BE] || flags[1] || aead_ct[ctLen]
@@ -28,14 +29,16 @@ import (
 	"strings"
 )
 
-// Suite identifies a supported hybrid post-quantum HPKE ciphersuite.
+// Suite identifies a supported post-quantum HPKE ciphersuite.
 type Suite uint8
 
 const (
 	// SuiteMLKEM1024P384 uses MLKEM1024-P384 + HKDF-SHA512 + AES-256-GCM (NIST Category 5).
 	SuiteMLKEM1024P384 Suite = 1
-	// SuiteMLKEM768X25519 uses MLKEM768-X25519 + HKDF-SHA256 + AES-256-GCM (NIST Category 3).
+	// SuiteMLKEM768X25519 is retained only to open existing archives.
 	SuiteMLKEM768X25519 Suite = 2
+	// SuiteMLKEM1024 uses ML-KEM-1024 without a classical component.
+	SuiteMLKEM1024 Suite = 3
 )
 
 const (
@@ -60,6 +63,7 @@ var (
 	hpkeInfo    = []byte("liminwall/pqarchive/v1")
 
 	ErrUnsupportedSuite = errors.New("pqarchive: unsupported ciphersuite")
+	ErrDeprecatedSuite  = errors.New("pqarchive: ciphersuite deprecated for new encryption (X25519); use mlkem1024-p384 or mlkem1024")
 	ErrInvalidKey       = errors.New("pqarchive: invalid PEM key")
 	ErrInvalidFormat    = errors.New("pqarchive: invalid encrypted archive header")
 	ErrDecryptFailed    = errors.New("pqarchive: decryption or authentication failed")
@@ -74,12 +78,14 @@ func (s Suite) String() string {
 		return "mlkem1024-p384"
 	case SuiteMLKEM768X25519:
 		return "mlkem768-x25519"
+	case SuiteMLKEM1024:
+		return "mlkem1024"
 	default:
 		return fmt.Sprintf("unknown(%d)", uint8(s))
 	}
 }
 
-// ParseSuite parses a suite name ("mlkem1024-p384" or "mlkem768-x25519").
+// ParseSuite recognizes all suite names, including decrypt-only suites.
 // An empty string selects the default SuiteMLKEM1024P384.
 func ParseSuite(name string) (Suite, error) {
 	switch strings.ToLower(strings.TrimSpace(name)) {
@@ -87,9 +93,26 @@ func ParseSuite(name string) (Suite, error) {
 		return SuiteMLKEM1024P384, nil
 	case "mlkem768-x25519":
 		return SuiteMLKEM768X25519, nil
+	case "mlkem1024":
+		return SuiteMLKEM1024, nil
 	default:
 		return 0, fmt.Errorf("%w: %q", ErrUnsupportedSuite, name)
 	}
+}
+
+// AllowsNewEncryption reports whether s can be used for new keys and archives.
+func (s Suite) AllowsNewEncryption() bool {
+	return s == SuiteMLKEM1024P384 || s == SuiteMLKEM1024
+}
+
+func (s Suite) requireNewEncryption() error {
+	if s.AllowsNewEncryption() {
+		return nil
+	}
+	if s == SuiteMLKEM768X25519 {
+		return fmt.Errorf("%w: %s", ErrDeprecatedSuite, s)
+	}
+	return ErrUnsupportedSuite
 }
 
 func (s Suite) primitives() (hpke.KEM, hpke.KDF, hpke.AEAD, error) {
@@ -98,25 +121,30 @@ func (s Suite) primitives() (hpke.KEM, hpke.KDF, hpke.AEAD, error) {
 		return hpke.MLKEM1024P384(), hpke.HKDFSHA512(), hpke.AES256GCM(), nil
 	case SuiteMLKEM768X25519:
 		return hpke.MLKEM768X25519(), hpke.HKDFSHA256(), hpke.AES256GCM(), nil
+	case SuiteMLKEM1024:
+		return hpke.MLKEM1024(), hpke.HKDFSHA512(), hpke.AES256GCM(), nil
 	default:
 		return nil, nil, nil, ErrUnsupportedSuite
 	}
 }
 
-// PublicKey is a hybrid post-quantum recipient public key used to encrypt archives.
+// PublicKey is a recipient public key used to encrypt archives.
 type PublicKey struct {
 	Suite Suite
 	key   hpke.PublicKey
 }
 
-// PrivateKey is a hybrid post-quantum recipient private key kept offline to decrypt archives.
+// PrivateKey is a recipient private key kept offline to decrypt archives.
 type PrivateKey struct {
 	Suite Suite
 	key   hpke.PrivateKey
 }
 
-// GenerateKey generates a new hybrid post-quantum keypair for the given suite.
+// GenerateKey generates a new post-quantum keypair for the given suite.
 func GenerateKey(suite Suite) (*PublicKey, *PrivateKey, error) {
+	if err := suite.requireNewEncryption(); err != nil {
+		return nil, nil, err
+	}
 	kem, _, _, err := suite.primitives()
 	if err != nil {
 		return nil, nil, err
@@ -128,12 +156,24 @@ func GenerateKey(suite Suite) (*PublicKey, *PrivateKey, error) {
 	return &PublicKey{Suite: suite, key: priv.PublicKey()}, &PrivateKey{Suite: suite, key: priv}, nil
 }
 
+func (pub *PublicKey) validate() error {
+	if pub == nil || pub.key == nil {
+		return ErrInvalidKey
+	}
+	if err := pub.Suite.requireNewEncryption(); err != nil {
+		return err
+	}
+	// Suite is exported and may have been changed after parsing.
+	kem, _, _, err := pub.Suite.primitives()
+	if err != nil || pub.key.KEM().ID() != kem.ID() {
+		return ErrInvalidKey
+	}
+	return nil
+}
+
 // MarshalPublicKeyPEM encodes pub as a PEM block carrying its suite header.
 func MarshalPublicKeyPEM(pub *PublicKey) ([]byte, error) {
-	if pub == nil || pub.key == nil {
-		return nil, ErrInvalidKey
-	}
-	if _, _, _, err := pub.Suite.primitives(); err != nil {
+	if err := pub.validate(); err != nil {
 		return nil, err
 	}
 	return pem.EncodeToMemory(&pem.Block{
@@ -143,21 +183,32 @@ func MarshalPublicKeyPEM(pub *PublicKey) ([]byte, error) {
 	}), nil
 }
 
-// ParsePublicKeyPEM decodes a PEM-encoded hybrid post-quantum public key.
-func ParsePublicKeyPEM(data []byte) (*PublicKey, error) {
+func parseKeyPEM(data []byte, typ string) (Suite, []byte, error) {
 	blk, _ := pem.Decode(data)
-	if blk == nil || blk.Type != pemTypePublic {
-		return nil, ErrInvalidKey
+	if blk == nil || blk.Type != typ || strings.TrimSpace(blk.Headers["Suite"]) == "" {
+		return 0, nil, ErrInvalidKey
 	}
 	suite, err := ParseSuite(blk.Headers["Suite"])
-	if err != nil || blk.Headers["Suite"] == "" {
-		return nil, ErrInvalidKey
+	if err != nil {
+		return 0, nil, ErrInvalidKey
+	}
+	return suite, blk.Bytes, nil
+}
+
+// ParsePublicKeyPEM accepts only recipients usable for new encryption.
+func ParsePublicKeyPEM(data []byte) (*PublicKey, error) {
+	suite, raw, err := parseKeyPEM(data, pemTypePublic)
+	if err != nil {
+		return nil, err
+	}
+	if err := suite.requireNewEncryption(); err != nil {
+		return nil, err
 	}
 	kem, _, _, err := suite.primitives()
 	if err != nil {
 		return nil, err
 	}
-	k, err := kem.NewPublicKey(blk.Bytes)
+	k, err := kem.NewPublicKey(raw)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidKey, err)
 	}
@@ -183,21 +234,17 @@ func MarshalPrivateKeyPEM(priv *PrivateKey) ([]byte, error) {
 	}), nil
 }
 
-// ParsePrivateKeyPEM decodes a PEM-encoded hybrid post-quantum private key.
+// ParsePrivateKeyPEM also accepts keys for decrypt-only suites.
 func ParsePrivateKeyPEM(data []byte) (*PrivateKey, error) {
-	blk, _ := pem.Decode(data)
-	if blk == nil || blk.Type != pemTypePrivate {
-		return nil, ErrInvalidKey
-	}
-	suite, err := ParseSuite(blk.Headers["Suite"])
-	if err != nil || blk.Headers["Suite"] == "" {
-		return nil, ErrInvalidKey
+	suite, raw, err := parseKeyPEM(data, pemTypePrivate)
+	if err != nil {
+		return nil, err
 	}
 	kem, _, _, err := suite.primitives()
 	if err != nil {
 		return nil, err
 	}
-	k, err := kem.NewPrivateKey(blk.Bytes)
+	k, err := kem.NewPrivateKey(raw)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidKey, err)
 	}
@@ -217,10 +264,10 @@ func makeChunkAAD(header []byte, index uint64, flags byte) []byte {
 }
 
 // EncryptStream encrypts all bytes from src to dst for recipient pub using chunked
-// hybrid HPKE. Passing chunkSize <= 0 uses DefaultChunkSize.
+// HPKE. Passing chunkSize <= 0 uses DefaultChunkSize.
 func EncryptStream(dst io.Writer, src io.Reader, pub *PublicKey, chunkSize int) error {
-	if pub == nil || pub.key == nil {
-		return ErrInvalidKey
+	if err := pub.validate(); err != nil {
+		return err
 	}
 	if chunkSize <= 0 {
 		chunkSize = DefaultChunkSize
@@ -309,7 +356,7 @@ func EncryptStream(dst io.Writer, src io.Reader, pub *PublicKey, chunkSize int) 
 	}
 }
 
-// DecryptStream decrypts and authenticates an LIMWPQ01 stream from src to dst
+// DecryptStream decrypts and authenticates a v1 archive from src to dst
 // using recipient priv. Callers writing to disk should write to a temporary file
 // and rename only after DecryptStream returns nil so tampered/truncated streams
 // never leave partial plaintext behind.
@@ -321,7 +368,8 @@ func DecryptStream(dst io.Writer, src io.Reader, priv *PrivateKey) error {
 	if _, err := io.ReadFull(src, fixed[:]); err != nil {
 		return ErrInvalidFormat
 	}
-	if !bytes.Equal(fixed[0:8], magicHeader[:]) || fixed[8] != formatVersion {
+	// Authenticate the original bytes of either v1 header as chunk AAD.
+	if fixed[8] != formatVersion || (!bytes.Equal(fixed[:8], magicHeader[:]) && string(fixed[:8]) != "LIMWPQ01") {
 		return ErrInvalidFormat
 	}
 	suite := Suite(fixed[9])

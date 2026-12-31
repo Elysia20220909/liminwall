@@ -8,7 +8,13 @@ import (
 )
 
 func BenchmarkPQArchiveEncryptDecrypt4M(b *testing.B) {
-	pub, priv, err := GenerateKey(SuiteMLKEM768X25519)
+	for _, suite := range []Suite{SuiteMLKEM1024P384, SuiteMLKEM1024} {
+		b.Run(suite.String(), func(b *testing.B) { benchmarkPQArchive(b, suite) })
+	}
+}
+
+func benchmarkPQArchive(b *testing.B, suite Suite) {
+	pub, priv, err := GenerateKey(suite)
 	if err != nil {
 		b.Fatal(err)
 	}

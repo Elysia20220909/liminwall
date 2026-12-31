@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -17,7 +18,7 @@ type pqArchiveExportRequest struct {
 	PublicKeyPEM string `json:"public_key_pem"`
 }
 
-// resolveArchivePQPublicKey parses a recipient hybrid ML-KEM public key from
+// resolveArchivePQPublicKey parses a recipient ML-KEM public key from
 // either the explicit request body or the LIMINWALL_ARCHIVE_PQ_PUBKEY env var
 // (which may hold a PEM file path or inline PEM text). The server never holds
 // any decryption private key (RFC 0008).
@@ -39,6 +40,9 @@ func resolveArchivePQPublicKey(reqPEM string) (*pqarchive.PublicKey, error) {
 		}
 	}
 	pub, err := pqarchive.ParsePublicKeyPEM([]byte(raw))
+	if errors.Is(err, pqarchive.ErrDeprecatedSuite) {
+		return nil, err
+	}
 	if err != nil {
 		return nil, fmt.Errorf(locale.T("耐量子アーカイブ公開鍵の形式が正しくありません: %w"), err)
 	}
@@ -46,7 +50,7 @@ func resolveArchivePQPublicKey(reqPEM string) (*pqarchive.PublicKey, error) {
 }
 
 // exportTaskArchivePQ streams an archived task package encrypted on-the-fly
-// with the caller's hybrid post-quantum HPKE public key (RFC 0008).
+// with the caller's post-quantum HPKE public key (RFC 0008).
 func (s *Server) exportTaskArchivePQ(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathInt(r, "id")
 	if !ok {

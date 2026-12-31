@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/gob"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -113,6 +114,12 @@ func TestICERunnerLockdownResyncAcrossRunnerRestart(t *testing.T) {
 //  2. LIMINWALL_ICE_REQUIRE_PQ_EVIDENCE=1 fails closed and refuses plaintext .json output
 //     when no valid PQ public key is available.
 func TestICEEvidenceKeyDirAutoDiscoveryAndStrictPQFailClosed(t *testing.T) {
+	for _, suite := range []pqarchive.Suite{pqarchive.SuiteMLKEM1024P384, pqarchive.SuiteMLKEM1024} {
+		t.Run(suite.String(), func(t *testing.T) { testICEEvidenceKeyDir(t, suite) })
+	}
+}
+
+func testICEEvidenceKeyDir(t *testing.T, suite pqarchive.Suite) {
 	s, handler, keyDir := newICEEvidenceTestServer(t)
 	t.Setenv(archivePQPubKeyVar, "")
 
@@ -140,7 +147,7 @@ func TestICEEvidenceKeyDirAutoDiscoveryAndStrictPQFailClosed(t *testing.T) {
 	}
 
 	// Part 2: Drop public key at <keyDir>/archive-pq.pub.pem -> auto-discovered & encrypted!
-	pub, priv, err := pqarchive.GenerateKey(pqarchive.SuiteMLKEM1024P384)
+	pub, priv, err := pqarchive.GenerateKey(suite)
 	if err != nil {
 		t.Fatalf("GenerateKey: %v", err)
 	}
@@ -152,8 +159,11 @@ func TestICEEvidenceKeyDirAutoDiscoveryAndStrictPQFailClosed(t *testing.T) {
 		t.Fatalf("write keydir pubkey: %v", err)
 	}
 
+	if err := ValidateICEStartupConfig(keyDir); err != nil {
+		t.Fatalf("startup: %v", err)
+	}
 	rec2, err := s.preserveICEEvidence(ice.LevelBlack, "BLACK_ICE", "task", "92", "keydir autodiscover")
-	if err != nil || rec2 == nil || !rec2.Encrypted || !strings.HasSuffix(rec2.Filename, ".json.pq") {
+	if err != nil || rec2 == nil || !rec2.Encrypted || rec2.PQSuite != suite.String() || !strings.HasSuffix(rec2.Filename, ".json.pq") {
 		t.Fatalf("keyDir auto-discovery failed: rec=%+v err=%v", rec2, err)
 	}
 	encBytes, err := os.ReadFile(filepath.Join(keyDir, iceEvidenceDirName, rec2.Filename))
@@ -245,6 +255,37 @@ func TestICELiminalReverseProxyClientSeparationAndUntrustedHeaderWarning(t *test
 	}
 	if !seenTargets["203.0.113.10"] || !seenTargets["198.51.100.20"] {
 		t.Fatalf("expected distinct client IPs in ICE ledger, got targets=%v", seenTargets)
+	}
+}
+
+func TestICEPQRejectsDeprecatedSuite(t *testing.T) {
+	data := legacyArchivePublicPEM(t)
+	for _, source := range []string{"env", "keydir"} {
+		t.Run(source, func(t *testing.T) {
+			s, _, keyDir := newICEEvidenceTestServer(t)
+			t.Setenv(archivePQPubKeyVar, "")
+			if source == "env" {
+				t.Setenv(archivePQPubKeyVar, string(data))
+			} else if err := os.WriteFile(filepath.Join(keyDir, keyDirPQPubKeyFilename), data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if pub, src, err := s.resolveICEPQPublicKey(); pub != nil || src != source || !errors.Is(err, pqarchive.ErrDeprecatedSuite) {
+				t.Errorf("resolve source=%q, err=%v", src, err)
+			}
+			for _, strict := range []string{"1", "0"} {
+				t.Setenv(iceRequirePQEvidenceVar, strict)
+				if err := ValidateICEStartupConfig(keyDir); !errors.Is(err, pqarchive.ErrDeprecatedSuite) {
+					t.Errorf("startup strict=%s: %v", strict, err)
+				}
+				rec, err := s.preserveICEEvidence(ice.LevelBlack, "BLACK_ICE", "task", "93", "deprecated key")
+				if rec != nil || !errors.Is(err, pqarchive.ErrDeprecatedSuite) {
+					t.Errorf("preserve strict=%s: %v", strict, err)
+				}
+			}
+			if entries, err := os.ReadDir(s.iceEvidenceDir()); len(entries) > 0 || (err != nil && !os.IsNotExist(err)) {
+				t.Fatalf("unexpected evidence files: %v, %v", entries, err)
+			}
+		})
 	}
 }
 
