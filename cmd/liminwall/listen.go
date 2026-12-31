@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
@@ -11,6 +12,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"log"
 	"math/big"
 	"net"
 	"os"
@@ -32,11 +34,12 @@ func listenTLS(certFlag, keyFlag string) (*tls.Config, error) {
 	return listenTLSWithOptions(certFlag, keyFlag, false)
 }
 
-// listenTLSWithOptions configures TLS 1.3 with Go's default hybrid post-quantum
-// key exchange (X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024). When
-// pqOnly is true (LIMINWALL_TLS_PQ_ONLY=1 / -tls-pq-only), connections that fail to
-// negotiate a hybrid post-quantum group are rejected fail-closed (RFC 0008).
 func listenTLSWithOptions(certFlag, keyFlag string, pqOnly bool) (*tls.Config, error) {
+	return listenTLSWithPolicy(certFlag, keyFlag, pqOnly, false)
+}
+
+// Strict mode implies PQ-only. Without either option Go selects the groups.
+func listenTLSWithPolicy(certFlag, keyFlag string, pqOnly, pqStrict bool) (*tls.Config, error) {
 	cert, key := certFlag, keyFlag
 	if cert == "" {
 		cert = os.Getenv("LIMINWALL_TLS_CERT")
@@ -54,12 +57,10 @@ func listenTLSWithOptions(certFlag, keyFlag string, pqOnly bool) (*tls.Config, e
 	if err != nil {
 		return nil, fmt.Errorf(locale.T("HTTPS の証明書を読み込めません: %w"), err)
 	}
-	// TLS 1.3 only: every current browser speaks it, and only 1.3 carries the hybrid
-	// post-quantum key exchange. The list of key-exchange groups is deliberately left at
-	// Go's default (X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024); naming groups
-	// here would freeze it.
 	cfg := &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS13}
-	if pqOnly {
+	if pqStrict {
+		server.EnforceStrictPostQuantumKeyExchange(cfg)
+	} else if pqOnly {
 		server.EnforcePostQuantumKeyExchange(cfg)
 	}
 	return cfg, nil
@@ -74,6 +75,22 @@ const (
 	autoCertRenew = 30 * 24 * time.Hour
 )
 
+func warnLegacyAutoCert(leaf *x509.Certificate) {
+	var name string
+	switch pub := leaf.PublicKey.(type) {
+	case *ecdsa.PublicKey:
+		if pub.Params().BitSize >= 384 {
+			return
+		}
+		name = pub.Params().Name
+	case ed25519.PublicKey:
+		name = "Ed25519"
+	default:
+		return
+	}
+	log.Printf(locale.T("[config] 警告: -tls-auto の既存証明書（%s）は非推奨です。ブラウザの信頼を維持するため再利用します。更新時に P-384 へ移行し、新しい証明書を各端末で信頼してください。"), name)
+}
+
 // selfSignedPair returns the certificate and key that -tls-auto serves, creating them in dir
 // when they are missing, unreadable or within autoCertRenew of expiry.
 //
@@ -85,11 +102,12 @@ func selfSignedPair(dir string, extraHosts []string, now time.Time) (certFile, k
 	certFile, keyFile = filepath.Join(dir, autoCertFile), filepath.Join(dir, autoKeyFile)
 	if pair, err := tls.LoadX509KeyPair(certFile, keyFile); err == nil {
 		if leaf, err := x509.ParseCertificate(pair.Certificate[0]); err == nil && now.Before(leaf.NotAfter.Add(-autoCertRenew)) {
+			warnLegacyAutoCert(leaf)
 			return certFile, keyFile, nil
 		}
 	}
 
-	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	priv, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		return "", "", err
 	}

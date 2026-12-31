@@ -1,13 +1,17 @@
 package main
 
 import (
+	"bytes"
+	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"log"
 	"math/big"
 	"net"
 	"net/http"
@@ -15,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -22,18 +27,23 @@ import (
 // selfSigned writes a throwaway certificate and key for 127.0.0.1 and returns their paths.
 func selfSigned(t *testing.T) (certFile, keyFile string) {
 	t.Helper()
-	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	priv, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return writeTestPair(t, priv)
+}
+
+func writeTestPair(t *testing.T, priv crypto.Signer) (certFile, keyFile string) {
+	t.Helper()
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(1),
 		Subject:      pkix.Name{CommonName: "liminwall test"},
 		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(time.Hour),
+		NotAfter:     time.Now().Add(autoCertLife),
 		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
 	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, priv.Public(), priv)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +52,7 @@ func selfSigned(t *testing.T) (certFile, keyFile string) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	certFile, keyFile = filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
+	certFile, keyFile = filepath.Join(dir, autoCertFile), filepath.Join(dir, autoKeyFile)
 	if err := os.WriteFile(certFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -114,6 +124,9 @@ func TestSelfSignedPairIsCreatedOnceAndReused(t *testing.T) {
 		t.Fatalf("the generated pair must be usable: %v", err)
 	}
 	cert := readCert(t, certFile)
+	if pub, ok := cert.PublicKey.(*ecdsa.PublicKey); !ok || pub.Curve != elliptic.P384() || pub.Params().BitSize != 384 {
+		t.Errorf("new auto certificate key = %T (%v), want ECDSA P-384", cert.PublicKey, cert.SignatureAlgorithm)
+	}
 	if err := cert.VerifyHostname("localhost"); err != nil {
 		t.Errorf("localhost: %v", err)
 	}
@@ -141,6 +154,44 @@ func TestSelfSignedPairIsCreatedOnceAndReused(t *testing.T) {
 	}
 	if !readCert(t, again).Equal(cert) {
 		t.Error("a still-valid certificate was replaced on the next start")
+	}
+}
+
+func TestSelfSignedPairWarnsOnlyForLegacyECC(t *testing.T) {
+	p256, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, ed, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		key  crypto.Signer
+		warn bool
+	}{{"P-256", p256, true}, {"Ed25519", ed, true}, {"P-384", p384, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			cert, key := writeTestPair(t, tc.key)
+			old := readCert(t, cert)
+			var output bytes.Buffer
+			defer log.SetOutput(log.Writer())
+			log.SetOutput(&output)
+			c, k, err := selfSignedPair(filepath.Dir(cert), nil, time.Now())
+			if err != nil || c != cert || k != key || !old.Equal(readCert(t, c)) {
+				t.Fatalf("valid auto certificate was not reused: %v", err)
+			}
+			if _, err := tls.LoadX509KeyPair(c, k); err != nil {
+				t.Fatal(err)
+			}
+			if got := output.String(); (got != "") != tc.warn || tc.warn && (!strings.Contains(got, tc.name) || !strings.Contains(got, "P-384")) {
+				t.Errorf("warning = %q, want warning = %v", got, tc.warn)
+			}
+		})
 	}
 }
 
@@ -210,32 +261,80 @@ func TestHTTPSListenPQOnlyRejectsClassicalClients(t *testing.T) {
 	if err != nil || cfg == nil {
 		t.Fatalf("listenTLSWithOptions: cfg=%v err=%v", cfg, err)
 	}
+	testPQListener(t, cfg, false)
+}
+
+func TestHTTPSListenPQStrict(t *testing.T) {
+	cert, key := selfSigned(t)
+	cfg, err := listenTLSWithPolicy(cert, key, false, true)
+	if err != nil || cfg == nil {
+		t.Fatalf("strict listener: cfg=%v err=%v", cfg, err)
+	}
+	testPQListener(t, cfg, true)
+}
+
+func testPQListener(t *testing.T, cfg *tls.Config, strict bool) {
+	t.Helper()
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	srv.TLS = cfg
 	srv.StartTLS()
 	defer srv.Close()
-	addr := srv.Listener.Addr().String()
-
-	for _, pq := range []tls.CurveID{tls.X25519MLKEM768, tls.SecP256r1MLKEM768, tls.SecP384r1MLKEM1024} {
-		conn, err := tls.Dial("tcp", addr, &tls.Config{InsecureSkipVerify: true, CurvePreferences: []tls.CurveID{pq}})
-		if err != nil {
-			t.Fatalf("PQ client %v failed: %v", pq, err)
+	base := srv.Client().Transport.(*http.Transport)
+	for _, tc := range []struct {
+		curve  tls.CurveID
+		accept bool
+	}{
+		{0, true},
+		{tls.SecP384r1MLKEM1024, true}, {tls.MLKEM1024, true},
+		{tls.X25519MLKEM768, !strict}, {tls.SecP256r1MLKEM768, !strict},
+		{tls.X25519, false}, {tls.CurveP256, false}, {tls.CurveP384, false}, {tls.CurveP521, false},
+	} {
+		name := tc.curve.String()
+		if tc.curve == 0 {
+			name = "default"
 		}
-		if got := conn.ConnectionState().CurveID; got != pq {
-			t.Errorf("negotiated %v, want %v", got, pq)
-		}
-		conn.Close()
-	}
-
-	conn, err := tls.Dial("tcp", addr, &tls.Config{InsecureSkipVerify: true, CurvePreferences: []tls.CurveID{tls.X25519}})
-	if err == nil {
-		buf := make([]byte, 1)
-		_, rerr := conn.Read(buf)
-		conn.Close()
-		if rerr == nil {
-			t.Fatal("classical X25519 client was accepted under -tls-pq-only")
-		}
+		t.Run(name, func(t *testing.T) {
+			tr := base.Clone()
+			defer tr.CloseIdleConnections()
+			want := tc.curve
+			if want != 0 {
+				tr.TLSClientConfig.CurvePreferences = []tls.CurveID{want}
+			} else if strict {
+				want = tls.SecP384r1MLKEM1024
+			} else {
+				want = tls.X25519MLKEM768
+			}
+			if !tc.accept {
+				// An HTTP write can race the server's TLS 1.3 alert on Windows.
+				// Wait for the alert without sending application data.
+				dialer := &net.Dialer{Timeout: 5 * time.Second}
+				conn, err := tls.DialWithDialer(dialer, "tcp", srv.Listener.Addr().String(), tr.TLSClientConfig)
+				if err == nil {
+					defer conn.Close()
+					if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+						t.Fatal(err)
+					}
+					_, err = conn.Read(make([]byte, 1))
+				}
+				if err == nil || !strings.Contains(err.Error(), "remote error: tls:") {
+					t.Fatalf("expected TLS rejection for %v, got %v", tc.curve, err)
+				}
+				return
+			}
+			client := &http.Client{Transport: tr, Timeout: 5 * time.Second}
+			resp, err := client.Get(srv.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			if resp.TLS.Version != tls.VersionTLS13 || resp.TLS.CurveID != want {
+				t.Errorf("got %s %v, want TLS 1.3 %v", tls.VersionName(resp.TLS.Version), resp.TLS.CurveID, want)
+			}
+			if strict && tc.curve == 0 && !resp.TLS.HelloRetryRequest {
+				t.Error("default client did not receive a HelloRetryRequest")
+			}
+		})
 	}
 }
