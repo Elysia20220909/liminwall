@@ -149,16 +149,18 @@ func TestDefensiveCaseUnknownPresetRejectedBeforeNetwork(t *testing.T) {
 		in         defensiveCaseRequest
 	}{{"file", "/api/defensive/cases", file}, {"splunk", "/api/defensive/cases", splunk}, {"preview", "/api/defensive/cases/preview", splunk}} {
 		t.Run(tt.name, func(t *testing.T) {
-			for _, preset := range []string{"", logdetect.PresetArtexSplunkV1, logdetect.PresetArtexWebV1, logdetect.PresetArtexAuditV1} {
+			for _, preset := range []string{"", logdetect.PresetAOFSplunkV1, logdetect.PresetAOFWebV1, logdetect.PresetAOFAuditV1} {
 				tt.in.DetectionPreset = preset
 				if w := post(tt.path, tt.in); w.Code != http.StatusServiceUnavailable {
 					t.Errorf("preset %q did not pass validation: %d", preset, w.Code)
 				}
 			}
-			tt.in.DetectionPreset = unknown
-			w := post(tt.path, tt.in)
-			if w.Code != http.StatusBadRequest || strings.Contains(w.Body.String(), unknown) {
-				t.Errorf("unknown preset reached the data layer or was echoed: %d %s", w.Code, w.Body.String())
+			for _, bad := range []string{unknown, "artex_splunk_v1"} {
+				tt.in.DetectionPreset = bad
+				w := post(tt.path, tt.in)
+				if w.Code != http.StatusBadRequest || strings.Contains(w.Body.String(), bad) {
+					t.Errorf("disallowed preset %q reached the data layer or was echoed: %d %s", bad, w.Code, w.Body.String())
+				}
 			}
 		})
 	}
@@ -169,12 +171,12 @@ func TestDefensiveCasePresetReachesSavedAnalysis(t *testing.T) {
 	in := defensiveAPIInput()
 	in.Files[0].Content = strings.Replace(in.Files[0].Content, `"path"`, `"jwt_alg":"none","path"`, 1)
 	plain := createAPICase(t, s, request, in)
-	in.DetectionPreset = logdetect.PresetArtexWebV1
+	in.DetectionPreset = logdetect.PresetAOFWebV1
 	c := createAPICase(t, s, request, in)
 	if plain.Collection.DetectionPreset != "" || len(plain.Analysis.Signals) != 0 {
 		t.Fatal("preset applied without being requested")
 	}
-	if c.Collection.DetectionPreset != logdetect.PresetArtexWebV1 || len(c.Analysis.Signals) != 1 || c.Analysis.Signals[0].Kind != "web_jwt_none" {
+	if c.Collection.DetectionPreset != logdetect.PresetAOFWebV1 || len(c.Analysis.Signals) != 1 || c.Analysis.Signals[0].Kind != "web_jwt_none" {
 		t.Fatalf("requested preset lost: %q %+v", c.Collection.DetectionPreset, c.Analysis.Signals)
 	}
 }
@@ -199,9 +201,9 @@ func TestDefensiveCasePresetReachesSplunkAnalysis(t *testing.T) {
 	t.Cleanup(func() { s.m.pg.Exec(`DELETE FROM security_sources WHERE id=$1`, source.ID) })
 	in.SourceKind, in.FileLabel, in.Files = "splunk", "", nil
 	in.SourceID, in.ExpectedSourceRevision = source.ID, source.Revision
-	in.DetectionPreset = logdetect.PresetArtexSplunkV1
+	in.DetectionPreset = logdetect.PresetAOFSplunkV1
 	c := createAPICase(t, s, request, in)
-	if c.Collection.DetectionPreset != logdetect.PresetArtexSplunkV1 || len(c.Analysis.Signals) != 1 || c.Analysis.Signals[0].Kind != "web_ssrf_metadata" || c.Collection.Events[0].Target != "app.example" {
+	if c.Collection.DetectionPreset != logdetect.PresetAOFSplunkV1 || len(c.Analysis.Signals) != 1 || c.Analysis.Signals[0].Kind != "web_ssrf_metadata" || c.Collection.Events[0].Target != "app.example" {
 		t.Fatalf("preset lost for Splunk: %q %+v", c.Collection.DetectionPreset, c.Analysis.Signals)
 	}
 }
@@ -218,7 +220,7 @@ func TestDefensiveCasePresetUsesActualRunWindow(t *testing.T) {
 		start time.Time
 		want  int
 	}{{"inside", at.Add(-time.Second), 0}, {"outside", at.Add(time.Second), 1}} {
-		c, err := investigation.ParseFilesWithPreset(in.Files, in.Scope, in.Mapping, true, false, []string{marker}, logdetect.PresetArtexWebV1)
+		c, err := investigation.ParseFilesWithPreset(in.Files, in.Scope, in.Mapping, true, false, []string{marker}, logdetect.PresetAOFWebV1)
 		if err != nil {
 			t.Fatal(err)
 		}

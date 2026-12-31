@@ -10,15 +10,15 @@ import (
 type Preset string
 
 const (
-	PresetNone          = ""
-	PresetArtexSplunkV1 = "artex_splunk_v1"
-	PresetArtexWebV1    = "artex_web_v1"
-	PresetArtexAuditV1  = "artex_audit_v1"
+	PresetNone        = ""
+	PresetAOFSplunkV1 = "aof_splunk_v1"
+	PresetAOFWebV1    = "aof_web_v1"
+	PresetAOFAuditV1  = "aof_audit_v1"
 )
 
 func ValidatePreset(p string) error {
 	switch p {
-	case PresetNone, PresetArtexSplunkV1, PresetArtexWebV1, PresetArtexAuditV1:
+	case PresetNone, PresetAOFSplunkV1, PresetAOFWebV1, PresetAOFAuditV1:
 		return nil
 	}
 	return errors.New("unknown log detection preset")

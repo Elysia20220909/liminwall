@@ -23,6 +23,7 @@
 - **固定シグネチャが合いにくい。** ペイロードが文脈ごとに変わるため、既知の悪意ある文字列を正確に一致させる方式のルール（WAF シグネチャ）はすり抜けやすくなります。
 - **遅く、そして人のように区切って進める。** エージェントはラウンドの間に休み、発見に応じて方向を変えます。単に「短い時間に多くのリクエスト」だけを見るレートベースの検知では、取りこぼすことがあります。
 - **偵察と侵入が一つの流れで続く。** 人が偵察結果を見て数日後に手で攻撃していた隙間がなくなり、最初の接触からデータの持ち出しまでの時間が大きく短くなります。
+- **複数の AI プロバイダ・ローカルモデルを自動切り替えする。** 自律攻撃フレームワーク（AOF）は、ある商用モデルが高リスク要求を拒否すると、制約の緩い別の商用モデルや安全機構を外したローカルのオープンウェイトモデルへタスクを自動転送できます（[OpenAI の米議会宛て書簡、2026-12-21](https://cdn.openai.com/pdf/364a0908-ffef-4282-8d0e-c5cc2d499fe9/20261221-letter-re-artex.pdf)）。そのため単一の AI 事業者からは作戦全体の一部しか見えず、事業者側の遮断だけに頼れないため、**標的側での多段階ログ相関と既知脆弱性の優先パッチ**が不可欠になります。
 
 ### それでも検知できる理由：行動は隠しにくい
 
@@ -297,16 +298,16 @@ level: high
 
 ### 4.5 オフライン検知プリセット（internal/defense/logdetect）
 
-Liminwall は、外部通信や生ログ・画像などのデータセットを一切含まない pure-Go のオフライン評価パッケージ `internal/defense/logdetect` により、正規化済みメモリ内イベント（`Observation`）から防御・トリアージ用の検知シグナルを算出します（[NOTICE](../../NOTICE) 項目 5 および `internal/defense/logdetect/LICENSE-MIT` を参照）。防御調査ケース作成 API（`POST /api/defensive/cases` の `detection_preset`）または `investigation.ParseFilesWithPreset` / `Collection.DetectionPreset` で明示指定して有効化でき、既定値（未指定 `""` / `PresetNone`）ではプリセット評価を無効化して従来の動作を維持します。未知のプリセット名は `ValidatePreset` および評価入口でフェイルクローズし、未信頼の入力値を結果へ反映しません。
+Liminwall は、外部通信や生ログ・画像などのデータセットを一切含まない pure-Go のオフライン評価パッケージ `internal/defense/logdetect` により、正規化済みメモリ内イベント（`Observation`）から防御・トリアージ用の検知シグナルを算出します（[NOTICE](../../NOTICE) 項目 5 および `internal/defense/logdetect/LICENSE-MIT` を参照）。防御調査ケース作成 API（`POST /api/defensive/cases` の `detection_preset`）または `investigation.ParseFilesWithPreset` / `Collection.DetectionPreset` で明示指定して有効化でき、既定値（未指定 `""` / `PresetNone`）ではプリセット評価を無効化して従来の動作を維持します。未知のプリセット名は `ValidatePreset` および評価入口でフェイルクローズし、未信頼の入力値を結果へ反映しません。なお、AI 事業者が攻撃フレームワーク（ARTEX 等）由来と識別される通信をモデル到達前に遮断する制御を導入していることから（[OpenAI 書簡、2026-12-21](https://cdn.openai.com/pdf/364a0908-ffef-4282-8d0e-c5cc2d499fe9/20261221-letter-re-artex.pdf) p.4）、API ペイロードや保存記録での誤認を避けるため、プリセット識別子には防御側の中立名（`aof_*`）を採用しています。
 
 #### 提供プリセット一覧
 
 | プリセット識別子 | 対象範囲 | 登録ルール数 | 動作 |
 | :--- | :--- | :---: | :--- |
 | `""`（既定・未指定） | なし | 0 | プリセット検知を行わず、従来の防御評価動作を維持します。 |
-| `artex_web_v1` | Web リクエスト・アカウント命名・時間窓相関 | 17 | Web 系・アカウント系・10 分窓相関ルールのみを有効化します。 |
-| `artex_audit_v1` | Linux `auditd` プロセス実行監査 | 3 | `SYSCALL` / `EXECVE` 突合による実行監査ルールのみを有効化します。 |
-| `artex_splunk_v1` | Web / アカウント相関 + `auditd` 実行監査 | 20 | `artex_web_v1` と `artex_audit_v1` の全 20 ルールを統合評価します。 |
+| `aof_web_v1` | Web リクエスト・アカウント命名・時間窓相関 | 17 | Web 系・アカウント系・10 分窓相関ルールのみを有効化します。 |
+| `aof_audit_v1` | Linux `auditd` プロセス実行監査 | 3 | `SYSCALL` / `EXECVE` 突合による実行監査ルールのみを有効化します。 |
+| `aof_splunk_v1` | Web / アカウント相関 + `auditd` 実行監査 | 20 | `aof_web_v1` と `aof_audit_v1` の全 20 ルールを統合評価します。 |
 
 #### 主要な検知カテゴリと設計契約
 
@@ -426,6 +427,7 @@ Liminwall の関与が疑われるとき、最初に確認することを順に�
 ## 参考
 
 - 派生元プロジェクト: `Autumn-27/artex`（2026-12 時点で GitHub 上に公開なし） / [jiwoochris/artex-ko](https://github.com/jiwoochris/artex-ko)（AGPL-3.0。詳細は [NOTICE](../../NOTICE) を参照）。
+- 自律攻撃フレームワーク（AOF）の複数モデル切り替えと防御に関する一次資料: OpenAI, [Re: AI-Enabled Cyber Threats and ARTEX](https://cdn.openai.com/pdf/364a0908-ffef-4282-8d0e-c5cc2d499fe9/20261221-letter-re-artex.pdf)（米上下両院国土安全保障委員会宛て書簡、2026-12-21）。
 - 上位 [README のセキュリティおよび誤用に関する警告、使用の範囲、国内法の告知](../../README.md)。
 - この日本語版が記載する日本の法令は、権限のないアクセスについての不正アクセス行為の禁止等に関する法律、業務妨害に当たるコンピューターの損壊等についての刑法第234条の2、個人情報の取扱いについての個人情報の保護に関する法律です。いずれも、条文の要件を満たす場合の話です。権限のない点検は、対象の所在地の法令でも問題になりえます。書面の許可と、合意した範囲を先に確保してから進めてください。
 - 一般的なウェブセキュリティのハードニングの標準的な参考: [OWASP Top 10](https://owasp.org/www-project-top-ten/)、[OWASP ASVS（アプリケーションセキュリティ検証標準）](https://owasp.org/www-project-application-security-verification-standard/)、[OWASP API Security Top 10](https://api-security.owasp.org/)。

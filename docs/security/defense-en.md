@@ -23,6 +23,7 @@ A traditional vulnerability scanner (for example a fixed-signature tool) fires a
 - **Fixed signatures match poorly.** Because payloads change with context, rules that match a known malicious string exactly (WAF signatures) are easy to slip past.
 - **It can proceed slowly, and in human-like bursts.** The agent rests between rounds and changes direction based on findings, so detection based purely on rate ("many requests in a short window") can miss it.
 - **Reconnaissance and intrusion run as one flow.** The gap in which a human reviews recon results and then attacks manually days later disappears, so the time from first contact to data exfiltration shrinks dramatically.
+- **Tasks automatically switch across multiple AI providers and local models.** Agentic offensive frameworks (AOFs) can distribute tasks across hosted providers and locally run open-weight models, automatically redirecting a refused high-risk request to a less restrictive model ([OpenAI letter to U.S. Congressional committees, 2026-12-21](https://cdn.openai.com/pdf/364a0908-ffef-4282-8d0e-c5cc2d499fe9/20261221-letter-re-artex.pdf)). Because any single AI provider sees only part of a broader operation, provider-side safeguards alone cannot stop multi-model intrusions — **target-side multi-stage log correlation and risk-prioritized patching** remain essential.
 
 ### Why it can still be detected — behavior is hard to hide
 
@@ -298,16 +299,16 @@ Notes for using this template:
 
 ### 4.5 Offline detection presets (internal/defense/logdetect)
 
-Liminwall includes `internal/defense/logdetect`, a pure-Go offline evaluation package with zero network I/O and no external datasets or images, that derives defensive triage signals from normalized in-memory observations (`Observation`; see [NOTICE](../../NOTICE) item 5 and `internal/defense/logdetect/LICENSE-MIT`). Operators opt in explicitly via `detection_preset` on defensive investigation case creation (`POST /api/defensive/cases`) or `investigation.ParseFilesWithPreset` / `Collection.DetectionPreset`. When the preset is left unspecified (`""` / `PresetNone`), preset evaluation stays disabled to preserve legacy behavior; unknown preset names fail closed at `ValidatePreset` and at the evaluation entrypoint without echoing untrusted input.
+Liminwall includes `internal/defense/logdetect`, a pure-Go offline evaluation package with zero network I/O and no external datasets or images, that derives defensive triage signals from normalized in-memory observations (`Observation`; see [NOTICE](../../NOTICE) item 5 and `internal/defense/logdetect/LICENSE-MIT`). Operators opt in explicitly via `detection_preset` on defensive investigation case creation (`POST /api/defensive/cases`) or `investigation.ParseFilesWithPreset` / `Collection.DetectionPreset`. When the preset is left unspecified (`""` / `PresetNone`), preset evaluation stays disabled to preserve legacy behavior; unknown preset names fail closed at `ValidatePreset` and at the evaluation entrypoint without echoing untrusted input. Because AI providers are deploying pre-model controls to block traffic identifiable as originating from offensive frameworks such as ARTEX even when individual prompts look benign ([OpenAI letter, 2026-12-21](https://cdn.openai.com/pdf/364a0908-ffef-4282-8d0e-c5cc2d499fe9/20261221-letter-re-artex.pdf), p. 4), Liminwall uses AOF-neutral defensive preset identifiers (`aof_*`) so API payloads and stored case records are never confused with offensive framework traffic.
 
 #### Available presets
 
 | Preset identifier | Scope | Registered rules | Behavior |
 | :--- | :--- | :---: | :--- |
 | `""` (default / unset) | None | 0 | Runs no preset rules and preserves legacy defense evaluation behavior. |
-| `artex_web_v1` | Web requests, account naming, sliding-window correlation | 17 | Enables only the Web, account-classification, and 10-minute correlation rules. |
-| `artex_audit_v1` | Linux `auditd` process execution auditing | 3 | Enables only the `SYSCALL`/`EXECVE` process-execution audit rules. |
-| `artex_splunk_v1` | Web/account correlation + `auditd` execution auditing | 20 | Evaluates all 20 rules (`artex_web_v1` plus `artex_audit_v1`). |
+| `aof_web_v1` | Web requests, account naming, sliding-window correlation | 17 | Enables only the Web, account-classification, and 10-minute correlation rules. |
+| `aof_audit_v1` | Linux `auditd` process execution auditing | 3 | Enables only the `SYSCALL`/`EXECVE` process-execution audit rules. |
+| `aof_splunk_v1` | Web/account correlation + `auditd` execution auditing | 20 | Evaluates all 20 rules (`aof_web_v1` plus `aof_audit_v1`). |
 
 #### Core detection categories and design contracts
 
@@ -427,6 +428,7 @@ Because autonomous attacks spread fast, write into your section 6 incident-respo
 ## References
 
 - Upstream lineage: `Autumn-27/artex` (no longer publicly accessible on GitHub as of 2026-12) / [jiwoochris/artex-ko](https://github.com/jiwoochris/artex-ko) (AGPL-3.0; see [NOTICE](../../NOTICE)). This document is the defensive material for Liminwall.
+- Primary disclosure on multi-model switching in agentic offensive frameworks (AOFs) and defensive implications: OpenAI, [Re: AI-Enabled Cyber Threats and ARTEX](https://cdn.openai.com/pdf/364a0908-ffef-4282-8d0e-c5cc2d499fe9/20261221-letter-re-artex.pdf) (letter to the U.S. House and Senate Homeland Security Committees, 2026-12-21).
 - The top-level [README security and misuse warning, scope of use, and legal notice](../../README.en.md).
 - The Japanese statutes this edition names are the Act on Prohibition of Unauthorized Computer Access for unauthorized access, Penal Code Article 234-2 for computer damage or misuse that obstructs someone's business, and the Act on the Protection of Personal Information for handling personal information. Each applies when its own elements are met. Unauthorized testing can also be unlawful where the target system is located. Secure written authorization and an agreed scope first.
 - Standard references for general web-security hardening: [OWASP Top 10](https://owasp.org/www-project-top-ten/), [OWASP ASVS (Application Security Verification Standard)](https://owasp.org/www-project-application-security-verification-standard/), [OWASP API Security Top 10](https://api-security.owasp.org/).

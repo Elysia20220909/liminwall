@@ -20,8 +20,8 @@ func Analyze(preset Preset, complete bool, truncated bool, obs []Observation) Re
 		unread:   make(map[string]bool),
 		complete: complete && !truncated,
 	}
-	webEnabled := preset == PresetArtexWebV1 || preset == PresetArtexSplunkV1
-	auditEnabled := preset == PresetArtexAuditV1 || preset == PresetArtexSplunkV1
+	webEnabled := preset == PresetAOFWebV1 || preset == PresetAOFSplunkV1
+	auditEnabled := preset == PresetAOFAuditV1 || preset == PresetAOFSplunkV1
 	if webEnabled {
 		a.register("art_account", "art_account_epoch", "art_typed_account_candidate", "art_multi_account", "web_ua_rotation",
 			"web_sqli", "web_sqli_quote_probe", "web_xss", "web_traversal", "web_cmd_webshell",

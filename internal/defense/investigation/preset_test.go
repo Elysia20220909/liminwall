@@ -86,7 +86,7 @@ func TestPresetDisabledPreservesLegacyAnalysis(t *testing.T) {
 	}
 
 	// An enabled preset only adds: everything the legacy analysis said remains.
-	c.DetectionPreset = logdetect.PresetArtexSplunkV1
+	c.DetectionPreset = logdetect.PresetAOFSplunkV1
 	on := presetAnalyze(c)
 	if len(on.Signals) <= len(off.Signals) || len(on.Limitations) <= len(off.Limitations) {
 		t.Fatal("preset added no result")
@@ -101,11 +101,13 @@ func TestPresetDisabledPreservesLegacyAnalysis(t *testing.T) {
 }
 
 func TestUnknownPresetRejectedAndHarmless(t *testing.T) {
-	const unknown = "synthetic-unknown-preset"
-	_, err := ParseFilesWithPreset([]InputFile{jsonl(presetRow(t, "a", nil))}, presetScope(), DefaultMapping(), true, false, nil, unknown)
-	if !errors.Is(err, ErrInvalid) || strings.Contains(err.Error(), unknown) {
-		t.Fatal("unknown preset accepted or echoed", err)
+	for _, unknown := range []string{"synthetic-unknown-preset", "artex_splunk_v1", "artex_web_v1", "artex_audit_v1"} {
+		_, err := ParseFilesWithPreset([]InputFile{jsonl(presetRow(t, "a", nil))}, presetScope(), DefaultMapping(), true, false, nil, unknown)
+		if !errors.Is(err, ErrInvalid) || strings.Contains(err.Error(), unknown) {
+			t.Fatalf("disallowed preset %q accepted or echoed: %v", unknown, err)
+		}
 	}
+	const unknown = "synthetic-unknown-preset"
 	c := presetParse(t, "", nil, jsonl(presetRow(t, "a", map[string]any{"jwt_alg": "none"})))
 	off := presetAnalyze(c)
 	c.DetectionPreset = unknown
@@ -118,7 +120,7 @@ func TestUnknownPresetRejectedAndHarmless(t *testing.T) {
 
 func TestKnownVerificationExcludedOnlyWithinRun(t *testing.T) {
 	file := jsonl(presetRow(t, "a", map[string]any{"jwt_alg": "none", "liminwall_verification_id": "run-1"}))
-	c := presetParse(t, logdetect.PresetArtexWebV1, []string{"run-1"}, file)
+	c := presetParse(t, logdetect.PresetAOFWebV1, []string{"run-1"}, file)
 	if len(signalsOf(presetAnalyze(c), "web_jwt_none")) != 0 {
 		t.Fatal("registered verification reported as a finding")
 	}
@@ -127,7 +129,7 @@ func TestKnownVerificationExcludedOnlyWithinRun(t *testing.T) {
 	if len(signalsOf(presetAnalyze(c), "web_jwt_none")) != 1 {
 		t.Fatal("marker alone hid an event outside its run")
 	}
-	c = presetParse(t, logdetect.PresetArtexWebV1, []string{"run-2"}, file)
+	c = presetParse(t, logdetect.PresetAOFWebV1, []string{"run-2"}, file)
 	if len(signalsOf(presetAnalyze(c), "web_jwt_none")) != 1 {
 		t.Fatal("unregistered marker hid an event")
 	}
@@ -137,11 +139,11 @@ func TestPresetExcludesAlertRows(t *testing.T) {
 	for _, kind := range []string{"alert", "ALERT", "警報", "경보"} {
 		request := presetRow(t, "request", map[string]any{"jwt_alg": "none"})
 		alert := presetRow(t, "alert", map[string]any{"jwt_alg": "none", "event_kind": kind})
-		s := signalsOf(presetAnalyze(presetParse(t, logdetect.PresetArtexWebV1, nil, jsonl(request, alert))), "web_jwt_none")
+		s := signalsOf(presetAnalyze(presetParse(t, logdetect.PresetAOFWebV1, nil, jsonl(request, alert))), "web_jwt_none")
 		if len(s) != 1 || len(s[0].EvidenceRefs) != 1 {
 			t.Errorf("%s: alert counted as a second request: %+v", kind, s)
 		}
-		only := presetAnalyze(presetParse(t, logdetect.PresetArtexWebV1, nil, jsonl(alert)))
+		only := presetAnalyze(presetParse(t, logdetect.PresetAOFWebV1, nil, jsonl(alert)))
 		if len(signalsOf(only, "web_jwt_none")) != 0 || !slices.Contains(undecided(only), "web_jwt_none") {
 			t.Errorf("%s: alert row used as detection or as negative evidence", kind)
 		}
@@ -149,7 +151,7 @@ func TestPresetExcludesAlertRows(t *testing.T) {
 }
 
 func TestMissingFieldCannotProduceFalseClean(t *testing.T) {
-	a := presetAnalyze(presetParse(t, logdetect.PresetArtexSplunkV1, nil, jsonl(presetRow(t, "a", nil))))
+	a := presetAnalyze(presetParse(t, logdetect.PresetAOFSplunkV1, nil, jsonl(presetRow(t, "a", nil))))
 	for _, id := range []string{"web_jwt_none", "web_ssrf_metadata", "web_ua_rotation", "art_account", "audit_user_exec"} {
 		if !slices.Contains(undecided(a), id) {
 			t.Errorf("%s: absent field reported as clean", id)
@@ -160,7 +162,7 @@ func TestMissingFieldCannotProduceFalseClean(t *testing.T) {
 	}
 
 	clean := map[string]any{"jwt_alg": "HS256"}
-	if slices.Contains(undecided(presetAnalyze(presetParse(t, logdetect.PresetArtexWebV1, nil, jsonl(presetRow(t, "a", clean))))), "web_jwt_none") {
+	if slices.Contains(undecided(presetAnalyze(presetParse(t, logdetect.PresetAOFWebV1, nil, jsonl(presetRow(t, "a", clean))))), "web_jwt_none") {
 		t.Fatal("usable algorithm treated as missing")
 	}
 	// A value we could not read or inspect must not be covered up by a clean row.
@@ -169,7 +171,7 @@ func TestMissingFieldCannotProduceFalseClean(t *testing.T) {
 		"nested value":       {"jwt_alg": map[string]any{"name": "none"}},
 		"oversized body":     {"req_body": strings.Repeat("x", 64<<10) + "<script>"},
 	} {
-		b := presetAnalyze(presetParse(t, logdetect.PresetArtexWebV1, nil, jsonl(presetRow(t, "a", clean), presetRow(t, "b", extra))))
+		b := presetAnalyze(presetParse(t, logdetect.PresetAOFWebV1, nil, jsonl(presetRow(t, "a", clean), presetRow(t, "b", extra))))
 		for _, id := range []string{"web_jwt_none", "web_xss"} {
 			if !slices.Contains(undecided(b), id) {
 				t.Errorf("%s: %s reported as clean", name, id)
@@ -177,7 +179,7 @@ func TestMissingFieldCannotProduceFalseClean(t *testing.T) {
 		}
 	}
 	// Without its header a CSV row has no field names.
-	c := presetParse(t, logdetect.PresetArtexWebV1, nil, InputFile{Name: "a.csv", Content: "timestamp,target,path,jwt_alg\n2026-01-01T00:05:00Z,juice-shop:3000,/a,HS256\n"})
+	c := presetParse(t, logdetect.PresetAOFWebV1, nil, InputFile{Name: "a.csv", Content: "timestamp,target,path,jwt_alg\n2026-01-01T00:05:00Z,juice-shop:3000,/a,HS256\n"})
 	c.Files = nil
 	if !slices.Contains(undecided(presetAnalyze(c)), "web_xss") {
 		t.Error("unreadable record reported as clean")
@@ -185,7 +187,7 @@ func TestMissingFieldCannotProduceFalseClean(t *testing.T) {
 }
 
 func TestTruncationCannotProduceFalseClean(t *testing.T) {
-	c := presetParse(t, logdetect.PresetArtexWebV1, nil, jsonl(presetRow(t, "a", map[string]any{"jwt_alg": "none"})))
+	c := presetParse(t, logdetect.PresetAOFWebV1, nil, jsonl(presetRow(t, "a", map[string]any{"jwt_alg": "none"})))
 	if slices.Contains(undecided(presetAnalyze(c)), "web_xss") {
 		t.Fatal("complete collection cannot be judged")
 	}
@@ -221,7 +223,7 @@ func presetMixedFiles() []InputFile {
 }
 
 func TestEveryPresetEvidenceRefExists(t *testing.T) {
-	for _, preset := range []string{logdetect.PresetArtexSplunkV1, logdetect.PresetArtexWebV1, logdetect.PresetArtexAuditV1} {
+	for _, preset := range []string{logdetect.PresetAOFSplunkV1, logdetect.PresetAOFWebV1, logdetect.PresetAOFAuditV1} {
 		c := presetParse(t, preset, nil, presetMixedFiles()...)
 		refs := map[string]bool{}
 		for _, e := range c.Events {
@@ -249,7 +251,7 @@ func TestEveryPresetEvidenceRefExists(t *testing.T) {
 }
 
 func TestPresetOutputContainsNoSensitiveValues(t *testing.T) {
-	c := presetParse(t, logdetect.PresetArtexSplunkV1, nil, presetMixedFiles()...)
+	c := presetParse(t, logdetect.PresetAOFSplunkV1, nil, presetMixedFiles()...)
 	a := presetAnalyze(c)
 	if len(signalsOf(a, "web_ua_rotation")) == 0 || len(signalsOf(a, "art_multi_account")) == 0 {
 		t.Fatal("fixture does not exercise the sensitive rules")
@@ -273,7 +275,7 @@ func TestPresetOutputContainsNoSensitiveValues(t *testing.T) {
 }
 
 func TestPresetResultDeterministic(t *testing.T) {
-	c := presetParse(t, logdetect.PresetArtexSplunkV1, nil, presetMixedFiles()...)
+	c := presetParse(t, logdetect.PresetAOFSplunkV1, nil, presetMixedFiles()...)
 	want := presetAnalyze(c)
 	keys := map[string]bool{}
 	for _, s := range want.Signals {
@@ -298,7 +300,7 @@ func TestPresetSignalLimitIsReported(t *testing.T) {
 	for i := range maxPresetSignalsPerRule + 1 {
 		rows = append(rows, presetRow(t, fmt.Sprint(i), map[string]any{"jwt_alg": "none", "source": fmt.Sprint("sensor-", i), "vhost": "169.254.169.254"}))
 	}
-	a := presetAnalyze(presetParse(t, logdetect.PresetArtexWebV1, nil, jsonl(rows...)))
+	a := presetAnalyze(presetParse(t, logdetect.PresetAOFWebV1, nil, jsonl(rows...)))
 	if n := len(signalsOf(a, "web_jwt_none")); n != maxPresetSignalsPerRule {
 		t.Fatal("unbounded signals", n)
 	}
@@ -308,7 +310,7 @@ func TestPresetSignalLimitIsReported(t *testing.T) {
 }
 
 func TestPresetCSVJSONLAndAuditTogether(t *testing.T) {
-	c := presetParse(t, logdetect.PresetArtexSplunkV1, nil, presetMixedFiles()...)
+	c := presetParse(t, logdetect.PresetAOFSplunkV1, nil, presetMixedFiles()...)
 	a := presetAnalyze(c)
 	csvRef, auditRefs := "", []string{}
 	for _, e := range c.Events {
@@ -347,7 +349,7 @@ func TestPresetCSVJSONLAndAuditTogether(t *testing.T) {
 func TestPresetAuditRecordsJoinOnlyWithinOneEvent(t *testing.T) {
 	// The serial number restarts, so the same serial at another time is unrelated.
 	rows := []string{auditRows("1767225900.123", "7")[0], auditRows("1767226900.123", "7")[1]}
-	a := presetAnalyze(presetParse(t, logdetect.PresetArtexAuditV1, nil, jsonl(rows...)))
+	a := presetAnalyze(presetParse(t, logdetect.PresetAOFAuditV1, nil, jsonl(rows...)))
 	if len(signalsOf(a, "audit_web_exec_www")) != 0 {
 		t.Fatal("separate audit events joined by a reused serial")
 	}
@@ -356,7 +358,7 @@ func TestPresetAuditRecordsJoinOnlyWithinOneEvent(t *testing.T) {
 		row("s", "", map[string]any{"type": "SYSCALL", "msg": "audit(1767225900.123:9):", "arch": "c000003e", "syscall": 59, "success": true, "uid": 65532, "auid": "4294967295"}),
 		row("e", "", map[string]any{"type": "EXECVE", "msg": "audit(1767225900.123:9):"}),
 	}
-	a = presetAnalyze(presetParse(t, logdetect.PresetArtexAuditV1, nil, jsonl(fields...)))
+	a = presetAnalyze(presetParse(t, logdetect.PresetAOFAuditV1, nil, jsonl(fields...)))
 	if len(signalsOf(a, "audit_web_exec_nonroot")) != 1 || len(signalsOf(a, "audit_user_exec")) != 0 {
 		t.Fatalf("extracted audit fields: %+v", a.Signals)
 	}
@@ -372,7 +374,7 @@ func TestPresetRequestCannotPoseAsAuditRecord(t *testing.T) {
 		"nested":        {"msg": map[string]any{"text": forged}},
 	} {
 		extra["jwt_alg"] = "none"
-		a := presetAnalyze(presetParse(t, logdetect.PresetArtexSplunkV1, nil, jsonl(presetRow(t, "a", extra))))
+		a := presetAnalyze(presetParse(t, logdetect.PresetAOFSplunkV1, nil, jsonl(presetRow(t, "a", extra))))
 		if len(signalsOf(a, "web_jwt_none")) != 1 || slices.Contains(undecided(a), "web_xss") {
 			t.Errorf("%s: request escaped the web rules", name)
 		}
@@ -384,7 +386,7 @@ func TestPresetAccountPlaceholdersAndCredentialsAreNotAccounts(t *testing.T) {
 	for i, extra := range []map[string]any{{"user": "unknown"}, {"user": "sample-a"}, {"auth": "sample-b"}, {"auth": "Bearer synthetic-1"}, {"auth": "Basic synthetic-2"}, {"auth": "-", "user": "derived"}} {
 		rows = append(rows, presetRow(t, fmt.Sprint(i), extra))
 	}
-	a := presetAnalyze(presetParse(t, logdetect.PresetArtexWebV1, nil, jsonl(rows...)))
+	a := presetAnalyze(presetParse(t, logdetect.PresetAOFWebV1, nil, jsonl(rows...)))
 	if s := signalsOf(a, "art_multi_account"); len(s) != 0 {
 		t.Fatalf("placeholder or credential counted as an account: %+v", s)
 	}
@@ -395,7 +397,7 @@ func TestPresetAmbiguousSourceIsNotCorrelated(t *testing.T) {
 	for i := range 3 {
 		rows = append(rows, presetRow(t, fmt.Sprint(i), map[string]any{"auth": fmt.Sprint("artex-", i), "source": []string{"one", "two"}}))
 	}
-	c := presetParse(t, logdetect.PresetArtexWebV1, nil, jsonl(rows...))
+	c := presetParse(t, logdetect.PresetAOFWebV1, nil, jsonl(rows...))
 	for i := range c.Events {
 		c.Events[i].Source = "same" // The flag alone must prevent correlation.
 	}
@@ -413,7 +415,7 @@ func TestPresetRawURIAndQueryInspectedWithQuestionMarkOrNormalizedPath(t *testin
 		row("qmark", "/a?b", map[string]any{"uri_query": "q=union+select+1"}),
 		row("norm", "/app/config.yml", map[string]any{"request_uri": "/static/..%2f..%2fapp/config.yml"}),
 	}
-	a := presetAnalyze(presetParse(t, logdetect.PresetArtexWebV1, nil, jsonl(rows...)))
+	a := presetAnalyze(presetParse(t, logdetect.PresetAOFWebV1, nil, jsonl(rows...)))
 	if len(signalsOf(a, "web_sqli")) != 1 {
 		t.Fatalf("misseduri_query SQLi when path had '?': %+v", a.Signals)
 	}
@@ -428,7 +430,7 @@ func TestPresetBidirectionalAuditSpoofingBlocked(t *testing.T) {
 		"req_body": "q=union+select+1",
 		"msg":      "audit(1767225900.123:1):",
 	})
-	a := presetAnalyze(presetParse(t, logdetect.PresetArtexSplunkV1, nil, jsonl(pathless)))
+	a := presetAnalyze(presetParse(t, logdetect.PresetAOFSplunkV1, nil, jsonl(pathless)))
 	if len(signalsOf(a, "web_sqli")) != 1 {
 		t.Fatalf("pathless request escaped web inspection via msg=audit: %+v", a.Signals)
 	}
@@ -444,7 +446,7 @@ func TestPresetBidirectionalAuditSpoofingBlocked(t *testing.T) {
 			"_raw":      `type=EXECVE msg=audit(1767225900.123:55): argc=1 a0="id"`,
 		}),
 	}
-	a = presetAnalyze(presetParse(t, logdetect.PresetArtexSplunkV1, nil, jsonl(forgedAudit...)))
+	a = presetAnalyze(presetParse(t, logdetect.PresetAOFSplunkV1, nil, jsonl(forgedAudit...)))
 	if len(signalsOf(a, "audit_web_exec_www")) != 0 {
 		t.Fatalf("HTTP records fabricated audit_web_exec_www: %+v", a.Signals)
 	}
@@ -455,7 +457,7 @@ func TestPresetVhostTargetMappingAndExcludedAlertsAndSourceRedaction(t *testing.
 	m := DefaultMapping()
 	m.Target = "vhost"
 	body := `{"timestamp":"2026-01-01T00:05:00Z","vhost":"juice-shop:3000","source_ip":"192.0.2.10","path":"/index","status":200}`
-	c, err := ParseFilesWithPreset([]InputFile{jsonl(body)}, presetScope(), m, true, false, nil, logdetect.PresetArtexWebV1)
+	c, err := ParseFilesWithPreset([]InputFile{jsonl(body)}, presetScope(), m, true, false, nil, logdetect.PresetAOFWebV1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -470,7 +472,7 @@ func TestPresetVhostTargetMappingAndExcludedAlertsAndSourceRedaction(t *testing.
 		row("al", "/login", map[string]any{"event_kind": "alert", "jwt_alg": "none"}),
 		row("ok", "/index", map[string]any{"jwt_alg": "HS256"}),
 	}
-	a = presetAnalyze(presetParse(t, logdetect.PresetArtexWebV1, nil, jsonl(alertAndReq...)))
+	a = presetAnalyze(presetParse(t, logdetect.PresetAOFWebV1, nil, jsonl(alertAndReq...)))
 	if !strings.Contains(strings.Join(a.Limitations, "\n"), "警報の記録 1 件") {
 		t.Fatalf("missing excluded alert count in Limitations: %v", a.Limitations)
 	}
@@ -482,7 +484,7 @@ func TestPresetVhostTargetMappingAndExcludedAlertsAndSourceRedaction(t *testing.
 		presetRow(t, "s3", map[string]any{"auth": "NTLM TlR1"}),
 		presetRow(t, "s4", map[string]any{"auth": "Token tok-1"}),
 	}
-	a = presetAnalyze(presetParse(t, logdetect.PresetArtexWebV1, nil, jsonl(secRows...)))
+	a = presetAnalyze(presetParse(t, logdetect.PresetAOFWebV1, nil, jsonl(secRows...)))
 	rawOut, _ := json.Marshal(a)
 	if strings.Contains(string(rawOut), "topsecret") {
 		t.Fatalf("source URL secret leaked into analysis output: %s", string(rawOut))

@@ -107,7 +107,7 @@ func TestDefensiveCaseUnknownPresetRejectedBeforeDatabase(t *testing.T) {
 	if !errors.Is(err, ErrDefenseInvalid) || strings.Contains(err.Error(), unknown) || connector.attempts != 0 {
 		t.Fatal("unknown preset reached the database or was echoed", err, connector.attempts)
 	}
-	in.Collection.DetectionPreset = logdetect.PresetArtexSplunkV1
+	in.Collection.DetectionPreset = logdetect.PresetAOFSplunkV1
 	if _, err = d.SaveDefensiveCase(t.Context(), in); !errors.Is(err, errNoTestDatabase) {
 		t.Fatal("known preset did not pass validation", err)
 	}
@@ -118,7 +118,7 @@ func defensivePresetInput(t *testing.T) DefensiveCase {
 	in := defensiveCaseInput(t)
 	content := fmt.Sprintf(`{"timestamp":%q,"target":"app.example","path":"/login","jwt_alg":"none"}`, in.Scope.Start.Add(time.Minute).Format(time.RFC3339Nano))
 	var err error
-	in.Collection, err = investigation.ParseFilesWithPreset([]investigation.InputFile{{Name: "source.jsonl", Content: content}}, in.Scope, in.Mapping, true, false, nil, logdetect.PresetArtexWebV1)
+	in.Collection, err = investigation.ParseFilesWithPreset([]investigation.InputFile{{Name: "source.jsonl", Content: content}}, in.Scope, in.Mapping, true, false, nil, logdetect.PresetAOFWebV1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +137,7 @@ func assertStoredPreset(t *testing.T, d *DB, in DefensiveCase) *DefensiveCase {
 		t.Fatal(err)
 	}
 	signals := restored.Analysis.Signals
-	if restored.Collection.DetectionPreset != logdetect.PresetArtexWebV1 || len(signals) != 1 || signals[0].Kind != "web_jwt_none" || signals[0].EvidenceRefs[0] != restored.Collection.Events[0].Ref {
+	if restored.Collection.DetectionPreset != logdetect.PresetAOFWebV1 || len(signals) != 1 || signals[0].Kind != "web_jwt_none" || signals[0].EvidenceRefs[0] != restored.Collection.Events[0].Ref {
 		t.Fatalf("preset result not stored: %q %+v", restored.Collection.DetectionPreset, signals)
 	}
 	return restored

@@ -104,7 +104,7 @@ func TestSpike(t *testing.T) {
 		t.Errorf("three times median %v", s)
 	}
 	for _, flags := range [][2]bool{{false, false}, {true, true}} {
-		status(t, Analyze(PresetArtexWebV1, flags[0], flags[1], obs), id, StatusInsufficientData)
+		status(t, Analyze(PresetAOFWebV1, flags[0], flags[1], obs), id, StatusInsufficientData)
 	}
 	for _, counts := range [][]int{{1, 1, 1, 1, 1, 6}, {1, 1, 0, 1, 1, 1, 6}, {1, 1, 1, 1, 1, 1, 4}, {1, 1, 1, 3, 3, 3, 5}, {1, 1, 2, 3, 3, 3, 7}} {
 		status(t, web(bucketEvents(counts...)...), id, StatusInsufficientData)

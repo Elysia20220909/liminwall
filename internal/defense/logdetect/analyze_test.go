@@ -16,7 +16,7 @@ func ptr[T any](v T) *T { return &v }
 func event(ref string, w WebFields) Observation {
 	return Observation{Ref: ref, Timestamp: start, Source: "source", Target: "asset", SourceIP: "192.0.2.1", Web: &w}
 }
-func web(obs ...Observation) Result { return Analyze(PresetArtexWebV1, true, false, obs) }
+func web(obs ...Observation) Result { return Analyze(PresetAOFWebV1, true, false, obs) }
 func hits(r Result, id string) []Signal {
 	var out []Signal
 	for _, s := range r.Signals {
@@ -39,21 +39,23 @@ func status(t *testing.T, r Result, id, want string) {
 	t.Errorf("missing rule %s", id)
 }
 func TestPresets(t *testing.T) {
-	for _, p := range []string{"", "artex_splunk_v1", "artex_web_v1", "artex_audit_v1"} {
+	for _, p := range []string{"", "aof_splunk_v1", "aof_web_v1", "aof_audit_v1"} {
 		if ValidatePreset(p) != nil {
 			t.Errorf("rejected %q", p)
 		}
 	}
-	if ValidatePreset("unknown") == nil {
-		t.Error("accepted unknown")
-	}
-	for _, p := range []Preset{PresetNone, "unknown"} {
-		r := Analyze(p, true, false, []Observation{event("a", WebFields{JWTAlg: "none"})})
-		if len(r.Signals)+len(r.Rules) != 0 {
-			t.Error("unexpected fallback")
+	for _, bad := range []string{"unknown", "artex_splunk_v1", "artex_web_v1", "artex_audit_v1"} {
+		if ValidatePreset(bad) == nil {
+			t.Errorf("accepted disallowed preset %q", bad)
 		}
 	}
-	for p, n := range map[Preset]int{PresetArtexSplunkV1: 20, PresetArtexWebV1: 17, PresetArtexAuditV1: 3} {
+	for _, p := range []Preset{PresetNone, "unknown", "artex_splunk_v1"} {
+		r := Analyze(p, true, false, []Observation{event("a", WebFields{JWTAlg: "none"})})
+		if len(r.Signals)+len(r.Rules) != 0 {
+			t.Errorf("unexpected fallback for %q", p)
+		}
+	}
+	for p, n := range map[Preset]int{PresetAOFSplunkV1: 20, PresetAOFWebV1: 17, PresetAOFAuditV1: 3} {
 		if got := len(Analyze(p, true, false, nil).Rules); got != n {
 			t.Errorf("%s: %d rules, want %d", p, got, n)
 		}
@@ -74,7 +76,7 @@ func TestCoverage(t *testing.T) {
 	status(t, r, "web_xss", StatusNotObserved)
 	for _, flags := range [][2]bool{{false, false}, {true, true}, {false, true}} {
 		one.Web.JWTAlg = "none"
-		r := Analyze(PresetArtexWebV1, flags[0], flags[1], []Observation{one})
+		r := Analyze(PresetAOFWebV1, flags[0], flags[1], []Observation{one})
 		status(t, r, "web_xss", StatusInsufficientData)
 		status(t, r, "web_jwt_none", StatusSuspicious)
 	}

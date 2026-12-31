@@ -14,7 +14,7 @@ func auditRows() []Observation {
 	b.Audit = &AuditFields{Host: "host", AuditSerial: "1", RecordType: "EXECVE"}
 	return []Observation{b, a}
 }
-func auditResult(obs []Observation) Result { return Analyze(PresetArtexAuditV1, true, false, obs) }
+func auditResult(obs []Observation) Result { return Analyze(PresetAOFAuditV1, true, false, obs) }
 func TestAudit(t *testing.T) {
 	for _, pair := range [][2]string{{"c000003e", "59"}, {"c000003e", "322"}, {"40000003", "11"}, {"40000003", "358"}, {"", "execve"}, {"", "execveat"}} {
 		obs := auditRows()
