@@ -1,9 +1,10 @@
 package securitysource
 
 import (
-	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -260,7 +261,7 @@ func FetchClosedLoopRules(ctx context.Context, c Config, auth Credentials, q Que
 	if err != nil {
 		return out, err
 	}
-	results, rows, complete, warnings, err := parseInvestigationExport(body)
+	results, rows, complete, terminal, warnings, err := parseInvestigationExportState(body)
 	out.TotalRows = rows
 	out.Complete = complete
 	for _, warning := range warnings {
@@ -272,17 +273,18 @@ func FetchClosedLoopRules(ctx context.Context, c Config, auth Credentials, q Que
 		return out, err
 	}
 	out.Files[0].Rows = rows
-	out.Files = append(out.Files, investigation.FileEvidence{Name: "splunk-shadow-events.jsonl", SHA256: closedloop.Hash(results), Bytes: len(results), Rows: rows, Content: string(results)})
+	resultsStr := string(results)
+	out.Files = append(out.Files, investigation.FileEvidence{Name: "splunk-shadow-events.jsonl", SHA256: closedloop.Hash(results), Bytes: len(results), Rows: rows, Content: resultsStr})
 	if rows > investigation.MaxRows {
 		out.Truncated += rows - investigation.MaxRows
 	}
 	// Unlike historical hunting, a live no-match needs a completed terminal
 	// envelope even for zero rows. Empty/diagnostic-only HTTP 200 is inconclusive.
-	if rows == 0 && !closedLoopTerminal(body) {
+	if rows == 0 && !terminal {
 		out.warn(locale.T("Splunk 検索の完了表示がないため、空の結果が完全かどうかを確認できませんでした"))
 	}
 	mapping.Timestamp = "_time"
-	collection, err := investigation.ParseFiles([]investigation.InputFile{{Name: "splunk-shadow-events.jsonl", Content: string(results)}}, scope, mapping, complete, false, []string{q.CorrelationID})
+	collection, err := investigation.ParseFiles([]investigation.InputFile{{Name: "splunk-shadow-events.jsonl", Content: resultsStr}}, scope, mapping, complete, false, []string{q.CorrelationID})
 	if err != nil {
 		out.ErrorCode = "invalid_events"
 		out.warn(locale.T("Splunk の元イベントの範囲とフィールドマッピングを確認できませんでした"))
@@ -295,13 +297,17 @@ func FetchClosedLoopRules(ctx context.Context, c Config, auth Credentials, q Que
 	if collection.Stats.UnrelatedTarget+collection.Stats.UnrelatedPath+collection.Stats.OutsideWindow > 0 {
 		out.warn(locale.T("設定された対象・パス・時刻の範囲外のイベントが返されました"))
 	}
-	seen := map[string]string{}
+	preparedBaseline := prepareClosedLoopRule(baseline)
+	preparedCandidate := prepareClosedLoopRule(candidate)
+	seen := make(map[string]string, len(collection.Events))
+	out.Events = make([]ClosedLoopRuleEvent, 0, len(collection.Events))
 	for _, event := range collection.Events {
 		if event.VerificationID != q.CorrelationID {
 			out.warn(locale.T("設定された実行 UUID と異なるイベントが返されました"))
 			continue
 		}
-		fields, fallback, err := closedLoopObjects([]byte(event.Raw))
+		rawBytes := []byte(event.Raw)
+		fields, fallback, err := closedLoopObjects(rawBytes)
 		if err != nil || closedLoopScalar(fields["index"]) != c.Index || closedLoopScalar(fields["sourcetype"]) != c.AuditSourcetype {
 			out.warn(locale.T("監査ログの出所または元イベントの形式を確認できませんでした"))
 			continue
@@ -310,12 +316,12 @@ func FetchClosedLoopRules(ctx context.Context, c Config, auth Credentials, q Que
 		if closedLoopPayloadTruncated(fields, fallback) {
 			out.warn(locale.T("元のリクエストフィールドが収集機能で切り詰められました。リクエスト全体に対するルール結果は確認できません"))
 		}
-		if base != matchClosedLoopRule(fields, fallback, baseline) || cand != matchClosedLoopRule(fields, fallback, candidate) {
+		if base != matchPreparedClosedLoopRule(fields, fallback, preparedBaseline) || cand != matchPreparedClosedLoopRule(fields, fallback, preparedCandidate) {
 			out.warn(locale.T("Splunk のルール結果と、元フィールドの条件判定が一致しません"))
 			base, cand = "unknown", "unknown"
 		}
-		id := closedLoopEventID(fields, fallback, mapping, c.Index, []byte(event.Raw))
-		hash := closedloop.Hash([]byte(event.Raw))
+		hash := closedloop.Hash(rawBytes)
+		id := closedLoopEventID(fields, fallback, mapping, c.Index, hash)
 		if previous, exists := seen[id]; exists {
 			if previous != hash {
 				out.warn(locale.T("同じ元イベント ID に、異なるログが返されました"))
@@ -323,29 +329,9 @@ func FetchClosedLoopRules(ctx context.Context, c Config, auth Credentials, q Que
 			continue
 		}
 		seen[id] = hash
-		out.Events = append(out.Events, ClosedLoopRuleEvent{EventID: id, OccurredAt: event.Timestamp, Baseline: base, Candidate: cand, Raw: json.RawMessage(event.Raw)})
+		out.Events = append(out.Events, ClosedLoopRuleEvent{EventID: id, OccurredAt: event.Timestamp, Baseline: base, Candidate: cand, Raw: json.RawMessage(rawBytes)})
 	}
 	return out, nil
-}
-
-func closedLoopTerminal(body []byte) bool {
-	scan := bufio.NewScanner(bytes.NewReader(body))
-	scan.Buffer(make([]byte, 4096), maxResponseBytes)
-	terminal := false
-	for scan.Scan() {
-		if len(bytes.TrimSpace(scan.Bytes())) == 0 {
-			continue
-		}
-		var row struct {
-			LastRow bool `json:"lastrow"`
-			Preview bool `json:"preview"`
-		}
-		if decodeInvestigationEnvelope(scan.Bytes(), &row) != nil || row.Preview {
-			return false
-		}
-		terminal = row.LastRow
-	}
-	return terminal && scan.Err() == nil
 }
 
 // Reuse the connector's TLS pin/PKI/redirect/proxy/time limits, but retain a
@@ -494,34 +480,78 @@ func closedLoopScalarOK(value any) (string, bool) {
 	return "", false
 }
 
+type preparedClosedLoopCondition struct {
+	field           string
+	truncationField string
+	expected        string
+	isContains      bool
+	caseSensitive   bool
+}
+
+type preparedClosedLoopBranch struct {
+	all []preparedClosedLoopCondition
+}
+
+type preparedClosedLoopRule struct {
+	any []preparedClosedLoopBranch
+}
+
+func prepareClosedLoopRule(rule closedloop.Rule) preparedClosedLoopRule {
+	branches := make([]preparedClosedLoopBranch, len(rule.Any))
+	for i, branch := range rule.Any {
+		conds := make([]preparedClosedLoopCondition, len(branch.All))
+		for j, cond := range branch.All {
+			expected := cond.Value
+			if !cond.CaseSensitive {
+				expected = strings.ToLower(expected)
+			}
+			conds[j] = preparedClosedLoopCondition{
+				field:           cond.Field,
+				truncationField: closedLoopTruncationField(cond.Field),
+				expected:        expected,
+				isContains:      cond.Op == "contains",
+				caseSensitive:   cond.CaseSensitive,
+			}
+		}
+		branches[i] = preparedClosedLoopBranch{all: conds}
+	}
+	return preparedClosedLoopRule{any: branches}
+}
+
 func matchClosedLoopRule(fields, fallback map[string]any, rule closedloop.Rule) string {
+	return matchPreparedClosedLoopRule(fields, fallback, prepareClosedLoopRule(rule))
+}
+
+func matchPreparedClosedLoopRule(fields, fallback map[string]any, rule preparedClosedLoopRule) string {
 	unknown := false
-	for _, branch := range rule.Any {
+	for _, branch := range rule.any {
 		branchUnknown, branchFalse := false, false
-		for _, cond := range branch.All {
-			if flag := closedLoopTruncationField(cond.Field); flag != "" && closedLoopTrue(closedLoopValue(fields, fallback, flag)) {
+		for _, cond := range branch.all {
+			if cond.truncationField != "" && closedLoopTrue(closedLoopValue(fields, fallback, cond.truncationField)) {
 				branchUnknown = true
 				continue
 			}
-			value, ok := closedLoopScalarOK(closedLoopValue(fields, fallback, cond.Field))
+			value, ok := closedLoopScalarOK(closedLoopValue(fields, fallback, cond.field))
 			if !ok {
 				branchUnknown = true
 				continue
 			}
-			expected := cond.Value
-			if !cond.CaseSensitive {
-				value, expected = strings.ToLower(value), strings.ToLower(expected)
+			if !cond.caseSensitive {
+				value = strings.ToLower(value)
 			}
-			hit := value == expected
-			if cond.Op == "contains" {
-				hit = strings.Contains(value, expected)
+			hit := value == cond.expected
+			if cond.isContains {
+				hit = strings.Contains(value, cond.expected)
 			}
-			branchFalse = branchFalse || !hit
+			if !hit {
+				branchFalse = true
+				break
+			}
 		}
 		if !branchFalse && !branchUnknown {
 			return "match"
 		}
-		unknown = unknown || !branchFalse && branchUnknown
+		unknown = unknown || (!branchFalse && branchUnknown)
 	}
 	if unknown {
 		return "unknown"
@@ -551,7 +581,7 @@ func closedLoopPayloadTruncated(fields, fallback map[string]any) bool {
 	return false
 }
 
-func closedLoopEventID(fields, fallback map[string]any, mapping investigation.Mapping, index string, raw []byte) string {
+func closedLoopEventID(fields, fallback map[string]any, mapping investigation.Mapping, index, rawHash string) string {
 	// Prefer source's native event ID so it joins to audit_event_id in alerts.
 	if id := closedLoopScalar(closedLoopValue(fields, fallback, mapping.EventID)); id != "" {
 		return id
@@ -559,7 +589,32 @@ func closedLoopEventID(fields, fallback map[string]any, mapping investigation.Ma
 	if id := closedLoopScalar(fields["_cd"]); id != "" {
 		return index + ":" + closedLoopScalar(fields["splunk_server"]) + ":" + closedLoopScalar(fields["_bkt"]) + ":" + id
 	}
-	return "sha256:" + closedloop.Hash(raw)
+	return "sha256:" + rawHash
+}
+
+func hashStringSHA256(s string) string {
+	h := sha256.New()
+	var buf [4096]byte
+	for len(s) > 0 {
+		n := copy(buf[:], s)
+		_, _ = h.Write(buf[:n])
+		s = s[n:]
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// cloneUploadProvenance performs a deep struct copy without serializing up to
+// 4 MiB of uploaded raw file content through encoding/json.
+func cloneUploadProvenance(src *UploadProvenance) *UploadProvenance {
+	if src == nil {
+		return nil
+	}
+	cp := *src
+	if src.Files != nil {
+		cp.Files = make([]UploadedFileEvidence, len(src.Files))
+		copy(cp.Files, src.Files)
+	}
+	return &cp
 }
 
 // EvaluateClosedLoopFile evaluates previously collected uploaded audit evidence.
@@ -581,22 +636,15 @@ func EvaluateClosedLoopFile(c Config, q Query, scope investigation.Scope, mappin
 	total := 0
 	for _, file := range evidence.Upload.Files {
 		total += len(file.Content)
-		if total > MaxUploadBytes || file.Bytes != len(file.Content) || file.SHA256 != closedloop.Hash([]byte(file.Content)) {
+		if total > MaxUploadBytes || file.Bytes != len(file.Content) || file.SHA256 != hashStringSHA256(file.Content) {
 			return nil, fmt.Errorf(locale.T("%w: アップロードファイルの原文・サイズ・ハッシュを確認できません"), ErrInvalid)
 		}
 	}
 	// Result sanitization/export must never mutate the stored original upload.
-	uploadJSON, err := json.Marshal(evidence.Upload)
-	if err != nil {
-		return nil, fmt.Errorf(locale.T("%w: アップロードされた証跡を保存できませんでした"), ErrInvalid)
-	}
-	var upload UploadProvenance
-	if err = json.Unmarshal(uploadJSON, &upload); err != nil {
-		return nil, fmt.Errorf(locale.T("%w: アップロードされた証跡を保存できませんでした"), ErrInvalid)
-	}
+	upload := cloneUploadProvenance(evidence.Upload)
 	out := newClosedLoopResult(q, baseline, candidate, "file_rule_evaluation")
 	out.Engine = "file-shadow-exact-contains-v1"
-	out.Complete, out.CollectedAt, out.Upload = evidence.Complete, evidence.CollectedAt, &upload
+	out.Complete, out.CollectedAt, out.Upload = evidence.Complete, evidence.CollectedAt, upload
 	out.Warnings = append(out.Warnings, "file_matches_are_not_emitted_alerts", "upload_provenance_attested_by_uploader")
 	for _, warning := range evidence.Warnings {
 		out.warn(warning)
@@ -605,6 +653,8 @@ func EvaluateClosedLoopFile(c Config, q Query, scope investigation.Scope, mappin
 		out.warn(locale.T("アップロードされた証跡が、実行全体の検索区間を含んでいません"))
 	}
 	out.Truncated = evidence.Upload.Stats.Truncated
+	preparedBaseline := prepareClosedLoopRule(baseline)
+	preparedCandidate := prepareClosedLoopRule(candidate)
 	seen := map[string]string{}
 	for _, event := range evidence.Events {
 		if event.Kind != "audit" {
@@ -628,18 +678,19 @@ func EvaluateClosedLoopFile(c Config, q Query, scope investigation.Scope, mappin
 			out.warn(locale.T("実行 UUID・対象・パス・時刻の範囲に合わないファイルイベントがあります"))
 			continue
 		}
+		rawHash := closedloop.Hash(event.Raw)
 		if previous, exists := seen[event.ID]; exists {
-			if previous != closedloop.Hash(event.Raw) {
+			if previous != rawHash {
 				out.warn(locale.T("同じファイルイベント ID に、異なるログがあります"))
 			}
 			continue
 		}
-		seen[event.ID] = closedloop.Hash(event.Raw)
+		seen[event.ID] = rawHash
 		if closedLoopPayloadTruncated(fields, fallback) {
 			out.warn(locale.T("ファイルの元リクエストフィールドが切り詰められました。リクエスト全体に対するルール結果は確認できません"))
 		}
 		out.Events = append(out.Events, ClosedLoopRuleEvent{EventID: event.ID, OccurredAt: event.OccurredAt,
-			Baseline: matchClosedLoopRule(fields, fallback, baseline), Candidate: matchClosedLoopRule(fields, fallback, candidate), Raw: append(json.RawMessage(nil), event.Raw...)})
+			Baseline: matchPreparedClosedLoopRule(fields, fallback, preparedBaseline), Candidate: matchPreparedClosedLoopRule(fields, fallback, preparedCandidate), Raw: append(json.RawMessage(nil), event.Raw...)})
 	}
 	return out, nil
 }

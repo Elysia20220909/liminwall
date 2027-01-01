@@ -36,7 +36,11 @@ pub unsafe extern "C" fn liminwall_guard_is_blocked(data: *const u8, len: usize)
     }
     // SAFETY: Caller passes valid pointer + byte length for the duration of the call.
     let bytes = unsafe { slice::from_raw_parts(data, len) };
-    if guard::is_blocked(bytes) { 1 } else { 0 }
+    if guard::is_blocked(bytes) {
+        1
+    } else {
+        0
+    }
 }
 
 /// # Safety
@@ -44,7 +48,11 @@ pub unsafe extern "C" fn liminwall_guard_is_blocked(data: *const u8, len: usize)
 /// `src` must be null or point to `len` readable bytes, `dst` must be null or point to
 /// `len` writable bytes, and the two buffers must not overlap.
 #[no_mangle]
-pub unsafe extern "C" fn liminwall_ascii_fold_upper(src: *const u8, len: usize, dst: *mut u8) -> u8 {
+pub unsafe extern "C" fn liminwall_ascii_fold_upper(
+    src: *const u8,
+    len: usize,
+    dst: *mut u8,
+) -> u8 {
     if len == 0 {
         return 1;
     }
@@ -53,7 +61,11 @@ pub unsafe extern "C" fn liminwall_ascii_fold_upper(src: *const u8, len: usize, 
     }
     let s = unsafe { slice::from_raw_parts(src, len) };
     let d = unsafe { slice::from_raw_parts_mut(dst, len) };
-    if intercept::ascii_fold_upper(s, d) { 1 } else { 0 }
+    if intercept::ascii_fold_upper(s, d) {
+        1
+    } else {
+        0
+    }
 }
 
 /// # Safety
@@ -92,7 +104,11 @@ pub unsafe extern "C" fn liminwall_contains_any_literal(
         }
     }
     let buf = unsafe { slice::from_raw_parts(needles_buf, max_end) };
-    if intercept::contains_any_packed(h, buf, offs, lns) { 1 } else { 0 }
+    if intercept::contains_any_packed(h, buf, offs, lns) {
+        1
+    } else {
+        0
+    }
 }
 
 /// # Safety
@@ -127,7 +143,12 @@ pub unsafe extern "C" fn liminwall_intercept_eval_ac(
         return;
     }
     let words = unsafe { slice::from_raw_parts_mut(out_words, num_words) };
-    if hay.is_null() || trans.is_null() || char_class.is_null() || accept_head.is_null() || patterns.is_null() {
+    if hay.is_null()
+        || trans.is_null()
+        || char_class.is_null()
+        || accept_head.is_null()
+        || patterns.is_null()
+    {
         // Fail closed: mark all rule words set if ABI pointers are null.
         for w in words.iter_mut() {
             *w = u64::MAX;
@@ -145,9 +166,7 @@ pub unsafe extern "C" fn liminwall_intercept_eval_ac(
     };
     let h = unsafe { slice::from_raw_parts(hay, hay_len) };
     let tr = unsafe { slice::from_raw_parts(trans, trans_len) };
-    let cc_slice = unsafe { slice::from_raw_parts(char_class, 256) };
-    let mut cc = [0u8; 256];
-    cc.copy_from_slice(cc_slice);
+    let cc: &[u8; 256] = unsafe { &*(char_class as *const [u8; 256]) };
     let ah = unsafe { slice::from_raw_parts(accept_head, num_states) };
     let (an, ap) = if accept_len == 0 || accept_next.is_null() || accept_pat.is_null() {
         (&[][..], &[][..])
@@ -176,20 +195,18 @@ pub unsafe extern "C" fn liminwall_webfetch_scan_endpoints(
     out_starts: *mut u32,
     out_lens: *mut u32,
 ) -> usize {
-    if src_len == 0 || max_matches == 0 || src.is_null() || out_starts.is_null() || out_lens.is_null() {
+    if src_len == 0
+        || max_matches == 0
+        || src.is_null()
+        || out_starts.is_null()
+        || out_lens.is_null()
+    {
         return 0;
     }
     let bytes = unsafe { slice::from_raw_parts(src, src_len) };
-    let mut matches = Vec::with_capacity(max_matches.min(64));
-    webfetch::scan_endpoints(bytes, max_matches, &mut matches);
     let starts = unsafe { slice::from_raw_parts_mut(out_starts, max_matches) };
     let lens = unsafe { slice::from_raw_parts_mut(out_lens, max_matches) };
-    let n = matches.len().min(max_matches);
-    for i in 0..n {
-        starts[i] = matches[i].0;
-        lens[i] = matches[i].1;
-    }
-    n
+    webfetch::scan_endpoints_slices(bytes, starts, lens)
 }
 
 /// # Safety
@@ -207,7 +224,11 @@ pub unsafe extern "C" fn liminwall_webfetch_parse_fast(
     out_recon_ptr: *mut *mut u8,
     out_recon_len: *mut usize,
 ) -> u8 {
-    if out_md_ptr.is_null() || out_md_len.is_null() || out_recon_ptr.is_null() || out_recon_len.is_null() {
+    if out_md_ptr.is_null()
+        || out_md_len.is_null()
+        || out_recon_ptr.is_null()
+        || out_recon_len.is_null()
+    {
         return 0;
     }
     let bytes = if src_len == 0 || src.is_null() {

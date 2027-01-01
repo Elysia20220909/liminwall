@@ -19,7 +19,7 @@ func isAlertKind(kind string) bool {
 // Analyze links every observation to selected evidence. Follow-on hypotheses
 // require domain-specific evidence and remain manual review in this version.
 func Analyze(plan Plan, scope Scope, c Collection) Analysis {
-	a := Analysis{EngineVersion: EngineVersion, Hypotheses: []HypothesisResult{}, Timeline: []TimelineEntry{}, Signals: []Signal{}, Limitations: append([]string{}, c.Warnings...), NextSteps: []string{}}
+	a := Analysis{EngineVersion: EngineVersion, Hypotheses: []HypothesisResult{}, Timeline: make([]TimelineEntry, 0, len(c.Events)), Signals: []Signal{}, Limitations: append([]string{}, c.Warnings...), NextSteps: []string{}}
 	a.Limitations = append(a.Limitations, locale.T("観測されたイベントは侵害の確定を意味しません。検索結果がなくても、調査範囲外の攻撃を排除することはできません。"), locale.T("HTTP ステータスコードや許可措置だけでは、ファイルの配信・コード実行・アカウント乗っ取り・遮断の成否を判定しません。"))
 	events := append([]Event{}, c.Events...)
 	sort.SliceStable(events, func(i, j int) bool {
@@ -97,40 +97,24 @@ func Analyze(plan Plan, scope Scope, c Collection) Analysis {
 	sort.Strings(keys)
 	sequenceRefs := []string{}
 	signalOverflow := false
+	base := strings.TrimRight(scope.PathPrefix, "/")
+	baseSlash := base + "/"
 	for _, key := range keys {
 		g := groups[key]
-		found := false
-		for start := 0; start < len(g) && !found; start++ {
-			paths := map[string]bool{}
-			refs := []string{}
-			ids := map[string]bool{}
-			for end := start; end < len(g) && !g[end].Timestamp.After(g[start].Timestamp.Add(10*time.Minute)); end++ {
-				e := g[end]
-				p, _ := normalizedPath(e.Path)
-				base := strings.TrimRight(scope.PathPrefix, "/")
-				if p == base || p == base+"/" {
-					continue
-				}
-				if ids[e.ID] {
-					continue
-				}
-				ids[e.ID] = true
-				paths[p] = true
-				refs = append(refs, e.Ref)
+		if len(g) < 2 {
+			continue
+		}
+		pathCount, refs := findMultiPathWindow(g, base, baseSlash, len(a.Signals) < 50)
+		if pathCount >= 2 {
+			if len(a.Signals) >= 50 {
+				signalOverflow = true
+				continue
 			}
-			if len(paths) >= 2 {
-				if len(a.Signals) >= 50 {
-					signalOverflow = true
-					found = true
-					continue
-				}
-				var keyParts []string
-				_ = json.Unmarshal([]byte(key), &keyParts)
-				shownKey := strings.Join(keyParts, " · ")
-				a.Signals = append(a.Signals, Signal{Kind: "multi_path_requests", Key: shownKey, Summary: fmt.Sprintf(locale.T("同一のログ出所・対象・セッションまたは送信元から、10 分以内に異なるパス %d 個へのイベントが観測されました。通常のリソース読み込みや共有 IP も考えられる説明です。"), len(paths)), EvidenceRefs: refs})
-				sequenceRefs = append(sequenceRefs, refs...)
-				found = true
-			}
+			var keyParts []string
+			_ = json.Unmarshal([]byte(key), &keyParts)
+			shownKey := strings.Join(keyParts, " · ")
+			a.Signals = append(a.Signals, Signal{Kind: "multi_path_requests", Key: shownKey, Summary: fmt.Sprintf(locale.T("同一のログ出所・対象・セッションまたは送信元から、10 分以内に異なるパス %d 個へのイベントが観測されました。通常のリソース読み込みや共有 IP も考えられる説明です。"), pathCount), EvidenceRefs: refs})
+			sequenceRefs = append(sequenceRefs, refs...)
 		}
 	}
 	if signalOverflow {
@@ -182,4 +166,91 @@ func Analyze(plan Plan, scope Scope, c Collection) Analysis {
 	}
 	a.NextSteps = append(a.NextSteps, locale.T("仮説ごとの成立条件と、必要な追加ログを確認してください。"), locale.T("確認された行動に合った検知ルールを検討し、既存の防御検証で効果を確認してください。"))
 	return applyLogDetectPreset(a, scope, c)
+}
+
+// findMultiPathWindow finds the earliest 10-minute window [g[start], g[start]+10m]
+// containing at least 2 distinct normalized sub-paths among first-seen event IDs
+// in O(|g|) time. Base-path events remain in g as window anchors, and duplicate
+// IDs within a window defer to their earliest valid occurrence (promoting the
+// next occurrence if the earliest slides out of the window).
+func findMultiPathWindow(g []Event, base, baseSlash string, collectRefs bool) (int, []string) {
+	n := len(g)
+	normPaths := make([]string, n)
+	valid := make([]bool, n)
+	for i := range g {
+		p, _ := normalizedPath(g[i].Path)
+		if p != base && p != baseSlash {
+			normPaths[i] = p
+			valid[i] = true
+		}
+	}
+	nextSameID := make([]int, n)
+	activeHead := make(map[string]int)
+	activeTail := make(map[string]int)
+	pathCount := make(map[string]int)
+
+	add := func(idx int) {
+		if !valid[idx] {
+			return
+		}
+		id := g[idx].ID
+		nextSameID[idx] = -1
+		if tail, exists := activeTail[id]; !exists {
+			activeHead[id] = idx
+			activeTail[id] = idx
+			pathCount[normPaths[idx]]++
+		} else {
+			nextSameID[tail] = idx
+			activeTail[id] = idx
+		}
+	}
+	remove := func(idx int) {
+		if !valid[idx] {
+			return
+		}
+		id := g[idx].ID
+		p := normPaths[idx]
+		if c := pathCount[p]; c <= 1 {
+			delete(pathCount, p)
+		} else {
+			pathCount[p] = c - 1
+		}
+		if nxt := nextSameID[idx]; nxt == -1 {
+			delete(activeHead, id)
+			delete(activeTail, id)
+		} else {
+			activeHead[id] = nxt
+			pathCount[normPaths[nxt]]++
+		}
+	}
+
+	end := 0
+	for start := 0; start < n; start++ {
+		limit := g[start].Timestamp.Add(10 * time.Minute)
+		for end < n && !g[end].Timestamp.After(limit) {
+			add(end)
+			end++
+		}
+		if len(pathCount) >= 2 {
+			if !collectRefs {
+				return len(pathCount), nil
+			}
+			refs := make([]string, 0, len(activeHead))
+			seenIDs := make(map[string]struct{}, len(activeHead))
+			for idx := start; idx < end; idx++ {
+				if !valid[idx] {
+					continue
+				}
+				id := g[idx].ID
+				if _, dup := seenIDs[id]; dup {
+					continue
+				}
+				seenIDs[id] = struct{}{}
+				refs = append(refs, g[idx].Ref)
+			}
+			return len(pathCount), refs
+		}
+		remove(start)
+	}
+	return 0, nil
 }

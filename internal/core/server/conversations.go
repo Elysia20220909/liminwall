@@ -143,7 +143,7 @@ func (s *Server) pgCreateConversation(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, fmt.Sprintf(convErrAgentKeyTooLong, maxConversationAgentKeyRunes))
 		return
 	}
-	a, err := pg.GetAgentByKey(req.AgentKey)
+	a, err := s.m.GetAgentByKey(req.AgentKey)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -608,12 +608,11 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 		return
 	}
 	pg := s.m.pg
-	maxTurns := s.agentMaxTurns(c.AgentKey)
-	maxDuration := time.Duration(s.agentRunSeconds(c.AgentKey)) * time.Second
-	webSearch := false
-	if a, err := pg.GetAgentByKey(c.AgentKey); err == nil && a != nil {
-		webSearch = a.WebSearch
+	maxTurns, runSecs, webSearch := 0, 1200, false
+	if a, err := s.m.GetAgentByKey(c.AgentKey); err == nil && a != nil {
+		maxTurns, runSecs, webSearch = a.MaxTurns, a.RunSecs, a.WebSearch
 	}
+	maxDuration := time.Duration(runSecs) * time.Second
 	sessionID := s.convBusyKey(c.ID) // "conv-<id>" transcript session
 	emit := func(rec db.Activity) {
 		if _, err := pg.AppendConvActivity(c.ID, rec); err != nil {
@@ -650,7 +649,7 @@ func (s *Server) readTriggerBehavior(agentKey string) triggerBehavior {
 	if s.m.pg == nil {
 		return b
 	}
-	a, err := s.m.pg.GetAgentByKey(agentKey)
+	a, err := s.m.GetAgentByKey(agentKey)
 	if err != nil || a == nil {
 		return b
 	}

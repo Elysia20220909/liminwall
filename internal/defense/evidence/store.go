@@ -65,6 +65,33 @@ func verifyFile(path, hash string, length int64) error {
 // A new body becomes visible only after a durable write. Failed SQL commits may
 // leave unreferenced files; GC reaps those after a full day's grace period.
 func (s *Store) writeBody(r io.Reader, expectedLength int64, expectedHash string) (hash string, err error) {
+	// Fast path: when the caller supplies the expected hash and that blob already
+	// exists on disk, verify the input stream and existing file without creating
+	// or fsyncing a staging temp file.
+	if expectedHash != "" {
+		if path, pathErr := hashPath(s.Dir, expectedHash); pathErr == nil {
+			if _, statErr := os.Stat(path); statErr == nil {
+				h := sha256.New()
+				n, copyErr := io.Copy(h, r)
+				if copyErr != nil {
+					return "", copyErr
+				}
+				hash = hex.EncodeToString(h.Sum(nil))
+				if n != expectedLength {
+					return "", locale.AgentErrorf("正文不完整: 预期 %d 字节，读取 %d 字节", "本文が不完全です: 想定 %d バイト、読み込み %d バイト", expectedLength, n)
+				}
+				if expectedHash != hash {
+					return "", locale.AgentError("原始流量正文哈希不匹配", "元のトラフィック本文のハッシュが一致しません")
+				}
+				if err = verifyFile(path, hash, n); err != nil {
+					return "", err
+				}
+				// Refresh the grace period for a restored but not-yet-committed body.
+				now := time.Now()
+				return hash, os.Chtimes(path, now, now)
+			}
+		}
+	}
 	stage := filepath.Join(s.Dir, ".staging")
 	if err = os.MkdirAll(stage, 0o700); err != nil {
 		return
@@ -283,42 +310,87 @@ func (s *Store) CopySnapshots(ctx context.Context, snapshots []db.TrafficEvidenc
 }
 
 func (s *Store) copySnapshots(snapshots []db.TrafficEvidenceSnapshot, dest string) error {
+	type bodyKey struct {
+		hash   string
+		length int64
+	}
+	seen := make(map[bodyKey]struct{}, len(snapshots)*2)
 	for _, v := range snapshots {
-		for _, side := range []string{"request", "response"} {
-			if err := func() error {
-				f, length, err := s.OpenBody(v, side)
-				if err != nil {
-					return err
-				}
-				defer f.Close()
-				hash := v.ReqHash
-				if side == "response" {
-					hash = v.RespHash
-				}
-				target, err := hashPath(dest, hash)
-				if err != nil {
-					return err
-				}
-				if err = os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
-					return err
-				}
-				out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
-				if os.IsExist(err) {
-					return verifyFile(target, hash, length)
-				}
-				if err != nil {
-					return err
-				}
-				_, copyErr := io.Copy(out, f)
-				syncErr := out.Sync()
-				closeErr := out.Close()
-				return errors.Join(copyErr, syncErr, closeErr)
-			}(); err != nil {
+		for _, body := range [2]bodyKey{{v.ReqHash, v.ReqLen}, {v.RespHash, v.RespLen}} {
+			if _, dup := seen[body]; dup {
+				continue
+			}
+			if err := s.copyBodyOnce(dest, body.hash, body.length); err != nil {
 				return err
 			}
+			seen[body] = struct{}{}
 		}
 	}
 	return nil
+}
+
+// copyBodyOnce copies one content-addressed body into dest in a single pass
+// while computing its SHA-256 and verifying its exact byte length. On mismatch
+// the temporary file is removed and never published to the target path.
+func (s *Store) copyBodyOnce(dest, hash string, length int64) error {
+	srcPath, err := hashPath(s.Dir, hash)
+	if err != nil {
+		return err
+	}
+	target, err := hashPath(dest, hash)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(target); err == nil {
+		if err := verifyFile(srcPath, hash, length); err != nil {
+			return err
+		}
+		return verifyFile(target, hash, length)
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	src, err := os.Open(srcPath)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	dstDir := filepath.Dir(target)
+	if err := os.MkdirAll(dstDir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dstDir, ".copy-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	keepTmp := false
+	defer func() {
+		if !keepTmp {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	h := sha256.New()
+	n, copyErr := io.Copy(io.MultiWriter(tmp, h), src)
+	if copyErr != nil {
+		_ = tmp.Close()
+		return copyErr
+	}
+	if n != length || hex.EncodeToString(h.Sum(nil)) != hash {
+		_ = tmp.Close()
+		return locale.AgentErrorf("证据正文校验失败: %s", "証跡本文の検証に失敗しました: %s", hash)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, target); err != nil {
+		return err
+	}
+	keepTmp = true
+	return syncDir(dstDir)
 }
 
 func (s *Store) InstallSnapshots(ctx context.Context, snapshots []db.TrafficEvidenceSnapshot, source string) error {

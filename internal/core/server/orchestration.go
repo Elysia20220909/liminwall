@@ -31,29 +31,25 @@ func jsonResult(v any) (actool.Result, error) {
 // 并 Call 其对应工具),从而复用完全相同的逻辑;控制类(spawn/pause)直接调 Manager/Engine。
 // 它们像流量工具一样 seed 进 tools 表、按 agent 绑定(只绑给编排 agent 才可见)。
 
-// hostTools is the runtime host-tool provider fed to ToolAugment: traffic tools
-// (gated by capture) + cross-task orchestration tools + user-defined custom tools.
-// The second return is the names of custom tools flagged `deferred` (schema
-// withheld, routed via SearchExtraTools/ExecuteExtraTool). Per-agent binding still
-// decides who actually sees any of them.
+// hostTools provides traffic, orchestration, retest, platform, and custom tools
+// to ToolAugment along with deferred custom-tool agent bindings.
 //
 //nolint:unused // used as the hostTools provider in wireAgentAugment
 func (s *Server) hostTools() ([]actool.CoreTool, map[string][]string) {
 	tools := append(s.m.HostTools(), s.orchestrationTools()...)
 	tools = append(tools, s.findingRetestTools()...)
 	tools = append(tools, s.platformTools()...) // 平台操作工具(建改 skill/工具/MCP，给 Auto 用)
-	custom, err := s.customTools()
+	rows, err := s.m.pg.ListCustomTools()
 	if err != nil {
 		log.Printf("[custom-tool] 加载失败: %v", err)
 		return tools, nil
 	}
-	tools = append(tools, custom...)
-	// deferred custom tools → name -> its bound agent keys. ToolAugment turns a
-	// name into a deferred entry only for agents it's actually bound to (so we don't
-	// advertise a tool the per-agent binding will drop from the callable set).
+	// deferred custom tools → name -> bound agents (ToolAugment filters per agent).
 	deferred := map[string][]string{}
-	rows, _ := s.m.pg.ListCustomTools()
 	for _, t := range rows {
+		if t.Kind != "shell" {
+			tools = append(tools, s.buildCustomTool(t))
+		}
 		if t.Deferred && t.Enabled {
 			deferred[t.Key] = t.Agents
 		}
@@ -791,6 +787,7 @@ func (s *Server) seedReporterAgent() {
 	if err := s.m.pg.SetAgentTriggerBehavior("reporter", "parallel", "none", 5); err != nil {
 		log.Printf("[reporter] 设置触发运行策略失败: %v", err)
 	}
+	s.m.InvalidateAgent("reporter")
 	// 绑定它需要的工具：写报告 + 读证据/执行过程/态势。
 	if err := s.m.pg.AddAgentToToolBinding("reporter", []string{
 		"update_finding_report", "get_task_node_detail", "list_task_findings",

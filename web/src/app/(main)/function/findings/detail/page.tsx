@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 
@@ -10,8 +11,6 @@ import { useTranslations } from "next-intl";
 import { toast } from "sonner";
 
 import { CopyButton } from "@/components/copy-button";
-import { FindingDefensePanel } from "@/components/finding-defense-panel";
-import { FindingInvestigationPanel } from "@/components/finding-investigation-panel";
 import { FindingRetestPanel } from "@/components/finding-retest-panel";
 import { FindingTrafficPanel } from "@/components/finding-traffic-panel";
 import { Markdown } from "@/components/markdown";
@@ -23,6 +22,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import { SidebarTrigger } from "@/components/ui/sidebar";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { api, HttpError } from "@/lib/api";
 import { fmtDateTime } from "@/lib/format";
@@ -30,7 +30,27 @@ import { toneClasses, toneDot } from "@/lib/status";
 import type { Finding, FindingStatus, Severity } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-import { FindingLineageView } from "./lineage";
+function FindingTabSkeleton() {
+  return (
+    <div className="flex flex-col gap-4" aria-busy="true">
+      <Skeleton className="h-12 w-full rounded-[8px]" />
+      <Skeleton className="h-72 w-full rounded-[8px]" />
+    </div>
+  );
+}
+
+const FindingDefensePanel = dynamic(
+  () => import("@/components/finding-defense-panel").then((m) => m.FindingDefensePanel),
+  { ssr: false, loading: () => <FindingTabSkeleton /> },
+);
+const FindingInvestigationPanel = dynamic(
+  () => import("@/components/finding-investigation-panel").then((m) => m.FindingInvestigationPanel),
+  { ssr: false, loading: () => <FindingTabSkeleton /> },
+);
+const FindingLineageView = dynamic(() => import("./lineage").then((m) => m.FindingLineageView), {
+  ssr: false,
+  loading: () => <FindingTabSkeleton />,
+});
 
 const SEVERITIES: Severity[] = ["critical", "high", "medium", "low"];
 const FINDING_STATUSES: FindingStatus[] = [

@@ -224,6 +224,7 @@ func (e *Engine) AbortDelete(taskID string, keepPaused bool) {
 	e.deleteMu.Unlock()
 	if !keepPaused && e.m != nil {
 		if t, ok := e.m.Task(taskID); ok {
+			t.wakeWorkers()
 			t.Notify()
 		}
 	}
@@ -334,6 +335,7 @@ func (e *Engine) Resume(t *Task) {
 		return // only releaseTask lets it run again (RFC 0005)
 	}
 	e.paused.Delete(t.ID)
+	t.wakeWorkers()
 	t.Notify()
 }
 

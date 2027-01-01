@@ -485,10 +485,15 @@ func (s *Server) tokenStats(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	total, err := t.Store.TokenTotal() // whole-task total (all agents)
-	if err != nil {
-		writeErr(w, 500, err.Error())
-		return
+	// TokenStatsByWorker partitions every kind='result' row by worker (including
+	// worker IS NULL as ""), so summing it yields the exact whole-task total
+	// without a separate TokenTotal table scan.
+	var total db.TokenUsage
+	for _, u := range stats {
+		total.InputTokens += u.InputTokens
+		total.OutputTokens += u.OutputTokens
+		total.CacheReadTokens += u.CacheReadTokens
+		total.CacheWriteTokens += u.CacheWriteTokens
 	}
 	writeJSON(w, 200, map[string]any{"workers": stats, "sessions": sessions, "total": tokenTotalDTO(total)})
 }

@@ -91,6 +91,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zlib
 
 # --- grounded constants (every value is verified in this repository's source) ---
 
@@ -314,31 +315,19 @@ def check_recording_proxy_artifacts(data_dir):
 
 # --- check 3: log markers -----------------------------------------------------
 
-# logrotate (and journald) compress rotated logs. gzip is the historical default;
-# bzip2 and xz show up when configured. Open those through their standard-library
-# codec so the markers inside a rotated file are scanned too — a bare text open()
-# would read the compressed bytes as UTF-8 and silently miss every marker in the
-# host's log history, exactly the kind of "absence is not safety" gap this tool
-# warns about. Formats with no stdlib codec (zstd, lz4) cannot be read here; they
-# are reported as skipped so the responder decompresses them by hand rather than
-# mistaking an unscanned file for a clean one.
-STDLIB_LOG_OPENERS = {
-    ".gz": gzip.open,
-    ".bz2": bz2.open,
-    ".xz": lzma.open,
-    ".lzma": lzma.open,
-}
+# Decompress rotated logs (.gz/.bz2/.xz) via stdlib codecs so history is scanned;
+# formats without a stdlib codec (.zst/.lz4) are reported as skipped, never clean.
+STDLIB_LOG_OPENERS = {".gz": gzip.open, ".bz2": bz2.open, ".xz": lzma.open, ".lzma": lzma.open}
 UNSUPPORTED_COMPRESSED_EXTS = {".zst", ".zstd", ".lz4", ".lz", ".zip", ".7z", ".br"}
+LOG_CHUNK_SIZE = 8192  # small: a damaged archive loses the whole read that reaches the damage
+LOG_MARKER_BYTES = tuple((m, m["value"].encode("utf-8")) for m in LOG_MARKERS)
+LOG_OVERLAP = max(len(mb) for _, mb in LOG_MARKER_BYTES) - 1
 
 
 def open_log_stream(path):
-    """Return a UTF-8 text stream for a log file, transparently decompressing a
-    gzip/bzip2/xz rotated log by extension. The caller uses it as a context
-    manager. Plaintext and anything unrecognized fall through to a plain open."""
+    """Return a binary stream for a log file, decompressing .gz/.bz2/.xz by ext."""
     opener = STDLIB_LOG_OPENERS.get(os.path.splitext(path)[1].lower())
-    if opener is not None:
-        return opener(path, "rt", encoding="utf-8", errors="replace")
-    return open(path, "r", encoding="utf-8", errors="replace")
+    return opener(path, "rb") if opener is not None else open(path, "rb")
 
 
 def iter_log_files(logs, log_dirs):
@@ -359,50 +348,37 @@ def iter_log_files(logs, log_dirs):
 
 
 def scan_logs(logs, log_dirs):
-    """Scan the log files/dirs for Liminwall markers. Returns (findings, skipped),
-    where skipped lists paths in a compressed format with no stdlib codec
-    (e.g. .zst/.lz4) that could not be read and so were NOT scanned."""
-    findings = []
-    skipped = []
+    """Scan log files/dirs for Liminwall markers. Returns (findings, skipped)."""
+    findings, skipped = [], []
     for path in iter_log_files(logs, log_dirs):
         if os.path.splitext(path)[1].lower() in UNSUPPORTED_COMPRESSED_EXTS:
-            # No stdlib codec: do not read gibberish and do not pretend it is
-            # clean — record it so run_checks can tell the responder to grep it
-            # by hand (zstdcat / lz4cat).
             skipped.append(path)
             continue
-        # Stream line by line instead of f.read(): the sanctioned log targets are
-        # whole syslogs (--log /var/log/syslog) that can be hundreds of MB, and all
-        # three markers live within a single line, so a line at a time keeps memory
-        # bounded to one line while matching exactly what a full read would.
-        # open_log_stream transparently decompresses a .gz/.bz2/.xz rotated log so
-        # its history is scanned too. Report each marker at most once per file (the
-        # full-read "value in text" did too), and stop early once all have fired.
-        fired = set()
+        # Search each raw chunk plus a small boundary seam (tail + head). read1, not
+        # read: when a cut-off archive raises, read drops the text it already had.
+        pending = list(LOG_MARKER_BYTES)
+        tail = b""
         try:
             with open_log_stream(path) as f:
-                for line in f:
-                    for marker in LOG_MARKERS:
-                        if marker["value"] in fired:
-                            continue
-                        if marker["value"] in line:
-                            fired.add(marker["value"])
-                            findings.append(
-                                Finding(
-                                    "log-marker",
-                                    marker["severity"],
-                                    f"Liminwall {marker['title']} in log",
-                                    f"{path!r} contains {marker['value']!r}",
-                                    marker["source"],
-                                    marker["caveat"],
-                                )
-                            )
-                    if len(fired) == len(LOG_MARKERS):
+                while pending:
+                    chunk = f.read1(LOG_CHUNK_SIZE)
+                    if not chunk:
                         break
-        except (OSError, EOFError, lzma.LZMAError):
-            # Unreadable or a corrupt/mislabeled compressed file (gzip.BadGzipFile
-            # and bz2 errors are OSError subclasses; lzma raises LZMAError). Skip it
-            # the same way the plain-read path always skipped an unreadable file.
+                    seam = tail + chunk[:LOG_OVERLAP] if tail else b""
+                    still = []
+                    for marker, mbytes in pending:
+                        if mbytes in chunk or mbytes in seam:
+                            findings.append(Finding(
+                                "log-marker", marker["severity"],
+                                f"Liminwall {marker['title']} in log",
+                                f"{path!r} contains {marker['value']!r}",
+                                marker["source"], marker["caveat"],
+                            ))
+                        else:
+                            still.append((marker, mbytes))
+                    pending = still
+                    tail = (tail + chunk[-LOG_OVERLAP:])[-LOG_OVERLAP:]
+        except (OSError, EOFError, lzma.LZMAError, zlib.error):
             continue
     return findings, skipped
 
@@ -533,11 +509,14 @@ def scan_process_env(label, env):
     return []
 
 
-def _parse_environ_bytes(raw):
-    """Parse a NUL-separated /proc/<pid>/environ blob into a KEY->VALUE dict."""
+WATCHED_ENV_PREFIXES = tuple((v + "=").encode("ascii") for v in PROXY_ENV_VARS + CA_ENV_VARS)
+
+
+def _parse_environ_bytes(raw, prefixes=None):
+    """Parse a NUL-separated /proc/<pid>/environ blob; filter raw bytes when prefixes is set."""
     env = {}
     for tok in raw.split(b"\x00"):
-        if not tok:
+        if not tok or (prefixes is not None and not tok.startswith(prefixes)):
             continue
         s = tok.decode("utf-8", "replace")
         if "=" in s:
@@ -596,7 +575,7 @@ def gather_process_envs():
         except OSError:
             unreadable += 1
             continue
-        env = _parse_environ_bytes(raw)
+        env = _parse_environ_bytes(raw, WATCHED_ENV_PREFIXES)
         if not env:
             continue
         comm = pid
@@ -769,16 +748,24 @@ def self_test():
             f.write("a normal line with no markers\n")
         lf, _ = scan_logs([logpath], [])
         check("logs: all three markers fire", len(lf) == 3)
+        # Chunk-boundary overlap: place the multi-byte UTF-8 marker across two chunks.
+        boundlog = os.path.join(tmp, "boundary.log")
+        with open(boundlog, "wb") as f:
+            f.write(b"x" * (LOG_CHUNK_SIZE - 5) + LOG_MARKER_BYTES[2][1] + b"\n")
+        check("logs: multi-byte marker across a chunk boundary fires", len(scan_logs([boundlog], [])[0]) == 1)
 
         # 3b. rotated (compressed) logs under a --log-dir are scanned too, not
         # silently skipped. A responder pointing at /var/log/liminwall expects the
         # rotated history to be covered; a plain read of the compressed bytes
         # would miss every marker inside. Plant one marker per container: a
-        # plaintext current log, a .gz, a .bz2, and an .xz rotation.
+        # plaintext current log, a .gz, a .bz2, and an .xz rotation. A damaged .gz
+        # among them (that type of deflate block does not exist) must not end the scan.
         rot = os.path.join(tmp, "rotated")
         os.makedirs(rot)
         with open(os.path.join(rot, "liminwall.log"), "w", encoding="utf-8") as f:
             f.write("outbound liminwall-selfupdate to release host\n")
+        with open(os.path.join(rot, "liminwall.log.0.gz"), "wb") as f:
+            f.write(gzip.compress(b"")[:10] + b"\x07")
         with gzip.open(os.path.join(rot, "liminwall.log.1.gz"), "wt", encoding="utf-8") as f:
             f.write("GET / HTTP/1.1 liminwall-enrich/1.0\n")
         with bz2.open(os.path.join(rot, "liminwall.log.2.bz2"), "wt", encoding="utf-8") as f:
@@ -791,6 +778,16 @@ def self_test():
         check("rotated: the .gz/.xz enrichment markers (missed by a plain read) are found",
               sum("enrichment prober" in t for t in rtitles) == 2)
         check("rotated: nothing is reported as skipped when every file has a stdlib codec", rskip == [])
+        # A rotation cut short, or NUL-filled by a crash, still yields what precedes that point.
+        for ext, opener in STDLIB_LOG_OPENERS.items():
+            badlog = os.path.join(tmp, "bad.log" + ext)
+            with opener(badlog, "wt", encoding="utf-8") as f:
+                f.write("GET / HTTP/1.1 liminwall-enrich/1.0\n" + "a normal line\n" * 1000)
+            size = os.path.getsize(badlog)
+            for end, state in ((size - 4, "truncated"), (size, "NUL-filled")):
+                os.truncate(badlog, end)
+                check(f"rotated: a {state} {ext} log still fires on the marker before that point",
+                      len(scan_logs([badlog], [])[0]) == 1)
 
         # 3c. a format with no stdlib codec (.zst) is reported as skipped, never
         # silently treated as clean.
@@ -852,6 +849,9 @@ def self_test():
     proxyonly = scan_process_env("pid 505 (wget)", by_label.get("pid 505 (wget)", {}))
     check("procenv: the Liminwall default proxy endpoint alone fires one MEDIUM finding",
           len(proxyonly) == 1 and proxyonly[0].severity == "medium")
+    raw_env = b"PATH=/usr/bin\x00HTTP_PROXY=127.0.0.1:8788\x00IGNORED=\xff\xfe\x00"
+    check("procenv: byte-prefix filter decodes only watched env vars",
+          _parse_environ_bytes(raw_env, WATCHED_ENV_PREFIXES) == {"HTTP_PROXY": "127.0.0.1:8788"})
 
     print()
     if failures:

@@ -92,7 +92,7 @@ export const liveLoopApi = {
       method: "POST",
       body: JSON.stringify(input),
     }),
-  get: (id: string) => http<LiveCycle>(cyclePath(id)),
+  get: (id: string, signal?: AbortSignal) => http<LiveCycle>(cyclePath(id), { signal }),
   collect: (id: string) => http<LiveCycle>(`${cyclePath(id)}/collect`, { method: "POST" }),
   suggest: (id: string) =>
     http<{ candidate_rule: LoopRule; warnings: string[]; audit_event_ids: string[] }>(`${cyclePath(id)}/suggest`, {

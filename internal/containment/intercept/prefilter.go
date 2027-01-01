@@ -1,6 +1,7 @@
 package intercept
 
 import (
+	"encoding/binary"
 	"regexp/syntax"
 	"sort"
 	"strings"
@@ -306,6 +307,44 @@ var foldBufPool = sync.Pool{
 	},
 }
 
+// foldASCIIUpperSWAR validates that s is pure ASCII and folds a-z to A-Z into dst
+// 8 bytes at a time using branchless SWAR without cross-lane carries.
+func foldASCIIUpperSWAR(s string, dst []byte) bool {
+	n := len(s)
+	if n == 0 {
+		return true
+	}
+	src := unsafe.Slice(unsafe.StringData(s), n)
+	_ = dst[n-1]
+	i := 0
+	for i+8 <= n {
+		w := binary.LittleEndian.Uint64(src[i:])
+		if (w & 0x8080808080808080) != 0 {
+			return false
+		}
+		isLower := ((w + 0x1F1F1F1F1F1F1F1F) & ^(w + 0x0505050505050505)) & 0x8080808080808080
+		binary.LittleEndian.PutUint64(dst[i:], w^(isLower>>2))
+		i += 8
+	}
+	for ; i < n; i++ {
+		c := src[i]
+		if c >= 0x80 {
+			return false
+		}
+		if 'a' <= c && c <= 'z' {
+			c -= 'a' - 'A'
+		}
+		dst[i] = c
+	}
+	return true
+}
+
+var judgedPool = sync.Pool{
+	New: func() any {
+		return &judged{}
+	},
+}
+
 // judged is the input of one tool call as tool_input rules see it: its forms, and their folded
 // copies, made on first use and shared by every rule. Pooled ASCII scratch buffers are released
 // when Match finishes via release().
@@ -314,31 +353,79 @@ type judged struct {
 	folded     []string
 	ascii      []bool
 	made       []bool
+	rawSpans   []rawFormSpan
 	pooled     []*[]byte
 	formPooled []*[]byte
+	fromPool   bool
+
+	formsStack      [8]string
+	foldedStack     [8]string
+	asciiStack      [8]bool
+	madeStack       [8]bool
+	spansStack      [8]rawFormSpan
+	pooledStack     [4]*[]byte
+	formPooledStack [2]*[]byte
+}
+
+func acquireJudged() *judged {
+	j := judgedPool.Get().(*judged)
+	j.fromPool = true
+	return j
+}
+
+func (j *judged) init(forms []string, rawSpans []rawFormSpan, formPooled []*[]byte) {
+	j.forms = forms
+	j.rawSpans = rawSpans
+	j.formPooled = formPooled
+	j.pooled = j.pooledStack[:0]
+	n := len(forms)
+	if n <= len(j.foldedStack) {
+		j.folded = j.foldedStack[:n]
+		j.ascii = j.asciiStack[:n]
+		j.made = j.madeStack[:n]
+		for k := 0; k < n; k++ {
+			j.folded[k] = ""
+			j.ascii[k] = false
+			j.made[k] = false
+		}
+		return
+	}
+	j.folded = make([]string, n)
+	j.ascii = make([]bool, n)
+	j.made = make([]bool, n)
 }
 
 func newJudged(forms []string) *judged {
-	return &judged{
-		forms:  forms,
-		folded: make([]string, len(forms)),
-		ascii:  make([]bool, len(forms)),
-		made:   make([]bool, len(forms)),
-	}
+	j := &judged{}
+	j.init(forms, nil, nil)
+	return j
 }
 
 func (j *judged) release() {
-	for _, bp := range j.pooled {
+	for idx, bp := range j.pooled {
 		if cap(*bp) <= 256*1024 {
 			*bp = (*bp)[:0]
 			foldBufPool.Put(bp)
 		}
+		j.pooled[idx] = nil
 	}
 	j.pooled = nil
-	for _, bp := range j.formPooled {
+	for idx, bp := range j.formPooled {
 		putPooledBuf(bp)
+		j.formPooled[idx] = nil
 	}
 	j.formPooled = nil
+	clear(j.formsStack[:])
+	clear(j.foldedStack[:])
+	j.forms = nil
+	j.folded = nil
+	j.ascii = nil
+	j.made = nil
+	j.rawSpans = nil
+	if j.fromPool {
+		j.fromPool = false
+		judgedPool.Put(j)
+	}
 }
 
 func (j *judged) fold(i int) string {
@@ -349,6 +436,16 @@ func (j *judged) fold(i int) string {
 			j.ascii[i] = true
 			j.made[i] = true
 			return ""
+		}
+		// Zero-copy folded subslice sharing: when forms[0] was folded as pure ASCII
+		// (1:1 byte preserving) and forms[i] is an unescaped byte subslice [start:end]
+		// of forms[0], forms[i] is necessarily pure ASCII and its folded form is exact.
+		if i > 0 && i < len(j.rawSpans) && j.rawSpans[i].ok && j.made[0] && j.ascii[0] {
+			sp := j.rawSpans[i]
+			j.folded[i] = j.folded[0][sp.start:sp.end]
+			j.ascii[i] = true
+			j.made[i] = true
+			return j.folded[i]
 		}
 		bp := foldBufPool.Get().(*[]byte)
 		if cap(*bp) < len(s) {

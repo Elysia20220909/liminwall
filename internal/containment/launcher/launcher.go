@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net"
 	"net/http"
 	"os"
@@ -282,8 +281,8 @@ type Service struct {
 
 	mu        sync.Mutex
 	active    map[string]*activeRunner
-	reserved  map[string]bool        // in-flight StartTask slots counted against MaxContainers
-	taskLocks map[string]*sync.Mutex // per-task serialization for StartTask / StopTask
+	reserved  map[string]bool           // in-flight StartTask slots counted against MaxContainers
+	taskLocks map[string]*taskLockEntry // per-task ref-counted serialization for StartTask / StopTask
 }
 
 var (
@@ -304,19 +303,8 @@ func NewService(cfg Config, backend DockerBackend) (*Service, error) {
 		backend:   backend,
 		active:    make(map[string]*activeRunner),
 		reserved:  make(map[string]bool),
-		taskLocks: make(map[string]*sync.Mutex),
+		taskLocks: make(map[string]*taskLockEntry),
 	}, nil
-}
-
-func (s *Service) taskLock(idStr string) *sync.Mutex {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	m := s.taskLocks[idStr]
-	if m == nil {
-		m = &sync.Mutex{}
-		s.taskLocks[idStr] = m
-	}
-	return m
 }
 
 // CleanupOrphans force-removes any managed task-runner containers left over
@@ -326,14 +314,7 @@ func (s *Service) CleanupOrphans(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("launcher: list managed containers: %w", err)
 	}
-	removed := 0
-	for _, c := range containers {
-		if err := s.backend.RemoveContainer(ctx, c.ID); err != nil {
-			log.Printf("[launcher] orphan remove warning (%s, task=%s): %v", c.ID, c.TaskID, err)
-			continue
-		}
-		removed++
-	}
+	removed := s.removeOrphansBounded(ctx, containers)
 	if entries, err := os.ReadDir(s.cfg.RuntimeDir); err == nil {
 		for _, e := range entries {
 			if !e.IsDir() && strings.HasPrefix(e.Name(), "task-") && strings.HasSuffix(e.Name(), ".token") {
@@ -585,9 +566,8 @@ func (s *Service) StartTask(ctx context.Context, rawTaskID string) (Endpoint, er
 	}
 	idStr := strconv.FormatInt(taskID, 10)
 
-	tmu := s.taskLock(idStr)
-	tmu.Lock()
-	defer tmu.Unlock()
+	releaseLock := s.acquireTaskLock(idStr)
+	defer releaseLock()
 
 	// Fast path + atomic capacity reservation under s.mu.
 	s.mu.Lock()
@@ -693,9 +673,8 @@ func (s *Service) StopTask(ctx context.Context, rawTaskID string) error {
 	}
 	idStr := strconv.FormatInt(taskID, 10)
 
-	tmu := s.taskLock(idStr)
-	tmu.Lock()
-	defer tmu.Unlock()
+	releaseLock := s.acquireTaskLock(idStr)
+	defer releaseLock()
 
 	s.mu.Lock()
 	cur := s.active[idStr]

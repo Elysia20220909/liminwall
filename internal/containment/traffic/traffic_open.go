@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS exchanges (
   path         TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_ex_host ON exchanges(host);
+CREATE INDEX IF NOT EXISTS idx_ex_host_ts_id ON exchanges(host, ts DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_ex_tmpl ON exchanges(host, url_template);
 CREATE INDEX IF NOT EXISTS idx_ex_ts   ON exchanges(ts);
 CREATE INDEX IF NOT EXISTS idx_ex_status ON exchanges(status);
@@ -57,6 +58,10 @@ CREATE TABLE IF NOT EXISTS blob_refs (
   PRIMARY KEY (hash, exchange_id)
 );
 CREATE INDEX IF NOT EXISTS idx_blob_refs_ex ON blob_refs(exchange_id);
+
+CREATE TABLE IF NOT EXISTS fts_pending (
+  rowid INTEGER PRIMARY KEY
+);
 `
 
 // ftsSchema is applied separately from indexSchema: a driver build without FTS5
@@ -165,12 +170,20 @@ type Traffic struct {
 	// window between BlockUpstreamProxy and SetUpstreamProxy where a concurrent
 	// dial sees neither a proxy nor a block (RFC 0006). Both intercepted and
 	// transparent-passthrough paths honor it (go-mitmproxy's getUpstreamConn).
-	upstream     atomic.Pointer[upstreamState]
-	blobDirs     [256]atomic.Bool
-	stmtExchange *sql.Stmt
-	stmtBody     *sql.Stmt
-	stmtBlobRef  *sql.Stmt
-	stmtFTS      *sql.Stmt
+	upstream       atomic.Pointer[upstreamState]
+	writeConn      *sql.Conn
+	stmtExchange   *sql.Stmt
+	stmtBody       *sql.Stmt
+	stmtBlobRef    *sql.Stmt
+	stmtFTS        *sql.Stmt
+	stmtFTSPending *sql.Stmt
+	ftsDirty       atomic.Bool
+	recQ           *recordQueue
+	// blobReadMu keeps gcBlobs, which holds it exclusively, away from an export that
+	// copies blobs and from writeBlob moving one into its bucket. Taken after wmu.
+	blobReadMu    sync.RWMutex
+	pinMu         sync.Mutex
+	inflightBlobs map[string]int
 }
 
 type upstreamState struct {
@@ -219,7 +232,15 @@ func Open(dir, addr string) (*Traffic, error) {
 	if err != nil {
 		return nil, err
 	}
-	t := &Traffic{dir: dir, addr: addr, db: db, closed: make(chan struct{}), proxyKey: make([]byte, 32)}
+	t := &Traffic{
+		dir:           dir,
+		addr:          addr,
+		db:            db,
+		closed:        make(chan struct{}),
+		proxyKey:      make([]byte, 32),
+		recQ:          newRecordQueue(),
+		inflightBlobs: make(map[string]int),
+	}
 	if _, err := rand.Read(t.proxyKey); err != nil {
 		db.Close()
 		return nil, err
@@ -235,6 +256,7 @@ func Open(dir, addr string) (*Traffic, error) {
 		CaRootPath:  filepath.Join(dir, "_ca"),
 	})
 	if err != nil {
+		t.closeWriterConnLocked()
 		db.Close()
 		return nil, err
 	}
@@ -265,6 +287,8 @@ func Open(dir, addr string) (*Traffic, error) {
 	p.SetAuthProxy(t.authorize)
 	p.AddAddon(&sink{t: t})
 	t.proxy = p
+	t.removeUnfinishedBlobs()
+	go t.recordWriterLoop()
 	return t, nil
 }
 
@@ -324,24 +348,86 @@ func (t *Traffic) initIndex() error {
 		log.Printf("[traffic] 全文索引不可用，正文搜索将被禁用（元数据搜索不受影响）：%v", err)
 	} else {
 		t.fts = true
+		t.ftsDirty.Store(true)
 	}
-	if st, err := t.db.Prepare(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
-VALUES(?,?,?,?,?,?,?,?,?,?,'')`); err == nil {
-		t.stmtExchange = st
-	}
-	if st, err := t.db.Prepare(`INSERT OR REPLACE INTO exchange_bodies(id,req_head,req_body,req_blob,resp_head,resp_body,resp_blob)
-VALUES(?,?,?,?,?,?,?)`); err == nil {
-		t.stmtBody = st
-	}
-	if st, err := t.db.Prepare(`INSERT OR IGNORE INTO blob_refs(hash,exchange_id) VALUES(?,?)`); err == nil {
-		t.stmtBlobRef = st
-	}
-	if t.fts {
-		if st, err := t.db.Prepare(`INSERT INTO ex_fts(rowid,content) VALUES(?,?)`); err == nil {
-			t.stmtFTS = st
-		}
+	if err := t.ensureWriterLocked(ctx); err != nil {
+		log.Printf("[traffic] 写入连接初始化失败（将延迟重试）：%v", err)
 	}
 	return nil
+}
+
+// ensureWriterLocked opens the dedicated writer connection and prepares the
+// insert statements directly on it, avoiding per-record tx.Stmt() + Close().
+// Callers must hold wmu (or be in Open before the Traffic is published).
+func (t *Traffic) ensureWriterLocked(ctx context.Context) error {
+	if t.writeConn != nil {
+		return nil
+	}
+	conn, err := t.db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	for _, p := range []string{`PRAGMA busy_timeout=5000`, `PRAGMA synchronous=NORMAL`, `PRAGMA temp_store=MEMORY`, `PRAGMA cache_size=-16384`} {
+		if _, err := conn.ExecContext(ctx, p); err != nil {
+			_ = conn.Close()
+			return err
+		}
+	}
+	var stEx, stBody, stRef, stFTS, stFTSPending *sql.Stmt
+	cleanup := func() {
+		for _, st := range []*sql.Stmt{stFTSPending, stFTS, stRef, stBody, stEx} {
+			if st != nil {
+				_ = st.Close()
+			}
+		}
+		_ = conn.Close()
+	}
+	if stEx, err = conn.PrepareContext(ctx, `INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
+VALUES(?,?,?,?,?,?,?,?,?,?,'')`); err != nil {
+		cleanup()
+		return err
+	}
+	if stBody, err = conn.PrepareContext(ctx, `INSERT OR REPLACE INTO exchange_bodies(id,req_head,req_body,req_blob,resp_head,resp_body,resp_blob)
+VALUES(?,?,?,?,?,?,?)`); err != nil {
+		cleanup()
+		return err
+	}
+	if stRef, err = conn.PrepareContext(ctx, `INSERT OR IGNORE INTO blob_refs(hash,exchange_id) VALUES(?,?)`); err != nil {
+		cleanup()
+		return err
+	}
+	if t.fts {
+		if stFTS, err = conn.PrepareContext(ctx, `INSERT INTO ex_fts(rowid,content) VALUES(?,?)`); err != nil {
+			cleanup()
+			return err
+		}
+		if stFTSPending, err = conn.PrepareContext(ctx, `INSERT OR REPLACE INTO fts_pending(rowid) VALUES(?)`); err != nil {
+			cleanup()
+			return err
+		}
+	}
+	t.writeConn = conn
+	t.stmtExchange = stEx
+	t.stmtBody = stBody
+	t.stmtBlobRef = stRef
+	t.stmtFTS = stFTS
+	t.stmtFTSPending = stFTSPending
+	return nil
+}
+
+// closeWriterConnLocked releases the pinned writer connection and its prepared
+// statements. Callers must hold wmu (or be in Open before the Traffic is published).
+func (t *Traffic) closeWriterConnLocked() {
+	for _, st := range []*sql.Stmt{t.stmtFTSPending, t.stmtFTS, t.stmtBlobRef, t.stmtBody, t.stmtExchange} {
+		if st != nil {
+			_ = st.Close()
+		}
+	}
+	t.stmtExchange, t.stmtBody, t.stmtBlobRef, t.stmtFTS, t.stmtFTSPending = nil, nil, nil, nil, nil
+	if t.writeConn != nil {
+		_ = t.writeConn.Close()
+		t.writeConn = nil
+	}
 }
 
 // hostOnly strips an optional :port, so passthrough keys match whether the host
@@ -424,17 +510,18 @@ func (t *Traffic) Start() error { return t.proxy.Start() }
 // index, so shutdown never leaves a goroutine unlinking files out from under a
 // removed data directory. Index-space reclamation is signalled to stop first:
 // it holds a whole minutes-long budget, and finishing it is never worth delaying
-// shutdown for — the next deletion resumes it.
+// shutdown for — the next deletion resumes it. The same goes for a search that is
+// still indexing (syncFTS).
 func (t *Traffic) Close() error {
 	if t.closed != nil {
 		t.closeOnce.Do(func() { close(t.closed) })
 	}
+	t.closeWriter()
 	t.reaping.Wait()
-	for _, st := range []*sql.Stmt{t.stmtExchange, t.stmtBody, t.stmtBlobRef, t.stmtFTS} {
-		if st != nil {
-			_ = st.Close()
-		}
-	}
+	// One hold for both, or a late record() could open the writer connection again.
+	t.wmu.Lock()
+	defer t.wmu.Unlock()
+	t.closeWriterConnLocked()
 	return t.db.Close()
 }
 

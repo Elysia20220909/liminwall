@@ -82,14 +82,13 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 
 	ch, unsub := logSink.subscribe()
 	defer unsub()
-	send := func(l LogLine) {
+	writeEvent := func(l LogLine) {
 		b, _ := json.Marshal(l)
 		fmt.Fprintf(w, "data: %s\n\n", b)
-		flusher.Flush()
 	}
 	lines, cursor := logSink.recent(since, 1000)
 	for _, l := range lines {
-		send(l)
+		writeEvent(l)
 	}
 	if cursor > since {
 		since = cursor
@@ -103,15 +102,13 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-ctx.Done():
 			return
-		case l, ok := <-ch:
-			if !ok {
-				return
-			}
+		case l := <-ch:
 			if l.Seq <= since {
 				continue
 			}
 			since = l.Seq
-			send(l)
+			writeEvent(l)
+			flusher.Flush()
 		case <-ping.C:
 			fmt.Fprint(w, ": ping\n\n")
 			flusher.Flush()
@@ -159,10 +156,9 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 
 	// Emit a standard SSE id: line so the browser echoes it as Last-Event-ID on
 	// auto-reconnect (see cursor precedence above).
-	sendSSE := func(a db.Activity) {
+	writeSSE := func(a db.Activity) {
 		b, _ := json.Marshal(activityDTO(a))
 		fmt.Fprintf(w, "id: %d\ndata: %s\n\n", a.ID, b)
-		flusher.Flush()
 	}
 
 	// Compensate the DB backlog after `since` in batches until caught up. This is the
@@ -173,6 +169,7 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 	// DB is the source of truth). The Broadcaster keeps buffering live events meanwhile;
 	// the id<=since skip below drops any that this replay already covered.
 	const replayBatch = 500
+	flushed := false
 	for {
 		items, cursor, err := t.Store.ActivityList(intentPtr, since, replayBatch)
 		if err != nil {
@@ -180,7 +177,11 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, a := range items {
-			sendSSE(a)
+			writeSSE(a)
+		}
+		if len(items) > 0 {
+			flusher.Flush()
+			flushed = true
 		}
 		if cursor > since {
 			since = cursor
@@ -189,7 +190,9 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	flusher.Flush()
+	if !flushed {
+		flusher.Flush()
+	}
 
 	ctx := r.Context()
 	ping := time.NewTicker(20 * time.Second)
@@ -209,7 +212,8 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 				continue // scoped session: only this intent's steps
 			}
 			since = a.ID
-			sendSSE(a)
+			writeSSE(a)
+			flusher.Flush()
 		case <-ping.C:
 			fmt.Fprint(w, ": ping\n\n")
 			flusher.Flush()

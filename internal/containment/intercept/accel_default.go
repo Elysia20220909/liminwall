@@ -5,17 +5,7 @@ package intercept
 import "strings"
 
 func foldASCIIUpperDispatch(s string, dst []byte) bool {
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c >= 0x80 {
-			return false
-		}
-		if 'a' <= c && c <= 'z' {
-			c -= 'a' - 'A'
-		}
-		dst[i] = c
-	}
-	return true
+	return foldASCIIUpperSWAR(s, dst)
 }
 
 func containsAnyLiteralDispatch(hay string, grp *packedLiteralGroup) bool {

@@ -227,3 +227,62 @@ func TestCaseFoldedDuplicateJSONKeysRejected(t *testing.T) {
 		})
 	}
 }
+
+// encoding/json refuses a number that does not fit a float64. One that only loses precision keeps its digits.
+func TestNumbersOutsideFloat64Rejected(t *testing.T) {
+	cases := []struct {
+		number string
+		valid  bool
+	}{
+		{"1e308", true},
+		{"-1e308", true},
+		{"1e-400", true},
+		{"9007199254740993", true},
+		{"1e309", false},
+		{"-1e309", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.number, func(t *testing.T) {
+			data, err := ParseDataset(`{"event_id":"1","label":"attack","fields":{"size": ` + tc.number + `}}`)
+			if tc.valid {
+				if err != nil || data.Events[0].scalars["size"] != tc.number {
+					t.Fatalf("number changed or refused: %+v %v", data, err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "1行目の JSON またはフィールドを確認してください") {
+				t.Fatalf("number outside float64 accepted: %+v %v", data, err)
+			}
+		})
+	}
+}
+
+func TestTrailingContentAfterEventRejected(t *testing.T) {
+	for _, trailing := range []string{`{}`, `null`, `}`, `x`, `{"event_id":"2","label":"benign","fields":{"path":"/b"}}`} {
+		if _, err := ParseDataset(`{"event_id":"1","label":"attack","fields":{"path":"/a"}} ` + trailing); !errors.Is(err, ErrInvalid) {
+			t.Errorf("content after the event accepted: %s %v", trailing, err)
+		}
+	}
+}
+
+func TestAlertTimeNeedsOccurredAt(t *testing.T) {
+	for _, key := range []string{"baseline_alert_at", "candidate_alert_at"} {
+		raw := fmt.Sprintf(`{"event_id":"1","label":"attack","fields":{"path":"/a"},%q:"2026-10-10T01:00:12Z"}`, key)
+		if _, err := ParseDataset(raw); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "occurred_at が必要です") {
+			t.Errorf("%s accepted without the attack time: %v", key, err)
+		}
+	}
+}
+
+func TestZeroTimestampRejected(t *testing.T) {
+	const zero = "0001-01-01T00:00:00Z"
+	for _, times := range []string{
+		`"occurred_at":"` + zero + `"`,
+		`"occurred_at":"2026-10-10T01:00:00Z","baseline_alert_at":"` + zero + `"`,
+		`"occurred_at":"2026-10-10T01:00:00Z","candidate_alert_at":"` + zero + `"`,
+	} {
+		if _, err := ParseDataset(`{"event_id":"1","label":"attack","fields":{"path":"/a"},` + times + `}`); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "時刻は RFC3339 形式") {
+			t.Errorf("zero time accepted: %s %v", times, err)
+		}
+	}
+}

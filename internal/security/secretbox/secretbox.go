@@ -27,7 +27,9 @@ import (
 	"encoding/base64"
 	"errors"
 	"hash"
+	"math"
 	"strings"
+	"unsafe"
 )
 
 const (
@@ -51,6 +53,9 @@ var (
 	ErrPurpose = errors.New("secretbox: purpose is required")
 	// ErrNotSealed reports a value that does not carry a known sealed prefix.
 	ErrNotSealed = errors.New("secretbox: value is not sealed")
+	// ErrTooLarge reports a plaintext or nonce whose sealed form exceeds integer
+	// allocation bounds or the AES-256-GCM single-message limit.
+	ErrTooLarge = errors.New("secretbox: plaintext exceeds maximum sealed size")
 	// ErrOpen reports a sealed value that does not open: another key, another
 	// purpose, another context, or a damaged value. The cases are deliberately
 	// not told apart.
@@ -106,6 +111,35 @@ func IsSealed(stored string) bool {
 // be upgraded to enc:v2: (HKDF-SHA3-512, RFC 0008).
 func NeedsReencrypt(stored string) bool { return strings.HasPrefix(stored, Prefix) }
 
+// RFC 5116 / Go crypto/cipher AES-GCM single-message plaintext limit ((1<<36)-32 bytes).
+const maxGCMPlaintextBytes int64 = (1 << 36) - 32
+
+func maxSealedRawLenFor(maxInt, prefixLen int) int {
+	if maxInt < 0 || prefixLen < 0 || prefixLen > maxInt {
+		return -1
+	}
+	maxEncoded := maxInt - prefixLen
+	// Base64 RawURLEncoding outputs (n/3)*4 + (n%3*8+5)/6 bytes; keeping n <= (maxEncoded/4)*3
+	// prevents overflow inside both EncodedLen(n) and prefixLen+EncodedLen(n).
+	return (maxEncoded / 4) * 3
+}
+
+func maxPlaintextLenFor(maxInt, prefixLen, nonceLen, overhead int) int {
+	if nonceLen < 0 || overhead < 0 {
+		return -1
+	}
+	maxOut := maxSealedRawLenFor(maxInt, prefixLen)
+	if maxOut < nonceLen {
+		return -1
+	}
+	rem := maxOut - nonceLen
+	if rem < overhead {
+		return -1
+	}
+	// Compared as int64 because the GCM limit does not fit a 32-bit int.
+	return int(min(int64(rem-overhead), maxGCMPlaintextBytes))
+}
+
 // Seal encrypts plaintext under the current enc:v2: format (HKDF-SHA3-512 +
 // AES-256-GCM). context binds the result to where it is stored (for example a
 // table, a column and a row id); Open needs the same bytes.
@@ -113,24 +147,81 @@ func (b *Box) Seal(plaintext, context []byte) (string, error) {
 	if b == nil || b.aeadV2 == nil {
 		return "", ErrNoKey
 	}
-	nonce := make([]byte, b.aeadV2.NonceSize())
-	if _, err := rand.Read(nonce); err != nil {
+	nonceLen := b.aeadV2.NonceSize()
+	overhead := b.aeadV2.Overhead()
+	maxPlain := maxPlaintextLenFor(math.MaxInt, len(PrefixV2), nonceLen, overhead)
+	if maxPlain < 0 || len(plaintext) > maxPlain {
+		return "", ErrTooLarge
+	}
+	rawCap := nonceLen + len(plaintext) + overhead
+	maxRaw := maxSealedRawLenFor(math.MaxInt, len(PrefixV2))
+	if rawCap < nonceLen || rawCap > maxRaw {
+		return "", ErrTooLarge
+	}
+	raw := make([]byte, nonceLen, rawCap)
+	if _, err := rand.Read(raw); err != nil {
 		return "", err
 	}
-	return b.sealWithNonce(nonce, plaintext, context), nil
+	return sealPrefixed(b.aeadV2, PrefixV2, raw, raw[:nonceLen], plaintext, context)
+}
+
+func sealWithFixedNonce(aead cipher.AEAD, prefix string, nonce, plaintext, context []byte) string {
+	overhead := aead.Overhead()
+	maxPlain := maxPlaintextLenFor(math.MaxInt, len(prefix), len(nonce), overhead)
+	if maxPlain < 0 || len(plaintext) > maxPlain {
+		panic(ErrTooLarge)
+	}
+	rawCap := len(nonce) + len(plaintext) + overhead
+	maxRaw := maxSealedRawLenFor(math.MaxInt, len(prefix))
+	if rawCap < len(nonce) || rawCap > maxRaw {
+		panic(ErrTooLarge)
+	}
+	raw := make([]byte, len(nonce), rawCap)
+	copy(raw, nonce)
+	sealed, err := sealPrefixed(aead, prefix, raw, nonce, plaintext, context)
+	if err != nil {
+		panic(err)
+	}
+	return sealed
 }
 
 // sealWithNonce seals under enc:v2: with a caller-supplied nonce (for known-answer tests).
 func (b *Box) sealWithNonce(nonce, plaintext, context []byte) string {
-	out := b.aeadV2.Seal(append([]byte(nil), nonce...), nonce, plaintext, context)
-	return PrefixV2 + base64.RawURLEncoding.EncodeToString(out)
+	return sealWithFixedNonce(b.aeadV2, PrefixV2, nonce, plaintext, context)
 }
 
 // sealV1WithNonce seals under legacy enc:v1: with a caller-supplied nonce (for
 // backward-compatibility and known-answer tests). Production callers always use Seal.
 func (b *Box) sealV1WithNonce(nonce, plaintext, context []byte) string {
-	out := b.aeadV1.Seal(append([]byte(nil), nonce...), nonce, plaintext, context)
-	return Prefix + base64.RawURLEncoding.EncodeToString(out)
+	return sealWithFixedNonce(b.aeadV1, Prefix, nonce, plaintext, context)
+}
+
+func sealPrefixed(aead cipher.AEAD, prefix string, raw, nonce, plaintext, context []byte) (string, error) {
+	return sealPrefixedWithLimit(math.MaxInt, aead, prefix, raw, nonce, plaintext, context)
+}
+
+func sealPrefixedWithLimit(maxInt int, aead cipher.AEAD, prefix string, raw, nonce, plaintext, context []byte) (string, error) {
+	maxOut := maxSealedRawLenFor(maxInt, len(prefix))
+	if maxOut < 0 || len(plaintext) > maxOut {
+		return "", ErrTooLarge
+	}
+	out := aead.Seal(raw, nonce, plaintext, context)
+	if len(out) > maxOut {
+		return "", ErrTooLarge
+	}
+	maxEncoded := maxInt - len(prefix)
+	encodedLen := base64.RawURLEncoding.EncodedLen(len(out))
+	if encodedLen < 0 || encodedLen > maxEncoded {
+		return "", ErrTooLarge
+	}
+	dstLen := len(prefix) + encodedLen
+	if dstLen < len(prefix) || dstLen > maxEncoded+len(prefix) {
+		return "", ErrTooLarge
+	}
+	dst := make([]byte, dstLen)
+	copy(dst, prefix)
+	base64.RawURLEncoding.Encode(dst[len(prefix):], out)
+	return unsafe.String(unsafe.SliceData(dst), len(dst)), nil
 }
 
 // Open decrypts a value made by Seal (enc:v2:) or a legacy enc:v1: value with

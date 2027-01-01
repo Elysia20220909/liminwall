@@ -62,6 +62,9 @@ func (e *Engine) emitActivity(t *Task, r db.Activity) db.Activity {
 		r.CreatedAt = time.Now()
 	}
 	e.bc.Publish(t.ID, r)
+	if r.Kind == "tool_result" && r.Tool == "add_intent" && !r.IsError {
+		t.wakeWorkers()
+	}
 	e.touch(t.ID)
 	return r
 }
@@ -98,6 +101,7 @@ func (e *Engine) SetReadiness(fn func() bool) { e.readiness = fn }
 func (e *Engine) SetAgentResolver(fn func(t *Task) (*agent.Planner, *agent.Worker)) {
 	e.resolve = fn
 	e.resolveAuthoritative = false
+	e.wakeAllWorkers()
 }
 
 // SetAuthoritativeAgentResolver installs a resolver whose nil result must not
@@ -106,6 +110,34 @@ func (e *Engine) SetAgentResolver(fn func(t *Task) (*agent.Planner, *agent.Worke
 func (e *Engine) SetAuthoritativeAgentResolver(fn func(t *Task) (*agent.Planner, *agent.Worker)) {
 	e.resolve = fn
 	e.resolveAuthoritative = true
+	e.wakeAllWorkers()
+}
+
+func (e *Engine) wakeAllWorkers() {
+	if e == nil || e.m == nil {
+		return
+	}
+	for _, t := range e.m.List() {
+		t.wakeWorkers()
+	}
+}
+
+func (e *Engine) taskStatus(t *Task) string {
+	if t == nil {
+		return ""
+	}
+	if e.m != nil {
+		if mt, ok := e.m.Task(t.ID); ok {
+			return mt.statusFast()
+		}
+	}
+	return t.statusFast()
+}
+
+// taskGated reports whether a task must not start a planning round or claim an
+// intent now: it is being deleted, paused, settling after its deadline, or over.
+func (e *Engine) taskGated(t *Task) bool {
+	return e.IsDeleting(t.ID) || e.IsPaused(t.ID) || e.isSettling(t.ID) || isTerminalStatus(e.taskStatus(t))
 }
 
 // snapshotFor returns the planner/worker a task should run on, from the task-router
@@ -150,6 +182,7 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 	}
 	if _, loaded := e.started.LoadOrStore(t.ID, true); loaded {
 		e.deleteMu.RUnlock()
+		t.wakeWorkers()
 		t.Notify() // already running — just nudge a planning round
 		return
 	}
@@ -205,34 +238,30 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 	runRound := func(src string) {
 		// debounce: coalesce a burst of changes into one planning round
 		timer := time.NewTimer(e.debounce)
+		defer timer.Stop()
 	drain:
 		for {
 			select {
+			case <-ctx.Done():
+				return
 			case <-t.notify:
+				t.wakeWorkers()
 			case <-timer.C:
 				break drain
 			}
 		}
-		planner, _ := e.snapshotFor(t)
-		if planner == nil {
-			return // idle until LLM configured
-		}
-		if e.IsPaused(t.ID) {
-			return // user-paused: don't plan
-		}
-		if e.IsDeleting(t.ID) {
-			return
-		}
+		// 任务级超时收尾中:丢弃普通唤醒——worker 收尾写回、Resume 的 Notify 都不再
+		// 触发常规规划轮;终局那一轮由协调器(settleTask)直接驱动,不走这里。
+		//
 		// terminal task (goals all met → done, or failed): the run is over. A
 		// resume/nudge — e.g. auto-resume of the active task on restart — must NOT
 		// re-plan (it would burn an LLM round and re-confirm a settled result).
-		if isTerminalStatus(t.lifecycleSnapshot().Status) {
+		if e.taskGated(t) {
 			return
 		}
-		// 任务级超时收尾中:丢弃普通唤醒——worker 收尾写回、Resume 的 Notify 都不再
-		// 触发常规规划轮;终局那一轮由协调器(settleTask)直接驱动,不走这里。
-		if e.isSettling(t.ID) {
-			return
+		planner, _ := e.snapshotFor(t)
+		if planner == nil {
+			return // idle until LLM configured
 		}
 		// goalless（人工直投）分支：任务已无 open 目标时 planner 不跑——跑了会重判
 		// met→cancelExec 杀掉用户经主 agent 直投的意图。是否结束改由 frontier 决定：
@@ -290,6 +319,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			e.cancelExec(t.ID, agent.AbortGoalMet)
 		default:
 			log.Printf("[planner] task %s 规划完成", t.ID)
+			t.wakeWorkers()
 		}
 		e.touch(t.ID)
 	}
@@ -299,6 +329,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		case <-ctx.Done():
 			return
 		case <-t.notify:
+			t.wakeWorkers()
 			runRound("edge") // worker 结束 / finding / kill / resume / seed 首轮
 		case <-heartbeat.C:
 			// 周期兜底:死锁兜底 + 唤醒去监督飞行中的 worker(steer/kill) + 周期复查。
@@ -311,45 +342,33 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 
 func (e *Engine) workerLoop(ctx context.Context, t *Task, name string) {
 	for {
-		select {
-		case <-ctx.Done():
+		if ctx.Err() != nil {
 			return
-		default:
 		}
-		_, worker := e.snapshotFor(t)
-		if worker == nil {
-			if sleepCtx(ctx, 1500*time.Millisecond) {
+		// Capture the broadcast wake channel BEFORE reading any gating state so
+		// a concurrent Resume/revive/ApplyLLM/add_intent cannot be lost.
+		wakeCh := t.workerWakeCh()
+		if e.taskGated(t) {
+			if waitCtxOrSignal(ctx, wakeCh) {
 				return
 			}
 			continue
 		}
-		if e.IsPaused(t.ID) {
-			if sleepCtx(ctx, 1000*time.Millisecond) {
+		_, worker := e.snapshotFor(t)
+		if worker == nil {
+			// Also the answer while the database cannot be read, and nothing signals
+			// that it is back: ask again after a while.
+			if waitCtxOrSignalTimeout(ctx, wakeCh, 1500*time.Millisecond) {
 				return
 			}
-			continue // user-paused: don't claim/execute intents
-		}
-		if e.IsDeleting(t.ID) {
-			return
-		}
-		if e.isSettling(t.ID) {
-			if sleepCtx(ctx, 1000*time.Millisecond) {
-				return
-			}
-			continue // 任务超时收尾中:不再领新意图(在跑的自行收尾,协调器等其 drain)
-		}
-		if isTerminalStatus(e.m.TaskStatus(t.ID)) {
-			if sleepCtx(ctx, 1000*time.Millisecond) {
-				return
-			}
-			continue // 任务已终态(done/failed/timeout):停止领取遗留意图,别在完成后空跑 frontier
+			continue
 		}
 		if !e.beginTaskOperation(t.ID) {
-			return
+			continue // a delete began after the gate; wait there for its outcome
 		}
 		claimed := e.runWorkerStep(ctx, t, name, worker)
 		e.decInflight(t.ID)
-		if !claimed && sleepCtx(ctx, 800*time.Millisecond) {
+		if !claimed && waitCtxOrSignalTimeout(ctx, wakeCh, 800*time.Millisecond) {
 			return
 		}
 	}
@@ -505,7 +524,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	}
 	// 任务已判完成(done via 常规路径)→ 上面 cancelExec 取消了本 run。意图结果已无意义,
 	// 标 stopped(不是 blocked),别污染已完成任务的意图状态。
-	if ectx.Err() != nil && isTerminalStatus(e.m.TaskStatus(t.ID)) {
+	if ectx.Err() != nil && isTerminalStatus(e.taskStatus(t)) {
 		if err := transitionIntentState(t.Store, intent.ID, "running", "stopped"); err != nil {
 			log.Printf("[worker %s] task %s 意图 #%d 终态停止落库失败: %v", name, t.ID, intent.ID, err)
 		}
@@ -626,11 +645,35 @@ func taskExecutionPaused(cause error) bool {
 	}
 }
 
-func sleepCtx(ctx context.Context, d time.Duration) (done bool) {
+func waitCtxOrSignal(ctx context.Context, sig <-chan struct{}) (done bool) {
 	select {
 	case <-ctx.Done():
 		return true
-	case <-time.After(d):
+	case <-sig:
+		return ctx.Err() != nil
+	}
+}
+
+func waitCtxOrSignalTimeout(ctx context.Context, sig <-chan struct{}, d time.Duration) (done bool) {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return true
+	case <-sig:
+		return ctx.Err() != nil
+	case <-timer.C:
+		return ctx.Err() != nil
+	}
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) (done bool) {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return true
+	case <-timer.C:
 		return false
 	}
 }

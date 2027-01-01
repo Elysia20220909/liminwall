@@ -20,11 +20,24 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 		active = t.ID
 	}
 	list := s.m.List()
-	metrics, _ := s.taskMetrics.Resolve(list, s.resolvedTaskStatus, s.engine.LastActivity, s.m.PG().TaskListMetricsByExplorationIDs)
+	statuses := make(map[string]string, len(list))
+	for _, t := range list {
+		statuses[t.ID] = s.resolvedTaskStatus(t)
+	}
+	statusOf := func(t *Task) string {
+		if t == nil {
+			return "created"
+		}
+		if st, ok := statuses[t.ID]; ok {
+			return st
+		}
+		return s.resolvedTaskStatus(t)
+	}
+	metrics, _ := s.taskMetrics.Resolve(list, statusOf, s.engine.LastActivity, s.m.PG().TaskListMetricsByExplorationIDs)
 	archiveBlockers, _ := s.m.PG().TaskArchiveBlockers()
 	dtos := make([]TaskDTO, 0, len(list))
 	for _, t := range list {
-		dto := taskDTO(t, s.resolvedTaskStatus(t))
+		dto := taskDTO(t, statuses[t.ID])
 		applyTaskArchiveBlocker(&dto, archiveBlockers)
 		metric := metrics[t.ExpID]
 		dto.Tokens = tokenTotalDTO(metric.Tokens)

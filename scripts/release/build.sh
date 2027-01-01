@@ -17,6 +17,7 @@
 #   LIMINWALL_UPX_ARGS="--best --lzma"    Arguments passed to UPX.
 #   LIMINWALL_SKIP_FRONTEND=1             Reuse internal/core/server/webui/dist (for CI artifact builds).
 #   LIMINWALL_SKIP_NPM_CI=1               Skip npm ci while rebuilding the frontend.
+#   LIMINWALL_BUILD_JOBS=4                Max parallel target builds (default: min(CPU cores, 4); 1 for serial).
 #   LIMINWALL_GOSUMDB=sum.golang.org      Go checksum database.
 set -euo pipefail
 
@@ -184,7 +185,8 @@ package_binary() {
   cp -R skills "$package_root/"
   cp config.example.json "$package_root/"
   if [ -f README.md ]; then cp README.md "$package_root/"; fi
-  (cd "$LIMINWALL_PACKAGE_DIR" && zip -q -r -9 "$(basename "$archive")" "$(basename "$package_root")")
+  # 古い bash（macOS 標準の 3.2）は、( ) の失敗では set -e で止まらない。
+  (cd "$LIMINWALL_PACKAGE_DIR" && zip -q -r -9 "$(basename "$archive")" "$(basename "$package_root")") || exit
   rm -rf "$package_root"
   ok "リリースアーカイブ: $archive"
 }
@@ -233,15 +235,39 @@ write_checksums() {
   [ "$LIMINWALL_PACKAGE" = "1" ] || return 0
   checksum_file="$LIMINWALL_PACKAGE_DIR/SHA256SUMS"
   if command -v sha256sum >/dev/null 2>&1; then
-    (cd "$LIMINWALL_PACKAGE_DIR" && for archive in *.zip; do sha256sum "$archive"; done > "$(basename "$checksum_file")")
+    (cd "$LIMINWALL_PACKAGE_DIR" && LC_ALL=C sh -ec 'for archive in *.zip; do sha256sum "$archive"; done' > "$(basename "$checksum_file")") || exit
   elif command -v shasum >/dev/null 2>&1; then
-    (cd "$LIMINWALL_PACKAGE_DIR" && for archive in *.zip; do shasum -a 256 "$archive"; done > "$(basename "$checksum_file")")
+    (cd "$LIMINWALL_PACKAGE_DIR" && LC_ALL=C sh -ec 'for archive in *.zip; do shasum -a 256 "$archive"; done' > "$(basename "$checksum_file")") || exit
   else
     warn "sha256sum も shasum も見つからないため SHA256SUMS をスキップします"
     return 0
   fi
   ok "チェックサムファイル: $checksum_file"
 }
+
+default_build_jobs() {
+  local cpus=""
+  if command -v nproc >/dev/null 2>&1; then
+    cpus="$(nproc 2>/dev/null || true)"
+  elif command -v getconf >/dev/null 2>&1; then
+    cpus="$(getconf _NPROCESSORS_ONLN 2>/dev/null || true)"
+  elif command -v sysctl >/dev/null 2>&1; then
+    cpus="$(sysctl -n hw.ncpu 2>/dev/null || true)"
+  fi
+  case "$cpus" in
+    ''|*[!0-9]*|0) cpus=2 ;;
+  esac
+  if [ "$cpus" -gt 4 ]; then
+    printf '4\n'
+  else
+    printf '%s\n' "$cpus"
+  fi
+}
+
+LIMINWALL_BUILD_JOBS="${LIMINWALL_BUILD_JOBS:-$(default_build_jobs)}"
+case "$LIMINWALL_BUILD_JOBS" in
+  ''|*[!0-9]*|0) die "LIMINWALL_BUILD_JOBS は 1 以上の整数である必要があります: $LIMINWALL_BUILD_JOBS" ;;
+esac
 
 mkdir -p "$LIMINWALL_OUTPUT_DIR"
 if [ "$LIMINWALL_PACKAGE" = "1" ]; then mkdir -p "$LIMINWALL_PACKAGE_DIR"; fi
@@ -250,12 +276,126 @@ old_ifs="$IFS"
 IFS=','
 read -r -a targets <<< "$LIMINWALL_TARGETS"
 IFS="$old_ifs"
-[ "${#targets[@]}" -gt 0 ] || die "LIMINWALL_TARGETS は空にできません"
+clean_targets=()
+has_dup_targets=0
 for target in "${targets[@]}"; do
   target="${target//[[:space:]]/}"
   [ -n "$target" ] || continue
-  build_target "$target"
+  if [ "${#clean_targets[@]}" -gt 0 ]; then
+    for existing in "${clean_targets[@]}"; do
+      if [ "$existing" = "$target" ]; then
+        has_dup_targets=1
+        break
+      fi
+    done
+  fi
+  clean_targets+=("$target")
 done
+[ "${#clean_targets[@]}" -gt 0 ] || die "LIMINWALL_TARGETS は空にできません"
+
+if [ "$LIMINWALL_BUILD_JOBS" -le 1 ] || [ "${#clean_targets[@]}" -le 1 ] || [ "$has_dup_targets" -eq 1 ] || { [ -n "${LIMINWALL_OUTPUT:-}" ] && [ "$LIMINWALL_RELEASE" != "1" ]; }; then
+  for target in "${clean_targets[@]}"; do
+    build_target "$target"
+  done
+else
+  info "${#clean_targets[@]} ターゲットを最大 ${LIMINWALL_BUILD_JOBS} 並列でビルドします"
+  build_log_dir="$(mktemp -d)"
+  # 途中で終わるときは、裏のビルドを子プロセスごと止める。残すと、終了したあとに zip を書き出す。
+  cleanup_builds() {
+    for pid in $(jobs -pr); do
+      kill -TERM -- "-$pid" 2>/dev/null || true
+    done
+    wait || true
+    rm -rf "$build_log_dir"
+  }
+  trap cleanup_builds EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+
+  active_pids=()
+  active_rc_files=()
+  target_logs=()
+  target_rc_files=()
+  target_names=()
+  has_wait_n=0
+  if [ "${BASH_VERSINFO[0]:-0}" -gt 4 ] || { [ "${BASH_VERSINFO[0]:-0}" -eq 4 ] && [ "${BASH_VERSINFO[1]:-0}" -ge 3 ]; }; then
+    has_wait_n=1
+  fi
+
+  reap_finished_slot() {
+    if [ "$has_wait_n" -eq 1 ]; then
+      wait -n || true
+    fi
+    while true; do
+      next_pids=()
+      next_rc_files=()
+      reaped=0
+      if [ "${#active_pids[@]}" -gt 0 ]; then
+        for idx in "${!active_pids[@]}"; do
+          if [ -f "${active_rc_files[$idx]}" ] || ! kill -0 "${active_pids[$idx]}" 2>/dev/null; then
+            if [ "$has_wait_n" -eq 0 ]; then
+              wait "${active_pids[$idx]}" || true
+            fi
+            reaped=1
+          else
+            next_pids+=("${active_pids[$idx]}")
+            next_rc_files+=("${active_rc_files[$idx]}")
+          fi
+        done
+      fi
+      if [ "${#next_pids[@]}" -gt 0 ]; then
+        active_pids=("${next_pids[@]}")
+        active_rc_files=("${next_rc_files[@]}")
+      else
+        active_pids=()
+        active_rc_files=()
+      fi
+      [ "$reaped" -eq 1 ] && break
+      sleep 0.05
+    done
+  }
+
+  for i in "${!clean_targets[@]}"; do
+    while [ "${#active_pids[@]}" -ge "$LIMINWALL_BUILD_JOBS" ]; do
+      reap_finished_slot
+    done
+    target="${clean_targets[$i]}"
+    log_file="$build_log_dir/$i.log"
+    rc_file="$build_log_dir/$i.rc"
+    # ビルドごとにプロセスグループを分け、cleanup_builds からまとめて止められるようにする。
+    # set -m の間に始めた処理は端末の標準入力を引き継ぎ、読むと止まったままになるので、/dev/null を渡す。
+    set -m
+    (
+      # || や if の中で呼ぶと、build_target の set -e が効かず、途中の失敗を見落とす。
+      set +e
+      ( set -e; build_target "$target" ) >"$log_file" 2>&1
+      rc=$?
+      printf '%s\n' "$rc" >"$rc_file.tmp" && mv "$rc_file.tmp" "$rc_file"
+      exit "$rc"
+    ) </dev/null &
+    pid="$!"
+    set +m
+    active_pids+=("$pid")
+    active_rc_files+=("$rc_file")
+    target_logs+=("$log_file")
+    target_rc_files+=("$rc_file")
+    target_names+=("$target")
+  done
+
+  wait || true
+
+  build_fail=0
+  for i in "${!target_names[@]}"; do
+    cat "${target_logs[$i]}"
+    rc="$(cat "${target_rc_files[$i]}" 2>/dev/null || printf '1\n')"
+    if [ "$rc" != 0 ]; then
+      warn "ターゲットビルドに失敗しました: ${target_names[$i]} (exit ${rc})"
+      build_fail=1
+    fi
+  done
+  [ "$build_fail" -eq 0 ] || exit 1
+fi
 
 if [ "$LIMINWALL_PACKAGE" = "1" ]; then
   write_checksums

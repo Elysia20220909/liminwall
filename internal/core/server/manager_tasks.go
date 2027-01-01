@@ -336,6 +336,7 @@ func (m *Manager) ReplaceTaskLLMProfiles(id string, profileIDs []int64, activePr
 	}
 	if task, ok := m.Task(id); ok {
 		reopened, reopenErr := task.Store.ReopenIntentsByBlockedReason(pgdb.IntentBlockedLLMQuota)
+		task.wakeWorkers()
 		if reopenErr != nil {
 			return reopened, reopenErr
 		}
@@ -469,6 +470,7 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 		return err
 	}
 
+	var woken *Task
 	m.mu.Lock()
 	if t := m.tasks[id]; t != nil {
 		t.updateLifecycle(func(state *taskLifecycleState) {
@@ -493,8 +495,14 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 				state.DeadlineAt = deadlineAt.Time.Unix()
 			}
 		})
+		if !queued && !pgdb.IsTerminal(status) {
+			woken = t
+		}
 	}
 	m.mu.Unlock()
+	if woken != nil {
+		woken.wakeWorkers()
+	}
 	m.notifyMetricsInvalidated()
 	return nil
 }
@@ -579,10 +587,14 @@ func (m *Manager) EnqueueTask(id, mode string) error {
 
 // TaskStatus returns a task's current in-memory status (empty if unknown).
 func (m *Manager) TaskStatus(id string) string {
+	if m == nil {
+		return ""
+	}
 	m.mu.RLock()
-	defer m.mu.RUnlock()
-	if t := m.tasks[id]; t != nil {
-		return t.lifecycleSnapshot().Status
+	t := m.tasks[id]
+	m.mu.RUnlock()
+	if t != nil {
+		return t.statusFast()
 	}
 	return ""
 }
@@ -662,6 +674,7 @@ func (m *Manager) SetTaskStatus(id, status string) error {
 	if err := m.pg.SetStatus(n, status); err != nil {
 		return err
 	}
+	var woken *Task
 	m.mu.Lock()
 	if t := m.tasks[id]; t != nil {
 		t.updateLifecycle(func(state *taskLifecycleState) {
@@ -676,8 +689,14 @@ func (m *Manager) SetTaskStatus(id, status string) error {
 				state.CompletedAt = 0
 			}
 		})
+		if !pgdb.IsTerminal(status) {
+			woken = t
+		}
 	}
 	m.mu.Unlock()
+	if woken != nil {
+		woken.wakeWorkers()
+	}
 	m.notifyMetricsInvalidated()
 	return nil
 }

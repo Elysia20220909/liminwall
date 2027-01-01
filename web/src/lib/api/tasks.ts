@@ -69,7 +69,7 @@ export const tasksApi = {
   // ---- tasks ----
   tasks: () =>
     get<{ tasks: Task[]; active: string }>("/tasks").then((r) => ({ tasks: arr(r.tasks), active: r.active ?? "" })),
-  task: (id: string) => get<Task>(`/tasks/${encodeURIComponent(id)}`),
+  task: (id: string, signal?: AbortSignal) => get<Task>(`/tasks/${encodeURIComponent(id)}`, signal),
   createTask: (input: {
     name?: string;
     categoryId?: number;
@@ -136,11 +136,11 @@ export const tasksApi = {
   deleteTask: (id: string, options: DeleteTaskOptions) => del<DeleteTaskResult>(`/tasks/${id}`, options),
   controlTask: (id: string, action: "pause" | "resume") =>
     post<{ id: string; paused: boolean; queued: boolean; status: string }>(`/tasks/${id}/control`, { action }),
-  taskContainment: (id: string) =>
+  taskContainment: (id: string, signal?: AbortSignal) =>
     get<{
       stage: string;
       events: { id: number; time: string; kind: string; target: string; reason: string; stage: string }[];
-    }>(`/tasks/${id}/containment`),
+    }>(`/tasks/${id}/containment`, signal),
   // RFC 0002: saves a denied host as a disabled allow rule; enabling it stays a separate, explicit step.
   taskAllowCandidate: (id: string, eventId: number) =>
     post<{ rule: AssetInterceptRule; created: boolean; needs_ownership: boolean; owned: boolean }>(
@@ -190,14 +190,15 @@ export const tasksApi = {
       accepted: true;
       request_id: string;
     }>(`/tasks/${taskId}/intents/${intentId}/messages`, { message, request_id: requestId }),
-  taskLLMResolution: (id: string) => get<TaskLLMResolutions>(`/tasks/${id}/llm/resolution`),
+  taskLLMResolution: (id: string, signal?: AbortSignal) =>
+    get<TaskLLMResolutions>(`/tasks/${id}/llm/resolution`, signal),
   // 重跑一条没跑成功的意图(blocked/exhausted/stopped)：置回 open，worker 会重新认领、从头再跑。
   rerunIntent: (taskId: string, intentId: string) =>
     post<{ id: string; reopened: number }>(`/tasks/${taskId}/intents/${intentId}/rerun`),
   // 批量重跑本任务全部 blocked 意图（一次网络/LLM 断连导致多条 blocked 时一键全部重试）。
   rerunBlocked: (taskId: string) => post<{ id: string; reopened: number }>(`/tasks/${taskId}/intents/rerun-blocked`),
   // ---- stats ----
-  stats: (task?: string) => get<Stats>(`/stats${tq(task)}`),
+  stats: (task?: string, signal?: AbortSignal) => get<Stats>(`/stats${tq(task)}`, signal),
   // 资产测试覆盖度(粗估，供参考)：范围内资产被 fact 碰过的占比 + 按类型的 总数/已测。
   taskCoverage: (id: string) =>
     get<{

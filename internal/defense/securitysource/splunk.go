@@ -4,6 +4,7 @@ package securitysource
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -230,11 +231,16 @@ func Fetch(ctx context.Context, c Config, auth Credentials, q Query) (*Evidence,
 		return nil, fmt.Errorf(locale.T("%w: 実行識別子または検索時間の範囲を確認してください（最大 24 時間）"), ErrInvalid)
 	}
 	out := &Evidence{Events: []Event{}, Complete: true, Warnings: []string{}, WindowStart: q.Start.UTC(), WindowEnd: q.End.UTC()}
+	dedup := splunkDeduplicateFields(c.CorrelationField, c.ActionField)
+	earliest := strconv.FormatFloat(float64(q.Start.UnixNano())/1e9, 'f', 6, 64)
+	latest := strconv.FormatFloat(float64(q.End.UnixNano())/1e9, 'f', 6, 64)
+	// One search at a time: collections already run side by side, and the number of
+	// concurrent searches a Splunk role may open is small.
 	for _, s := range []struct{ kind, st string }{{"audit", c.AuditSourcetype}, {"alert", c.AlertSourcetype}} {
 		// Names have restrictive allowlists, and the correlation ID is generated
 		// by Liminwall. No free-form query or state-changing command is accepted.
-		search := fmt.Sprintf(`search index="%s" sourcetype="%s" | spath%s | where '%s' = "%s" | head %d`, c.Index, s.st, splunkDeduplicateFields(c.CorrelationField, c.ActionField), c.CorrelationField, q.CorrelationID, maxRows+1)
-		b, e := request(ctx, c, auth, "/services/search/v2/jobs/export", url.Values{"search": {search}, "output_mode": {"json"}, "output_time_format": {splunkOutputTimeFormat}, "earliest_time": {strconv.FormatFloat(float64(q.Start.UnixNano())/1e9, 'f', 6, 64)}, "latest_time": {strconv.FormatFloat(float64(q.End.UnixNano())/1e9, 'f', 6, 64)}, "preview": {"false"}})
+		search := fmt.Sprintf(`search index="%s" sourcetype="%s" | spath%s | where '%s' = "%s" | head %d`, c.Index, s.st, dedup, c.CorrelationField, q.CorrelationID, maxRows+1)
+		b, e := request(ctx, c, auth, "/services/search/v2/jobs/export", url.Values{"search": {search}, "output_mode": {"json"}, "output_time_format": {splunkOutputTimeFormat}, "earliest_time": {earliest}, "latest_time": {latest}, "preview": {"false"}})
 		if e != nil {
 			return nil, e
 		}
@@ -249,6 +255,9 @@ func Fetch(ctx context.Context, c Config, auth Credentials, q Query) (*Evidence,
 func field(m map[string]any, name string) any {
 	if v, ok := m[name]; ok {
 		return v
+	}
+	if m == nil || !strings.ContainsRune(name, '.') {
+		return nil
 	}
 	var v any = m
 	for _, p := range strings.Split(name, ".") {
@@ -274,13 +283,14 @@ func eventTime(v any) (time.Time, error) {
 	return time.Time{}, errors.New(locale.T("時刻が正しくありません"))
 }
 func parseExport(b []byte, kind string, c Config, q Query, out *Evidence) error {
-	scan := bufio.NewScanner(strings.NewReader(string(b)))
+	scan := bufio.NewScanner(bytes.NewReader(b))
 	scan.Buffer(make([]byte, 4096), maxResponseBytes)
 	count := 0
 	seen := map[string][32]byte{}
 	lastResultComplete, sawTerminal := false, false
 	for scan.Scan() {
-		if strings.TrimSpace(scan.Text()) == "" {
+		line := bytes.TrimSpace(scan.Bytes())
+		if len(line) == 0 {
 			continue
 		}
 		var row struct {
@@ -292,7 +302,7 @@ func parseExport(b []byte, kind string, c Config, q Query, out *Evidence) error 
 			} `json:"messages"`
 			Error any `json:"error"`
 		}
-		decoder := json.NewDecoder(strings.NewReader(scan.Text()))
+		decoder := json.NewDecoder(bytes.NewReader(line))
 		decoder.UseNumber()
 		if decoder.Decode(&row) != nil {
 			return errors.New(locale.T("Splunk の検索応答の形式が正しくありません"))

@@ -39,6 +39,34 @@ import {
 } from "@/lib/closedloop-api";
 import { cn } from "@/lib/utils";
 
+interface PreviewInputSnapshot {
+  scenario: string;
+  findingId: string;
+  caseId: string;
+  baselineText: string;
+  candidateText: string;
+  tuningLogs: string;
+  evaluationLogs: string;
+  notes: string;
+  confirmedTimes: boolean;
+}
+
+// Compare small fields first so typing in metadata or short inputs short-circuits in O(1)
+// without scanning or stringifying up to 4 MB of tuning/evaluation logs.
+function isSamePreviewSnapshot(a: PreviewInputSnapshot, b: PreviewInputSnapshot): boolean {
+  return (
+    a.confirmedTimes === b.confirmedTimes &&
+    a.scenario === b.scenario &&
+    a.findingId === b.findingId &&
+    a.caseId === b.caseId &&
+    a.notes === b.notes &&
+    a.baselineText === b.baselineText &&
+    a.candidateText === b.candidateText &&
+    a.tuningLogs === b.tuningLogs &&
+    a.evaluationLogs === b.evaluationLogs
+  );
+}
+
 export function OfflineClosedLoopPanel({
   cycleId,
   onCycleChange,
@@ -58,7 +86,7 @@ export function OfflineClosedLoopPanel({
   const [confirmedTimes, setConfirmedTimes] = React.useState(false);
   const [synthetic, setSynthetic] = React.useState(false);
   const [suggestion, setSuggestion] = React.useState<LoopSuggestion | null>(null);
-  const [preview, setPreview] = React.useState<{ key: string; result: LoopResult } | null>(null);
+  const [preview, setPreview] = React.useState<{ snapshot: PreviewInputSnapshot; result: LoopResult } | null>(null);
   const [records, setRecords] = React.useState<ClosedLoopSummary[]>([]);
   const [historyState, setHistoryState] = React.useState<LoadState>("loading");
   const [selected, setSelected] = React.useState<ClosedLoopIteration | null>(null);
@@ -71,7 +99,7 @@ export function OfflineClosedLoopPanel({
   const attemptedCycleRef = React.useRef<string | null>(null);
   const detailRef = React.useRef<HTMLDivElement | null>(null);
 
-  const key = JSON.stringify({
+  const inputSnapshot: PreviewInputSnapshot = {
     scenario,
     findingId,
     caseId,
@@ -81,8 +109,8 @@ export function OfflineClosedLoopPanel({
     evaluationLogs,
     notes,
     confirmedTimes,
-  });
-  const currentPreview = preview?.key === key ? preview.result : null;
+  };
+  const currentPreview = preview && isSamePreviewSnapshot(preview.snapshot, inputSnapshot) ? preview.result : null;
 
   const refresh = React.useCallback(async () => {
     const seq = ++seqRef.current;
@@ -433,8 +461,9 @@ export function OfflineClosedLoopPanel({
               disabled={busy || !scenario.trim() || !tuningLogs.trim() || !evaluationLogs.trim()}
               onClick={() =>
                 void runAction(async () => {
+                  const snapshot = inputSnapshot;
                   const result = await closedloopApi.evaluate(buildInput());
-                  setPreview({ key, result });
+                  setPreview({ snapshot, result });
                   selectedRef.current = null;
                   setSelected(null);
                   onCycleChange?.(null);

@@ -1,8 +1,57 @@
 package db
 
 import (
+	"regexp"
+	"strings"
 	"testing"
 )
+
+// CREATE TABLE IF NOT EXISTS leaves an older llm_records table as it is, so the statements after it
+// must not use a column that only llmRecordsMigrate adds to such a table.
+func TestLLMRecordsSchemaUsesNoColumnBeforeMigration(t *testing.T) {
+	_, afterTable, _ := strings.Cut(llmRecordsSchema, ");")
+	added := regexp.MustCompile(`ADD COLUMN IF NOT EXISTS (\w+)`).FindAllStringSubmatch(llmRecordsMigrate, -1)
+	if len(added) == 0 || !strings.Contains(afterTable, "CREATE INDEX") {
+		t.Fatal("cannot find the migrated columns or the statements after CREATE TABLE")
+	}
+	for _, column := range added {
+		if strings.Contains(afterTable, column[1]) {
+			t.Errorf("llmRecordsSchema uses %s, which older tables only get from llmRecordsMigrate", column[1])
+		}
+	}
+}
+
+func TestLLMRecordsSchemaUpgradesTableWithoutTaskID(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Skipf("postgres unavailable (%v) — skipping", err)
+	}
+	defer d.Close()
+	if err := d.EnsureLLMRecordsTable(); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+
+	tx, err := d.Begin()
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // the test never commits
+	if _, err := tx.Exec(`ALTER TABLE llm_records DROP COLUMN task_id`); err != nil {
+		t.Fatalf("simulate old table: %v", err)
+	}
+	for _, ddl := range []string{llmRecordsSchema, llmRecordsMigrate} {
+		if _, err := tx.Exec(ddl); err != nil {
+			t.Fatalf("upgrade: %v", err)
+		}
+	}
+	var indexed bool
+	if err := tx.QueryRow(`SELECT to_regclass('idx_llm_records_task_ts') IS NOT NULL`).Scan(&indexed); err != nil {
+		t.Fatal(err)
+	}
+	if !indexed {
+		t.Error("idx_llm_records_task_ts missing after the upgrade")
+	}
+}
 
 // The raw-body columns were added after release, so existing installs only get
 // them through llmRecordsMigrate. This runs the real migration against the dev

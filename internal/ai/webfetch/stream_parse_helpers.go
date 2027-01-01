@@ -66,30 +66,6 @@ func isAllHTMLWS(b []byte) bool {
 	return true
 }
 
-func isVoidHTMLTag(tag []byte) bool {
-	switch string(tag) {
-	case "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr":
-		return true
-	}
-	return false
-}
-
-func isTableStructureTag(tag []byte) bool {
-	switch string(tag) {
-	case "table", "thead", "tbody", "tfoot", "tr", "td", "th", "caption", "colgroup", "col":
-		return true
-	}
-	return false
-}
-
-func isBlockHTMLTag(tag []byte) bool {
-	switch string(tag) {
-	case "h1", "h2", "h3", "h4", "h5", "h6", "title", "p", "div", "section", "article", "header", "footer", "main", "ul", "ol", "li", "table", "tr", "td", "th", "blockquote", "pre", "hr", "form":
-		return true
-	}
-	return false
-}
-
 func normalizeCRTemp(b []byte) []byte {
 	if bytes.IndexByte(b, '\r') < 0 {
 		return b
@@ -108,16 +84,21 @@ func normalizeCRTemp(b []byte) []byte {
 	return out
 }
 
-func appendDecodedText(dst, src []byte, nlToSpace bool) ([]byte, bool) {
-	return appendDecodedBytes(dst, src, nlToSpace, false)
+// maxEntityBody is the longest text between '&' and ';' that is decoded here. The search for the
+// ';' stops there: searching the rest of the text at every '&' takes quadratic time.
+const maxEntityBody = 12
+
+func appendDecodedTextFast(dst, src []byte, nlToSpace, hasCR, hasAmp bool) ([]byte, bool) {
+	needCR := hasCR && bytes.IndexByte(src, '\r') >= 0
+	needAmp := hasAmp && bytes.IndexByte(src, '&') >= 0
+	return appendDecodedBytesFast(dst, src, nlToSpace, false, needCR, needAmp)
 }
 
-func appendDecodedBytes(dst, src []byte, nlToSpace, inAttr bool) ([]byte, bool) {
-	if bytes.IndexByte(src, '\r') >= 0 {
+func appendDecodedBytesFast(dst, src []byte, nlToSpace, inAttr, needCR, needAmp bool) ([]byte, bool) {
+	if needCR {
 		src = normalizeCRTemp(src)
 	}
-	hasAmp := bytes.IndexByte(src, '&') >= 0
-	if !hasAmp {
+	if !needAmp {
 		if !nlToSpace {
 			return append(dst, src...), true
 		}
@@ -145,8 +126,9 @@ func appendDecodedBytes(dst, src []byte, nlToSpace, inAttr bool) ([]byte, bool) 
 				i += n
 				continue
 			}
-			semi := bytes.IndexByte(src[i+1:], ';')
-			if semi > 0 && semi <= 12 && isStrictEntityBody(src[i+1:i+1+semi]) {
+			body := src[i+1 : min(len(src), i+2+maxEntityBody)]
+			semi := bytes.IndexByte(body, ';')
+			if semi > 0 && isStrictEntityBody(body[:semi]) {
 				orig := string(src[i : i+semi+2])
 				unescaped := html.UnescapeString(orig)
 				if inAttr && unescaped != orig && (src[i+1] != '#' && strings.Contains(unescaped, ";")) {
@@ -169,6 +151,9 @@ func appendDecodedBytes(dst, src []byte, nlToSpace, inAttr bool) ([]byte, bool) 
 				i++
 				continue
 			}
+			// More spellings of a literal '&' exist, such as "?a=1&page=2". Accepting them would
+			// move pages from the DOM parser to this one, and the two do not yet agree on every
+			// construct those pages contain.
 			return dst, false
 		}
 		dst = append(dst, c)
@@ -230,178 +215,6 @@ func tryFastEntity(s []byte) (string, int, bool) {
 	default:
 		return "", 0, false
 	}
-}
-
-func findTagEnd(src []byte, i int) (int, bool) {
-	const (
-		stWSOrSlash = iota
-		stInName
-		stAfterName
-		stAfterEq
-		stUnquoted
-		stAfterQuote
-		stAfterSlash
-	)
-	var q byte
-	state := stWSOrSlash
-	n := len(src)
-	for i < n {
-		c := src[i]
-		if q != 0 {
-			if c == q {
-				q = 0
-				state = stAfterQuote
-			}
-			i++
-			continue
-		}
-		if c == '>' {
-			if state == stAfterEq {
-				return 0, false
-			}
-			return i, true
-		}
-		if c == '<' {
-			return 0, false
-		}
-		switch state {
-		case stAfterQuote:
-			if isHTMLSpace(c) {
-				state = stWSOrSlash
-			} else if c == '/' {
-				if i+1 >= n || src[i+1] != '>' {
-					return 0, false
-				}
-				state = stAfterSlash
-			} else {
-				return 0, false
-			}
-		case stAfterSlash:
-			// Only '>' (already handled above) is allowed after trailing '/'.
-			return 0, false
-		case stWSOrSlash:
-			if isHTMLSpace(c) {
-				// stay
-			} else if c == '/' {
-				if i+1 >= n || src[i+1] != '>' {
-					return 0, false
-				}
-				state = stAfterSlash
-			} else if c == '=' || c == '"' || c == '\'' {
-				return 0, false
-			} else {
-				state = stInName
-			}
-		case stInName:
-			if isHTMLSpace(c) {
-				state = stAfterName
-			} else if c == '=' {
-				state = stAfterEq
-			} else if c == '/' {
-				if i+1 >= n || src[i+1] != '>' {
-					return 0, false
-				}
-				state = stAfterSlash
-			} else if c == '"' || c == '\'' {
-				return 0, false
-			}
-		case stAfterName:
-			if isHTMLSpace(c) {
-				// stay
-			} else if c == '=' {
-				state = stAfterEq
-			} else if c == '/' {
-				if i+1 >= n || src[i+1] != '>' {
-					return 0, false
-				}
-				state = stAfterSlash
-			} else if c == '"' || c == '\'' {
-				return 0, false
-			} else {
-				state = stInName
-			}
-		case stAfterEq:
-			if isHTMLSpace(c) {
-				// stay
-			} else if c == '"' || c == '\'' {
-				q = c
-			} else if c == '=' || c == '/' {
-				return 0, false
-			} else {
-				state = stUnquoted
-			}
-		case stUnquoted:
-			if isHTMLSpace(c) {
-				state = stWSOrSlash
-			} else if c == '"' || c == '\'' || c == '=' || c == '/' {
-				return 0, false
-			}
-		}
-		i++
-	}
-	return 0, false
-}
-
-// getAttrBytes returns the attribute value slice without heap allocation when no
-// CR normalization or HTML entity unescaping is required. If tmp is passed and
-// decoding is needed, tmp is overwritten and returned.
-func getAttrBytes(attrs []byte, target string, tmp *[]byte) ([]byte, bool) {
-	n := len(attrs)
-	i := 0
-	for i < n {
-		for i < n && (isHTMLSpace(attrs[i]) || attrs[i] == '/') {
-			i++
-		}
-		if i >= n {
-			break
-		}
-		ks := i
-		for i < n && !isHTMLSpace(attrs[i]) && attrs[i] != '=' && attrs[i] != '/' {
-			i++
-		}
-		ke := i
-		for i < n && isHTMLSpace(attrs[i]) {
-			i++
-		}
-		vs, ve := i, i
-		if i < n && attrs[i] == '=' {
-			i++
-			for i < n && isHTMLSpace(attrs[i]) {
-				i++
-			}
-			if i < n && (attrs[i] == '"' || attrs[i] == '\'') {
-				q := attrs[i]
-				i++
-				vs = i
-				for i < n && attrs[i] != q {
-					i++
-				}
-				ve = i
-				if i < n {
-					i++
-				}
-			} else {
-				vs = i
-				for i < n && !isHTMLSpace(attrs[i]) {
-					i++
-				}
-				ve = i
-			}
-		}
-		if ke-ks == len(target) && equalASCIICI(attrs[ks:ke], target) {
-			raw := attrs[vs:ve]
-			if bytes.IndexByte(raw, '\r') < 0 && bytes.IndexByte(raw, '&') < 0 {
-				return raw, true
-			}
-			dec, ok := appendDecodedBytes((*tmp)[:0], raw, false, true)
-			if !ok {
-				return nil, false
-			}
-			*tmp = dec
-			return *tmp, true
-		}
-	}
-	return nil, true
 }
 
 func equalASCIICI(b []byte, lowerTarget string) bool {

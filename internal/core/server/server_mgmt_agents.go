@@ -65,6 +65,7 @@ func (s *Server) pgCreateAgent(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	s.m.InvalidateAgent(a.Key)
 	// starter prompt so the editor shows something editable from the start.
 	if err := pg.SeedPromptIfEmpty(a.ID, agent.DefaultAssistantPrompt); err != nil {
 		log.Printf("[agents] seed starter prompt for %s 失败: %v", a.Key, err)
@@ -96,6 +97,7 @@ func (s *Server) pgUpdateAgent(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	s.m.InvalidateAgent(a.Key)
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
@@ -114,6 +116,7 @@ func (s *Server) pgDeleteAgent(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	s.m.InvalidateAgent(a.Key)
 	if err := pg.RemoveAgentFromToolBindings(a.Key); err != nil {
 		log.Printf("[agents] 清理 %s 工具绑定失败: %v", a.Key, err)
 	}
@@ -167,6 +170,12 @@ func (s *Server) pgSaveAgentConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	profileChanged := false
+	mutated := false
+	defer func() {
+		if mutated {
+			s.m.InvalidateAgent(a.Key)
+		}
+	}()
 	if req.LLMProfileID != nil { // key present (数字 或 null)
 		var id *int64
 		if err := json.Unmarshal(req.LLMProfileID, &id); err != nil {
@@ -184,6 +193,7 @@ func (s *Server) pgSaveAgentConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		profileChanged = true
+		mutated = true
 	}
 	if req.MaxTurns != nil {
 		mt := *req.MaxTurns
@@ -194,6 +204,7 @@ func (s *Server) pgSaveAgentConfig(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 500, err.Error())
 			return
 		}
+		mutated = true
 	}
 	if req.RunSeconds != nil {
 		rs := *req.RunSeconds
@@ -204,18 +215,21 @@ func (s *Server) pgSaveAgentConfig(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 500, err.Error())
 			return
 		}
+		mutated = true
 	}
 	if req.WebSearch != nil {
 		if err := pg.SetAgentWebSearch(a.Key, *req.WebSearch); err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
+		mutated = true
 	}
 	if req.InteractiveShell != nil {
 		if err := pg.SetAgentInteractiveShell(a.Key, *req.InteractiveShell); err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
+		mutated = true
 	}
 	// P3 触发策略:三者作为一组写入(SetAgentTriggerBehavior 一次写三列),缺的字段用
 	// 当前存量值回填,避免只传一个把另两个覆盖成默认。
@@ -234,6 +248,11 @@ func (s *Server) pgSaveAgentConfig(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 500, err.Error())
 			return
 		}
+		mutated = true
+	}
+	if mutated {
+		s.m.InvalidateAgent(a.Key)
+		mutated = false
 	}
 	// an agent's LLM binding change also invalidates pinned-task / per-profile caches
 	// so their next round re-resolves each agent's bound model.
@@ -323,6 +342,7 @@ func (s *Server) pgSavePrompt(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	s.m.InvalidateAgent(a.Key)
 	writeJSON(w, 200, map[string]any{"version": ver})
 }
 
@@ -343,6 +363,7 @@ func (s *Server) pgResetPrompt(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	s.m.InvalidateAgent(a.Key)
 	writeJSON(w, 200, map[string]any{"version": ver})
 }
 
@@ -366,6 +387,7 @@ func (s *Server) pgSaveWrapup(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	s.m.InvalidateAgent(a.Key)
 	if body.MaxTurns != nil {
 		n := *body.MaxTurns
 		if n < 0 {
@@ -375,6 +397,7 @@ func (s *Server) pgSaveWrapup(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 500, err.Error())
 			return
 		}
+		s.m.InvalidateAgent(a.Key)
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
@@ -390,10 +413,12 @@ func (s *Server) pgResetWrapup(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	s.m.InvalidateAgent(a.Key)
 	if err := pg.SetAgentWrapupMaxTurns(a.Key, 0); err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	s.m.InvalidateAgent(a.Key)
 	writeJSON(w, 200, map[string]any{
 		"ok":                       true,
 		"wrapup_default":           agent.WrapupDefault(a.Key),
@@ -427,6 +452,7 @@ func (s *Server) pgSaveTaskTimeoutWrapup(w http.ResponseWriter, r *http.Request)
 		writeErr(w, 500, err.Error())
 		return
 	}
+	s.m.InvalidateAgent(a.Key)
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
@@ -440,6 +466,7 @@ func (s *Server) pgResetTaskTimeoutWrapup(w http.ResponseWriter, r *http.Request
 		writeErr(w, 500, err.Error())
 		return
 	}
+	s.m.InvalidateAgent(a.Key)
 	writeJSON(w, 200, map[string]any{
 		"ok":                                    true,
 		"task_timeout_wrapup_default":           agent.TaskTimeoutWrapupDefault(a.Key),
@@ -532,6 +559,7 @@ func (s *Server) pgSetAgentVisibility(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	s.m.InvalidateAgent(a.Key)
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 

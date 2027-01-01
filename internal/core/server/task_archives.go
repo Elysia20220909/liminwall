@@ -667,12 +667,16 @@ func (s *Server) orderLiveTaskArchiveBatch(ids []string) []string {
 }
 
 func (s *Server) orderColdTaskArchiveBatch(ids []int64, restore bool) []int64 {
+	archives, err := s.m.pg.GetTaskArchivesByIDs(ids)
+	if err != nil {
+		archives = nil
+	}
 	taskToArchive := map[string]int64{}
 	sources := map[string][]string{}
 	var taskIDs []string
 	for _, id := range ids {
-		archive, err := s.m.pg.GetTaskArchive(id)
-		if err != nil || archive == nil {
+		archive := archives[id]
+		if archive == nil {
 			continue
 		}
 		taskID := strconv.FormatInt(archive.TaskID, 10)

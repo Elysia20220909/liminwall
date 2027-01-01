@@ -36,16 +36,25 @@ export interface SideHistory {
   snapshot: { captured_at: string; model: SideModel; available: boolean; reason: string } | null;
 }
 
-async function request<T>(path: string, method = "GET", body?: unknown): Promise<T> {
-  return http<T>(path.replace(/^\/api/, ""), { method, body: body === undefined ? undefined : JSON.stringify(body) });
+async function request<T>(path: string, method = "GET", body?: unknown, signal?: AbortSignal): Promise<T> {
+  return http<T>(path.replace(/^\/api/, ""), {
+    method,
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal,
+  });
 }
 
 export const sideAPI = {
   // 历史必须归一化后再交给调用方:items 一旦不是数组,消费端的 setState updater 会抛,
   // 而 React 会把 updater 的异常推迟到 render 阶段重抛 —— 那时调用方的 catch 已经够不着,
   // 整页直接被错误边界接管。
-  history: async (parent: string, before = 0) => {
-    const data = await request<Partial<SideHistory>>(`${parent}/side-questions?before=${before}`);
+  history: async (parent: string, before = 0, signal?: AbortSignal) => {
+    const data = await request<Partial<SideHistory>>(
+      `${parent}/side-questions?before=${before}`,
+      "GET",
+      undefined,
+      signal,
+    );
     return {
       items: Array.isArray(data?.items) ? data.items : [],
       current: data?.current ?? null,

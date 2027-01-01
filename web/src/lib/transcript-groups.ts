@@ -390,3 +390,64 @@ function findFirstOffsetAtLeast(offsets: Float64Array, n: number, target: number
   }
   return lo;
 }
+
+// ---- Shared ResizeObserver for virtualized rows (#243) -----------------------
+
+export type ObserveRow = (key: string, el: Element) => () => void;
+
+export interface SharedRowObserver {
+  observe: ObserveRow;
+  disconnect: () => void;
+}
+
+const NOOP_UNOBSERVE = () => {
+  /* ResizeObserver unavailable */
+};
+
+// Single shared ResizeObserver backed by a WeakMap<Element, string> so mounting
+// dozens of virtualized rows does not allocate one ResizeObserver per row.
+export function createSharedRowObserver(
+  onMeasure: (key: string, height: number) => void,
+  ResizeObserverCtor: typeof ResizeObserver | undefined = typeof ResizeObserver !== "undefined"
+    ? ResizeObserver
+    : undefined,
+): SharedRowObserver {
+  const keys = new WeakMap<Element, string>();
+  let observer: ResizeObserver | null = null;
+
+  const ensureObserver = (): ResizeObserver | null => {
+    if (!ResizeObserverCtor) return null;
+    if (!observer) {
+      observer = new ResizeObserverCtor((entries) => {
+        for (let i = 0; i < entries.length; i++) {
+          const entry = entries[i];
+          const key = keys.get(entry.target);
+          if (!key) continue;
+          const boxSize = entry.borderBoxSize?.[0]?.blockSize;
+          const h = boxSize && boxSize > 0 ? boxSize : entry.target.getBoundingClientRect().height;
+          if (h > 0) onMeasure(key, h);
+        }
+      });
+    }
+    return observer;
+  };
+
+  return {
+    observe(key, el) {
+      const h = el.getBoundingClientRect().height;
+      if (h > 0) onMeasure(key, h);
+      const ro = ensureObserver();
+      if (!ro) return NOOP_UNOBSERVE;
+      keys.set(el, key);
+      ro.observe(el);
+      return () => {
+        ro.unobserve(el);
+        if (keys.get(el) === key) keys.delete(el);
+      };
+    },
+    disconnect() {
+      observer?.disconnect();
+      observer = null;
+    },
+  };
+}

@@ -359,3 +359,167 @@ func TestStoreWriteBodySucceedsOnFirstWrite(t *testing.T) {
 		t.Fatalf("idempotent rewrite failed: hash=%q err=%v", gotHash2, err)
 	}
 }
+
+func TestWriteBodyExistingHashSkipsStagingAndEnforcesIntegrity(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "evidence")
+	store := New(nil, nil, dir)
+	body := bytes.Repeat([]byte("evidence-payload-0123456789abcdef"), 64)
+	sum := sha256.Sum256(body)
+	wantHash := hex.EncodeToString(sum[:])
+
+	if gotHash, err := store.writeBody(bytes.NewReader(body), int64(len(body)), wantHash); err != nil || gotHash != wantHash {
+		t.Fatalf("initial writeBody = (%q, %v), want (%q, nil)", gotHash, err, wantHash)
+	}
+	blobPath, err := hashPath(dir, wantHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Set mtime in the past and replace .staging with a regular file so any
+	// attempt to create a staging temp file fails immediately.
+	oldTime := time.Now().Add(-2 * time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(blobPath, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	stagePath := filepath.Join(dir, ".staging")
+	if err := os.RemoveAll(stagePath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stagePath, []byte("block-staging"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Valid repeat write with expectedHash MUST succeed without touching .staging and refresh mtime.
+	gotHash, err := store.writeBody(bytes.NewReader(body), int64(len(body)), wantHash)
+	if err != nil || gotHash != wantHash {
+		t.Fatalf("fast-path writeBody = (%q, %v), want (%q, nil)", gotHash, err, wantHash)
+	}
+	st, err := os.Stat(blobPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.ModTime().After(oldTime) {
+		t.Fatalf("fast-path writeBody did not refresh mtime: got %v, old %v", st.ModTime(), oldTime)
+	}
+
+	// Input truncation, oversize, and tampering MUST still be rejected on the fast path.
+	if _, err := store.writeBody(bytes.NewReader(body[:len(body)-1]), int64(len(body)), wantHash); err == nil {
+		t.Fatal("accepted truncated input stream on existing-hash fast path")
+	}
+	if _, err := store.writeBody(bytes.NewReader(append(append([]byte{}, body...), 'X')), int64(len(body)), wantHash); err == nil {
+		t.Fatal("accepted oversized input stream on existing-hash fast path")
+	}
+	tampered := append([]byte{}, body...)
+	tampered[len(tampered)/2] ^= 0xff
+	if _, err := store.writeBody(bytes.NewReader(tampered), int64(len(body)), wantHash); err == nil {
+		t.Fatal("accepted tampered input stream on existing-hash fast path")
+	}
+
+	// Corrupted or truncated existing on-disk blob MUST be rejected.
+	if err := os.WriteFile(blobPath, tampered, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.writeBody(bytes.NewReader(body), int64(len(body)), wantHash); err == nil {
+		t.Fatal("accepted corrupted existing on-disk blob")
+	}
+	if err := os.WriteFile(blobPath, body[:10], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.writeBody(bytes.NewReader(body), int64(len(body)), wantHash); err == nil {
+		t.Fatal("accepted truncated existing on-disk blob")
+	}
+}
+
+func TestCopySnapshotsDeduplicatesAndRejectsCorruption(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "evidence")
+	store := New(nil, nil, dir)
+	reqBody := []byte("POST body payload")
+	respBody := bytes.Repeat([]byte("HTTP response chunk\n"), 2048)
+
+	reqSum := sha256.Sum256(reqBody)
+	respSum := sha256.Sum256(respBody)
+	reqHash := hex.EncodeToString(reqSum[:])
+	respHash := hex.EncodeToString(respSum[:])
+
+	if _, err := store.writeBody(bytes.NewReader(reqBody), int64(len(reqBody)), reqHash); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.writeBody(bytes.NewReader(respBody), int64(len(respBody)), respHash); err != nil {
+		t.Fatal(err)
+	}
+
+	snap := db.TrafficEvidenceSnapshot{
+		ReqHash: reqHash, ReqLen: int64(len(reqBody)),
+		RespHash: respHash, RespLen: int64(len(respBody)),
+	}
+	dest := filepath.Join(t.TempDir(), "export")
+	// Duplicate snapshots sharing identical hashes must succeed cleanly.
+	if err := store.copySnapshots([]db.TrafficEvidenceSnapshot{snap, snap, snap}, dest); err != nil {
+		t.Fatalf("copySnapshots(duplicates): %v", err)
+	}
+	for _, want := range []struct {
+		hash string
+		body []byte
+	}{{reqHash, reqBody}, {respHash, respBody}} {
+		dstPath, err := hashPath(dest, want.hash)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(dstPath)
+		if err != nil || !bytes.Equal(got, want.body) {
+			t.Fatalf("copied blob %s mismatch: len=%d err=%v", want.hash, len(got), err)
+		}
+		entries, err := os.ReadDir(filepath.Dir(dstPath))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 1 {
+			t.Fatalf("unexpected temp files left in %s: %d entries", filepath.Dir(dstPath), len(entries))
+		}
+	}
+
+	// Conflicting length for the same hash must NOT be silently skipped by dedup.
+	badLenSnap := snap
+	badLenSnap.RespLen++
+	if err := store.copySnapshots([]db.TrafficEvidenceSnapshot{snap, badLenSnap}, filepath.Join(t.TempDir(), "badlen")); err == nil {
+		t.Fatal("accepted conflicting length for duplicate hash")
+	}
+
+	// Pre-existing corrupted target in dest must fail verification.
+	corruptDest := filepath.Join(t.TempDir(), "corrupt-dest")
+	dstResp, err := hashPath(corruptDest, respHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(dstResp), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dstResp, []byte("corrupted"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.copySnapshots([]db.TrafficEvidenceSnapshot{snap}, corruptDest); err == nil {
+		t.Fatal("accepted pre-existing corrupted destination file")
+	}
+
+	// Corrupted source blob must fail and leave neither target nor temp file in dest.
+	srcResp, err := hashPath(dir, respHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	corruptSrc := append([]byte{}, respBody...)
+	corruptSrc[0] ^= 0xff
+	if err := os.WriteFile(srcResp, corruptSrc, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cleanDest := filepath.Join(t.TempDir(), "corrupt-src")
+	if err := store.copySnapshots([]db.TrafficEvidenceSnapshot{snap}, cleanDest); err == nil {
+		t.Fatal("accepted corrupted source blob during copySnapshots")
+	}
+	badDstPath, _ := hashPath(cleanDest, respHash)
+	if _, err := os.Stat(badDstPath); !os.IsNotExist(err) {
+		t.Fatalf("corrupted blob target was published to %s (err=%v)", badDstPath, err)
+	}
+	if entries, err := os.ReadDir(filepath.Dir(badDstPath)); err == nil && len(entries) != 0 {
+		t.Fatalf("leftover temp files after rejected copy: %d", len(entries))
+	}
+}

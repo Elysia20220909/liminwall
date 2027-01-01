@@ -216,7 +216,7 @@ VALUES($1,$2,0,'quota_exhausted','balance exhausted',$3,$4,$3)`, task.ID, llmPro
 	if snapshot.StreamedTables["llm_records"] != TaskArchiveLLMRecordsPath || snapshot.DataCounts["llm_records"] != 1 {
 		t.Fatalf("unexpected streamed LLM metadata: paths=%v counts=%v", snapshot.StreamedTables, snapshot.DataCounts)
 	}
-	if rawRowCount(snapshot.Tables["llm_records"]) != 0 {
+	if hasArchiveRows(snapshot.Tables["llm_records"]) {
 		t.Fatal("streamed LLM records were also retained in manifest memory")
 	}
 	if snapshot.DataCounts["assets"] != 1 || snapshot.DataCounts["exploration_nodes"] < 2 {

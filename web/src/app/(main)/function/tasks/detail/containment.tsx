@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 
 import Link from "next/link";
 
+import { useVisibilityPoll, type VisibilityPollCallbackContext } from "@/hooks/use-visibility-poll";
 import { DATE_LOCALE } from "@/i18n/config";
 import { api } from "@/lib/api";
 import { candidateOutcome, canProposeAllowRule, containmentKindLabel } from "@/lib/containment";
@@ -62,10 +63,18 @@ function CandidateMessage({ target, result, error }: { target: string; result?: 
 }
 
 export function TaskContainment({ id }: { id: string }) {
+  const [trackedId, setTrackedId] = useState(id);
   const [report, setReport] = useState<Report>();
   const [failed, setFailed] = useState(false);
   const [candidate, setCandidate] = useState<{ target: string; result?: Candidate; error?: string }>();
   const [busyEvent, setBusyEvent] = useState<number>();
+
+  if (trackedId !== id) {
+    setTrackedId(id);
+    setReport(undefined);
+    setFailed(false);
+    setCandidate(undefined);
+  }
 
   async function proposeAllowRule(eventId: number, target: string) {
     setBusyEvent(eventId);
@@ -80,34 +89,20 @@ export function TaskContainment({ id }: { id: string }) {
     }
   }
 
-  useEffect(() => {
-    let active = true;
-    let pending = false;
-    setReport(undefined);
-    setFailed(false);
-    setCandidate(undefined);
-    const refresh = async () => {
-      if (pending) return;
-      pending = true;
-      try {
-        const data = await api.taskContainment(id);
-        if (active) {
-          setReport(data);
-          setFailed(false);
-        }
-      } catch {
-        if (active) setFailed(true);
-      } finally {
-        pending = false;
-      }
-    };
-    void refresh();
-    const timer = setInterval(() => void refresh(), 5000);
-    return () => {
-      active = false;
-      clearInterval(timer);
-    };
-  }, [id]);
+  const refreshContainment = useCallback(
+    async ({ isActive, signal }: VisibilityPollCallbackContext) => {
+      const data = await api.taskContainment(id, signal);
+      if (!isActive()) return;
+      setReport(data);
+      setFailed(false);
+    },
+    [id],
+  );
+
+  useVisibilityPoll(refreshContainment, {
+    intervalMs: 5000,
+    onError: () => setFailed(true),
+  });
 
   if (!report?.events.length && report?.stage !== "cooling" && !failed) return null;
 

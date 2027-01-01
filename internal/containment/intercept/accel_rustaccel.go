@@ -19,18 +19,8 @@ func foldASCIIUpperDispatch(s string, dst []byte) bool {
 	if len(s) == 0 {
 		return true
 	}
-	if len(s) < 64 {
-		for i := 0; i < len(s); i++ {
-			c := s[i]
-			if c >= 0x80 {
-				return false
-			}
-			if 'a' <= c && c <= 'z' {
-				c -= 'a' - 'A'
-			}
-			dst[i] = c
-		}
-		return true
+	if len(s) < 512 {
+		return foldASCIIUpperSWAR(s, dst)
 	}
 	return C.liminwall_ascii_fold_upper(
 		(*C.uint8_t)(unsafe.Pointer(unsafe.StringData(s))),
@@ -65,7 +55,7 @@ func containsAnyLiteralDispatch(hay string, grp *packedLiteralGroup) bool {
 }
 
 func evalACBatchDispatch(hay string, isASCII bool, pf *rulesetPrefilter, outWords []uint64) {
-	if len(hay) < 256 || !pf.validAC || len(pf.patterns) == 0 {
+	if len(hay) < 512 || !pf.validAC || len(pf.patterns) == 0 {
 		evalACPureGo(hay, isASCII, pf, outWords)
 		return
 	}

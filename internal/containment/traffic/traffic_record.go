@@ -2,8 +2,9 @@ package traffic
 
 import (
 	"bytes"
+	"context"
+	"crypto/rand"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -84,27 +86,280 @@ func formatExchangeID(unixSec, modSeq int64) string {
 	return string(b)
 }
 
-func execRecordStmt(tx *sql.Tx, prep *sql.Stmt, rawSQL string, args ...any) (sql.Result, error) {
-	if prep != nil {
-		st := tx.Stmt(prep)
-		res, err := st.Exec(args...)
-		_ = st.Close()
-		return res, err
+const (
+	recordQueueMaxItems = 64
+	recordQueueMaxBytes = 1 * 1024 * 1024
+	recordBatchMaxItems = 64
+)
+
+type pendingRecord struct {
+	id         string
+	ts         int64
+	host       string
+	method     string
+	tmpl       string
+	url        string
+	status     int
+	ct         string
+	reqLen     int
+	respLen    int
+	reqHead    string
+	respHead   string
+	reqB       storedBody
+	respB      storedBody
+	approxSize int64
+}
+
+type recordQueue struct {
+	mu       sync.Mutex
+	notEmpty *sync.Cond
+	notFull  *sync.Cond
+	done     *sync.Cond // doneSeq has moved on, or the writer has exited
+	items    []*pendingRecord
+	bytes    int64
+	enqSeq   uint64
+	doneSeq  uint64
+	closed   bool
+	exited   bool
+}
+
+func newRecordQueue() *recordQueue {
+	q := &recordQueue{}
+	q.notEmpty = sync.NewCond(&q.mu)
+	q.notFull = sync.NewCond(&q.mu)
+	q.done = sync.NewCond(&q.mu)
+	return q
+}
+
+func (t *Traffic) pinBlob(hash string) {
+	if hash == "" {
+		return
 	}
-	return tx.Exec(rawSQL, args...)
+	t.pinMu.Lock()
+	if t.inflightBlobs == nil {
+		t.inflightBlobs = make(map[string]int)
+	}
+	t.inflightBlobs[hash]++
+	t.pinMu.Unlock()
+}
+
+func (t *Traffic) unpinBlob(hash string) {
+	if hash == "" {
+		return
+	}
+	t.pinMu.Lock()
+	t.unpinLocked(hash)
+	t.pinMu.Unlock()
+}
+
+// unpinLocked takes one pin off hash. Callers must hold pinMu.
+func (t *Traffic) unpinLocked(hash string) {
+	if n := t.inflightBlobs[hash]; n <= 1 {
+		delete(t.inflightBlobs, hash)
+	} else {
+		t.inflightBlobs[hash] = n - 1
+	}
+}
+
+func (t *Traffic) unpinBatch(batch []*pendingRecord) {
+	hasAny := false
+	for _, rec := range batch {
+		if rec.reqB.hash != "" || rec.respB.hash != "" {
+			hasAny = true
+			break
+		}
+	}
+	if !hasAny {
+		return
+	}
+	t.pinMu.Lock()
+	for _, rec := range batch {
+		for _, h := range [2]string{rec.reqB.hash, rec.respB.hash} {
+			if h != "" {
+				t.unpinLocked(h)
+			}
+		}
+	}
+	t.pinMu.Unlock()
+}
+
+// enqueueAndWait hands rec to the writer, which commits exchanges that arrive
+// together in one transaction, and waits until it has dealt with rec. It returns
+// false, without taking rec, once the writer has been told to stop.
+func (t *Traffic) enqueueAndWait(rec *pendingRecord) bool {
+	q := t.recQ
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for !q.closed && (len(q.items) >= recordQueueMaxItems || (len(q.items) > 0 && q.bytes >= recordQueueMaxBytes)) {
+		q.notFull.Wait()
+	}
+	if q.closed {
+		return false
+	}
+	q.items = append(q.items, rec)
+	q.bytes += rec.approxSize
+	q.enqSeq++
+	seq := q.enqSeq
+	q.notEmpty.Signal()
+	for q.doneSeq < seq {
+		q.done.Wait()
+	}
+	return true
+}
+
+func (t *Traffic) closeWriter() {
+	if t == nil || t.recQ == nil {
+		return
+	}
+	q := t.recQ
+	q.mu.Lock()
+	q.closed = true
+	q.notEmpty.Broadcast()
+	q.notFull.Broadcast()
+	for !q.exited {
+		q.done.Wait()
+	}
+	q.mu.Unlock()
+}
+
+func (t *Traffic) recordWriterLoop() {
+	q := t.recQ
+	var batch []*pendingRecord
+	for {
+		q.mu.Lock()
+		for len(q.items) == 0 && !q.closed {
+			q.notEmpty.Wait()
+		}
+		if len(q.items) == 0 && q.closed {
+			q.exited = true
+			q.done.Broadcast()
+			q.mu.Unlock()
+			return
+		}
+		n := len(q.items)
+		if n > recordBatchMaxItems {
+			n = recordBatchMaxItems
+		}
+		batch = append(batch[:0], q.items[:n]...)
+		var batchBytes int64
+		for _, r := range batch {
+			batchBytes += r.approxSize
+		}
+		rem := copy(q.items, q.items[n:])
+		clear(q.items[rem:])
+		q.items = q.items[:rem]
+		q.bytes -= batchBytes
+		batchEndSeq := q.doneSeq + uint64(n)
+		q.notFull.Broadcast()
+		q.mu.Unlock()
+
+		t.commitBatch(batch)
+		clear(batch)
+
+		q.mu.Lock()
+		q.doneSeq = batchEndSeq
+		q.done.Broadcast()
+		q.mu.Unlock()
+	}
+}
+
+// commitBatch stores a batch in one transaction. If that fails, it stores the
+// exchanges one at a time: only those that fail on their own are lost, and each of
+// them is logged.
+func (t *Traffic) commitBatch(batch []*pendingRecord) {
+	if len(batch) == 0 {
+		return
+	}
+	t.wmu.Lock()
+	defer t.wmu.Unlock()
+	defer t.unpinBatch(batch)
+
+	ctx := context.Background()
+	err := t.execBatchLocked(ctx, batch)
+	if err == nil {
+		return
+	}
+	if len(batch) == 1 {
+		log.Printf("[traffic] 记录 %s 失败%v", batch[0].url, err)
+		return
+	}
+	for _, rec := range batch {
+		if err := t.execBatchLocked(ctx, []*pendingRecord{rec}); err != nil {
+			log.Printf("[traffic] 记录 %s 失败%v", rec.url, err)
+		}
+	}
+}
+
+// execBatchLocked stores the whole batch or none of it. The text of its error is
+// the end of commitBatch's log line: the step that failed, and why.
+func (t *Traffic) execBatchLocked(ctx context.Context, batch []*pendingRecord) (err error) {
+	defer func() {
+		if err != nil {
+			// Reset the connection in case schema/connection state drifted.
+			t.closeWriterConnLocked()
+		}
+	}()
+	if err := t.ensureWriterLocked(ctx); err != nil {
+		return fmt.Errorf("（开启事务）：%w", err)
+	}
+	if _, err := t.writeConn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+		return fmt.Errorf("（开启事务）：%w", err)
+	}
+	for _, rec := range batch {
+		if err := t.insertRecordLocked(ctx, rec); err != nil {
+			_, _ = t.writeConn.ExecContext(ctx, `ROLLBACK`)
+			return err
+		}
+	}
+	if _, err := t.writeConn.ExecContext(ctx, `COMMIT`); err != nil {
+		_, _ = t.writeConn.ExecContext(ctx, `ROLLBACK`)
+		return fmt.Errorf("（提交）：%w", err)
+	}
+	if t.fts {
+		t.ftsDirty.Store(true)
+	}
+	return nil
+}
+
+func (t *Traffic) insertRecordLocked(ctx context.Context, rec *pendingRecord) error {
+	res, err := t.stmtExchange.ExecContext(ctx,
+		rec.id, rec.ts, rec.host, rec.method, rec.tmpl, rec.url, rec.status, rec.ct, rec.reqLen, rec.respLen)
+	if err != nil {
+		return fmt.Errorf("（写索引）：%w", err)
+	}
+	rowid, err := res.LastInsertId()
+	if err != nil {
+		return fmt.Errorf("（取 rowid）：%w", err)
+	}
+	if _, err := t.stmtBody.ExecContext(ctx,
+		rec.id, rec.reqHead, rec.reqB.inline, nullIfEmpty(rec.reqB.hash),
+		rec.respHead, rec.respB.inline, nullIfEmpty(rec.respB.hash)); err != nil {
+		return fmt.Errorf("（写正文）：%w", err)
+	}
+	for _, h := range [2]string{rec.reqB.hash, rec.respB.hash} {
+		if h == "" {
+			continue
+		}
+		if _, err := t.stmtBlobRef.ExecContext(ctx, h, rec.id); err != nil {
+			return fmt.Errorf("（登记 blob 引用）：%w", err)
+		}
+	}
+	if t.fts && t.stmtFTSPending != nil {
+		if _, err := t.stmtFTSPending.ExecContext(ctx, rowid); err != nil {
+			return fmt.Errorf("（登记全文索引队列）：%w", err)
+		}
+	}
+	return nil
 }
 
 func (t *Traffic) record(f *mproxy.Flow) {
-	// The write lock covers blob + index writes, so DeleteHost (and its blob GC)
-	// can run under the same lock without racing a concurrent record.
-	t.wmu.Lock()
-	defer t.wmu.Unlock()
+	// All CPU and filesystem work (templating, header formatting, SHA-256 + blob
+	// spill with in-flight hash pinning) runs outside wmu.
 	host := f.Request.URL.Hostname()
 	method := f.Request.Method
 	tmpl := db.TemplatePath(f.Request.URL.EscapedPath())
 	n := t.seq.Add(1)
-	now := time.Now()
-	nowUnix := now.Unix()
+	nowUnix := time.Now().Unix()
 	id := formatExchangeID(nowUnix, n%10000)
 
 	ct := f.Response.Header.Get("Content-Type")
@@ -129,125 +384,66 @@ func (t *Traffic) record(f *mproxy.Flow) {
 	writeHeaderLines(&respBldr, f.Response.Header, "")
 	respHead := respBldr.String()
 
-	// Bodies are spilled before the transaction opens: blob writes are filesystem
-	// work and must not sit inside the SQLite write lock.
 	reqB := t.spill(f.Request.Body, f.Request.Header.Get("Content-Type"))
 	respB := t.spill(f.Response.Body, ct)
 
-	tx, err := t.db.Begin()
-	if err != nil {
-		log.Printf("[traffic] 记录 %s 失败（开启事务）：%v", url, err)
-		return
+	rec := &pendingRecord{
+		id:         id,
+		ts:         nowUnix,
+		host:       host,
+		method:     method,
+		tmpl:       tmpl,
+		url:        url,
+		status:     f.Response.StatusCode,
+		ct:         ct,
+		reqLen:     len(f.Request.Body),
+		respLen:    len(f.Response.Body),
+		reqHead:    reqHead,
+		respHead:   respHead,
+		reqB:       reqB,
+		respB:      respB,
+		approxSize: int64(len(reqHead) + len(respHead) + len(reqB.inline) + len(respB.inline) + len(url) + 256),
 	}
-	defer tx.Rollback() //nolint:errcheck // no-op once committed
-
-	// path stays empty for db-resident exchanges; a non-empty path marks a legacy
-	// row whose bodies still live in the old on-disk tree (see Get).
-	res, err := execRecordStmt(tx, t.stmtExchange, `INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
-VALUES(?,?,?,?,?,?,?,?,?,?,'')`,
-		id, nowUnix, host, method, tmpl, url, f.Response.StatusCode, ct,
-		len(f.Request.Body), len(f.Response.Body))
-	if err != nil {
-		log.Printf("[traffic] 记录 %s 失败（写索引）：%v", url, err)
-		return
-	}
-	rowid, err := res.LastInsertId()
-	if err != nil {
-		log.Printf("[traffic] 记录 %s 失败（取 rowid）：%v", url, err)
-		return
-	}
-
-	if _, err := execRecordStmt(tx, t.stmtBody, `INSERT OR REPLACE INTO exchange_bodies(id,req_head,req_body,req_blob,resp_head,resp_body,resp_blob)
-VALUES(?,?,?,?,?,?,?)`,
-		id, reqHead, reqB.inline, nullIfEmpty(reqB.hash), respHead, respB.inline, nullIfEmpty(respB.hash)); err != nil {
-		log.Printf("[traffic] 记录 %s 失败（写正文）：%v", url, err)
-		return
-	}
-
-	for _, h := range [2]string{reqB.hash, respB.hash} {
-		if h == "" {
-			continue
-		}
-		if _, err := execRecordStmt(tx, t.stmtBlobRef, `INSERT OR IGNORE INTO blob_refs(hash,exchange_id) VALUES(?,?)`, h, id); err != nil {
-			log.Printf("[traffic] 记录 %s 失败（登记 blob 引用）：%v", url, err)
-			return
-		}
-	}
-
-	if t.fts {
-		// The index is fed from memory, so a body that spilled to _blobs is still
-		// fully searchable even though only its preview is stored inline.
-		var idxB strings.Builder
-		idxB.Grow(len(url) + len(reqHead) + len(reqB.index) + len(respHead) + len(respB.index) + 4)
-		idxB.WriteString(url)
-		idxB.WriteByte('\n')
-		idxB.WriteString(reqHead)
-		idxB.WriteByte('\n')
-		idxB.WriteString(reqB.index)
-		idxB.WriteByte('\n')
-		idxB.WriteString(respHead)
-		idxB.WriteByte('\n')
-		idxB.WriteString(respB.index)
-		if _, err := execRecordStmt(tx, t.stmtFTS, `INSERT INTO ex_fts(rowid,content) VALUES(?,?)`, rowid, idxB.String()); err != nil {
-			log.Printf("[traffic] 记录 %s 失败（写全文索引）：%v", url, err)
-			return
-		}
-	}
-
-	if err := tx.Commit(); err != nil {
-		log.Printf("[traffic] 记录 %s 失败（提交）：%v", url, err)
+	// go-mitmproxy answers the client when this returns, so the exchange must be
+	// committed by then: a crash must not lose one the client has seen. Once the
+	// writer has stopped, commit it here, for as long as the index is still open.
+	if t.recQ == nil || !t.enqueueAndWait(rec) {
+		t.commitBatch([]*pendingRecord{rec})
 	}
 }
 
 // storedBody is one body after the inline/spill decision: inline is what goes in
-// the SQLite column (the whole body, or a preview when spilled), hash names the
-// blob when it spilled, and index is the text handed to FTS (empty for binary).
+// the SQLite column (the whole body, or a preview when spilled), and hash names
+// the blob when it spilled.
 type storedBody struct {
 	inline []byte
 	hash   string
-	index  string
 }
 
 // spill decides where one body lives. Small bodies stay inline. Large ones are
 // written to the content-addressed store and keep a readable preview inline so a
-// reader can identify them without fetching the blob. Either way, text bodies
-// are handed to the full-text index in full (up to maxIndexBody) — indexing is
-// independent of where the bytes end up.
+// reader can identify them without fetching the blob. Full-text indexing is
+// materialized on demand from exchange_bodies + _blobs via fts_pending.
 func (t *Traffic) spill(body []byte, contentType string) storedBody {
 	if len(body) == 0 {
 		return storedBody{}
 	}
-	text := !isBinaryBody(contentType, body)
-	indexText := func() string {
-		if !text {
-			return ""
-		}
-		return string(clipBytes(body, maxIndexBody))
-	}
 	if len(body) <= maxInlineBody {
-		return storedBody{inline: body, index: indexText()}
+		return storedBody{inline: body}
 	}
 
 	sum := sha256.Sum256(body)
 	h := hex.EncodeToString(sum[:])
-	// One bucket level (256 buckets) is enough to keep any single directory small;
-	// the store only ever holds bodies above maxInlineBody, deduplicated by hash.
-	blobDir := filepath.Join(t.dir, "_blobs", "sha256", h[:2])
-	bucketIdx := sum[0]
-	if !t.blobDirs[bucketIdx].Load() {
-		if err := os.MkdirAll(blobDir, 0o755); err != nil {
-			log.Printf("[traffic] 创建 blob 目录失败：%v", err)
-			return storedBody{inline: clipBytes(body, blobPreview), index: indexText()}
-		}
-		t.blobDirs[bucketIdx].Store(true)
-	}
-	blobPath := filepath.Join(blobDir, h+".bin")
-	if err := writeBlobExclusive(blobDir, blobPath, body); err != nil {
+	// Pin before creating the blob file so a concurrent gcBlobs() cannot delete
+	// this hash before its blob_refs row commits.
+	t.pinBlob(h)
+	if err := t.writeBlob(h, body); err != nil {
+		t.unpinBlob(h)
 		log.Printf("[traffic] 写 blob %s 失败：%v", h, err)
-		return storedBody{inline: clipBytes(body, blobPreview), index: indexText()}
+		return storedBody{inline: clipBytes(body, blobPreview)}
 	}
-	sb := storedBody{hash: h, index: indexText()}
-	if text {
+	sb := storedBody{hash: h}
+	if !isBinaryBody(contentType, body) {
 		sb.inline = []byte(truncateUTF8(body, blobPreview))
 	} else {
 		sb.inline = []byte(binaryTag(contentType, body))
@@ -268,34 +464,77 @@ var binaryTypes = []string{
 	"application/wasm", "application/x-shockwave-flash",
 }
 
-func writeBlobExclusive(blobDir, blobPath string, body []byte) error {
-	f, err := os.OpenFile(blobPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-	if errors.Is(err, os.ErrNotExist) {
-		if mkErr := os.MkdirAll(blobDir, 0o755); mkErr != nil {
-			return mkErr
-		}
-		f, err = os.OpenFile(blobPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+// unfinishedBlobRe matches the names writeBlob gives to files it has not finished,
+// and nothing else: the hash, the 26 characters of rand.Text, and a suffix.
+var unfinishedBlobRe = regexp.MustCompile(`^[0-9a-f]{64}\.[A-Z2-7]{26}\.part$`)
+
+// writeBlobData writes a body to its file. It is a variable so tests can stop halfway.
+var writeBlobData = (*os.File).Write
+
+// writeBlob stores body under its hash. The file gets its final name only once it is
+// complete, so whoever finds it there can rely on it, even after a crash. Until a
+// blob_refs row refers to it, the caller keeps gcBlobs from deleting it, with a pin
+// or with wmu.
+func (t *Traffic) writeBlob(hash string, body []byte) error {
+	// One bucket level (256 buckets) is enough to keep any single directory small;
+	// the store only ever holds bodies above maxInlineBody, deduplicated by hash.
+	blobPath := filepath.Join(t.dir, "_blobs", "sha256", hash[:2], hash+".bin")
+	stored := func() bool {
+		st, err := os.Stat(blobPath)
+		return err == nil && st.Size() == int64(len(body))
 	}
-	if err != nil {
-		if errors.Is(err, os.ErrExist) {
-			return nil
-		}
+	if stored() {
+		return nil
+	}
+	unfinished := filepath.Join(t.unfinishedBlobDir(), hash+"."+rand.Text()+".part")
+	if err := os.MkdirAll(filepath.Dir(unfinished), 0o755); err != nil {
 		return err
 	}
-	_, werr := f.Write(body)
-	cerr := f.Close()
-	if werr != nil {
-		_ = os.Remove(blobPath)
-		return werr
+	f, err := os.OpenFile(unfinished, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
 	}
-	if cerr != nil {
-		_ = os.Remove(blobPath)
-		return cerr
+	_, err = writeBlobData(f, body)
+	if err = errors.Join(err, f.Close()); err != nil {
+		_ = os.Remove(unfinished)
+		return err
 	}
-	return nil
+	// gcBlobs removes the buckets it finds empty, so it must stay out until the blob
+	// is in its bucket.
+	t.blobReadMu.RLock()
+	defer t.blobReadMu.RUnlock()
+	if err = os.MkdirAll(filepath.Dir(blobPath), 0o755); err == nil {
+		err = os.Rename(unfinished, blobPath)
+	}
+	if err != nil {
+		_ = os.Remove(unfinished)
+		if stored() { // Windows does not replace a file that somebody is reading
+			return nil
+		}
+	}
+	return err
 }
 
-func isBinaryBody(contentType string, body []byte) bool {
+func (t *Traffic) unfinishedBlobDir() string { return filepath.Join(t.dir, "_blobs", "tmp") }
+
+// removeUnfinishedBlobs deletes what writeBlob left behind when the process died in
+// the middle of it. Only Open may call it, before anything is recorded.
+func (t *Traffic) removeUnfinishedBlobs() {
+	entries, err := os.ReadDir(t.unfinishedBlobDir())
+	if err != nil {
+		return // usually: nothing has been spilled yet
+	}
+	for _, e := range entries {
+		if !e.Type().IsRegular() || !unfinishedBlobRe.MatchString(e.Name()) {
+			continue
+		}
+		if err := os.Remove(filepath.Join(t.unfinishedBlobDir(), e.Name())); err != nil {
+			log.Printf("[traffic] 書きかけの blob を削除できませんでした: %v", err)
+		}
+	}
+}
+
+func isBinaryContentType(contentType string) bool {
 	ct := strings.TrimSpace(contentType)
 	if i := strings.IndexByte(ct, ';'); i >= 0 {
 		ct = strings.TrimSpace(ct[:i])
@@ -304,6 +543,13 @@ func isBinaryBody(contentType string, body []byte) bool {
 		if len(ct) >= len(p) && strings.EqualFold(ct[:len(p)], p) {
 			return true
 		}
+	}
+	return false
+}
+
+func isBinaryBody(contentType string, body []byte) bool {
+	if isBinaryContentType(contentType) {
+		return true
 	}
 	// Backstop for mislabeled or absent content types: real text does not carry
 	// NUL bytes, so a NUL in the head of the body means binary regardless.

@@ -13,8 +13,9 @@ import { useSideQuestions } from "@/hooks/use-side-questions";
 import { mergeBySeq } from "@/lib/activity-merge";
 import { api } from "@/lib/api";
 import { useChatSendMode } from "@/lib/chat-send-mode";
-import type { Activity, ChatAttachment, Session, TaskNode } from "@/lib/types";
+import type { Activity, ChatAttachment, InterceptApprovalRow, Session, TaskNode } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { updateWorkerHeader } from "@/lib/worker-header";
 
 import {
   buildSessionMeta,
@@ -50,7 +51,17 @@ import { useSessionStream } from "./_components/use-session-stream";
 
 // quarantined: while a task is quarantined the server refuses every main-agent message
 // (RFC 0005, server/server.go:3853), so the composer is disabled with the reason; the transcript stays readable.
-export function SessionsTab({ taskId, quarantined = false }: { taskId: string; quarantined?: boolean }) {
+const EMPTY_ACTIVITY: Activity[] = [];
+
+export function SessionsTab({
+  taskId,
+  quarantined = false,
+  pendingIntercepts: externalPendingIntercepts,
+}: {
+  taskId: string;
+  quarantined?: boolean;
+  pendingIntercepts?: InterceptApprovalRow[];
+}) {
   const t = useTranslations("sessions");
   const router = useRouter();
   const pathname = usePathname();
@@ -125,9 +136,7 @@ export function SessionsTab({ taskId, quarantined = false }: { taskId: string; q
     intents,
     intentAssets,
     olderIntents,
-    firstIntentsHasMore,
-    olderIntentsHasMore,
-    hasLoadedOlderIntentsPage,
+    intentsHasMore,
     loadingOlderIntents,
     mainChatRunning,
     setMainChatRunning,
@@ -143,7 +152,7 @@ export function SessionsTab({ taskId, quarantined = false }: { taskId: string; q
     loadSession,
     loadEarlier,
     loadOlderIntents,
-  } = useSessionStream(taskId, setActiveIdFromStream);
+  } = useSessionStream(taskId, setActiveIdFromStream, externalPendingIntercepts);
 
   const [creatingMain, setCreatingMain] = React.useState(false);
   const [confirmNewMain, setConfirmNewMain] = React.useState(false);
@@ -243,7 +252,6 @@ export function SessionsTab({ taskId, quarantined = false }: { taskId: string; q
 
   const intentAssetsByID = React.useMemo(() => groupIntentAssets(intentAssets), [intentAssets]);
   const workerSessions = React.useMemo(() => allIntents.map(intentToSession), [allIntents]);
-  const intentsHasMore = hasLoadedOlderIntentsPage ? olderIntentsHasMore : firstIntentsHasMore;
   const sessionMeta = React.useMemo(() => buildSessionMeta(allIntents), [allIntents]);
 
   const hasPendingForSession = React.useCallback(
@@ -311,11 +319,9 @@ export function SessionsTab({ taskId, quarantined = false }: { taskId: string; q
   const side = useSideQuestions(sideEndpoint);
 
   const isMain = active.role === "mainagent";
-  const isPlanner = active.role === "planner";
-  const isSystem = active.role === "system";
   const activeKey = keyForSession(active);
   const activeState = store[activeKey];
-  const activeItems = activeState?.items ?? [];
+  const activeItems = activeState?.items ?? EMPTY_ACTIVITY;
   const activeLast = activeItems[activeItems.length - 1];
   const activeSettled =
     Boolean(activeLast) && (activeLast.kind === "result" || (activeLast.kind === "text" && activeLast.is_error));
@@ -364,33 +370,21 @@ export function SessionsTab({ taskId, quarantined = false }: { taskId: string; q
     if (approvalFocus.state) atBottomRef.current = false;
   }, [approvalFocus.state, atBottomRef]);
 
+  // Kept in state so that live appends see the header object of the last render.
+  const [lastHeader, setLastHeader] = React.useState<Activity | null>(null);
+  const intentMsg = updateWorkerHeader(
+    lastHeader,
+    active,
+    sessionMeta.get(active.id)?.title ?? active.title,
+    activeItems,
+  );
+  if (intentMsg !== lastHeader) setLastHeader(intentMsg);
+
   // No optimistic echo for main-agent or worker turns: backend persists + broadcasts over SSE.
   const activity = React.useMemo(() => {
-    const items = activeState?.items ?? [];
-    if (isMain || isPlanner || isSystem) return items;
-    const intentTitle = sessionMeta.get(active.id)?.title ?? active.title;
-    const intentMsg: Activity = {
-      seq: -1,
-      worker: items[0]?.worker ?? active.id,
-      ts: active.last_activity || "",
-      kind: "intent",
-      summary: intentTitle,
-      source_task_id: active.source_task_id,
-      inherited: active.inherited,
-    };
-    return [intentMsg, ...items];
-  }, [
-    isMain,
-    isPlanner,
-    isSystem,
-    activeState,
-    active.id,
-    active.title,
-    active.last_activity,
-    active.source_task_id,
-    active.inherited,
-    sessionMeta,
-  ]);
+    if (!intentMsg) return activeItems;
+    return [intentMsg, ...activeItems];
+  }, [intentMsg, activeItems]);
 
   const latestTodoSeq = React.useMemo(() => {
     for (let i = activity.length - 1; i >= 0; i--) {

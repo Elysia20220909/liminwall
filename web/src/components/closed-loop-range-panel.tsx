@@ -24,6 +24,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useVisibilityPoll, type VisibilityPollCallbackContext } from "@/hooks/use-visibility-poll";
 import {
   isChainRule,
   type RangeCycle,
@@ -174,30 +175,28 @@ export function ClosedLoopRangePanel({
   }, [cycleId, adopt, t]);
 
   const activeCycleId = selected?.id;
-  React.useEffect(() => {
-    if (!activeCycleId || !active || busy) return;
-    let disposed = false;
-    let timer: ReturnType<typeof setTimeout>;
-    const poll = async () => {
-      try {
-        const cycle = await rangeLoopApi.get(activeCycleId);
-        if (disposed || selectedID.current !== cycle.id) return;
-        adopt(cycle, false, false);
-        setErrors([]);
-        if (RANGE_ACTIVE_STATUSES.has(cycle.status)) timer = setTimeout(() => void poll(), 3000);
-      } catch (caught) {
-        if (!disposed) {
-          setErrors([(caught as Error).message]);
-          timer = setTimeout(() => void poll(), 5000);
-        }
-      }
-    };
-    timer = setTimeout(() => void poll(), 3000);
-    return () => {
-      disposed = true;
-      clearTimeout(timer);
-    };
-  }, [activeCycleId, active, busy, adopt]);
+  const pollRangeCycle = React.useCallback(
+    async ({ isActive, signal }: VisibilityPollCallbackContext) => {
+      if (!activeCycleId) return false;
+      const cycle = await rangeLoopApi.get(activeCycleId, signal);
+      if (!isActive() || selectedID.current !== cycle.id) return false;
+      adopt(cycle, false, false);
+      setErrors([]);
+      return RANGE_ACTIVE_STATUSES.has(cycle.status);
+    },
+    [activeCycleId, adopt],
+  );
+
+  useVisibilityPoll(pollRangeCycle, {
+    intervalMs: 3000,
+    initialDelayMs: 3000,
+    errorIntervalMs: 5000,
+    immediate: false,
+    enabled: Boolean(activeCycleId && active && !busy),
+    onError: (caught) => {
+      setErrors([(caught as Error).message]);
+    },
+  });
 
   const action = async (kind: string, work: () => Promise<void>) => {
     if (busy) return;

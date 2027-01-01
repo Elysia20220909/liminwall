@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestTrafficArchiveRoundTripAndCurrentRowWins(t *testing.T) {
@@ -138,6 +139,76 @@ func TestRecoverArchiveHostDeleteStageCompletesAfterPostgresCommit(t *testing.T)
 	if err := tr.DB().QueryRow(`SELECT count(*) FROM exchanges WHERE host=?`, host).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("exchange count=%d err=%v, want 0", count, err)
 	}
+}
+
+// TestExportWaitsForAStagedDeletion: a staged deletion has moved the files of exchanges
+// from before bodies moved into SQLite aside, but their rows are still visible. An export
+// that went ahead would archive them without bodies, even if the deletion is undone.
+func TestExportWaitsForAStagedDeletion(t *testing.T) {
+	tr, dir := openTraffic(t)
+	const host = "legacy-export.example"
+	rel := filepath.Join(sanitize(host), "GET", "one")
+	if err := os.MkdirAll(filepath.Join(dir, rel), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{"request.http": "GET / HTTP/1.1", "response.http": "HTTP 200\n\nthe proof"} {
+		if err := os.WriteFile(filepath.Join(dir, rel, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insertBareExchange(t, tr, "legacy-exchange", host, rel)
+
+	stage, err := tr.StageDeleteHostsExact([]string{host})
+	if err != nil {
+		t.Fatal(err)
+	}
+	archiveDir := filepath.Join(t.TempDir(), "traffic")
+	exported := make(chan error, 1)
+	go func() {
+		_, err := tr.ExportHosts([]string{host}, archiveDir)
+		exported <- err
+	}()
+	time.Sleep(100 * time.Millisecond) // an export that does not wait has read the files by now
+	if err := stage.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-exported; err != nil {
+		t.Fatal(err)
+	}
+
+	restored, _ := openTraffic(t)
+	if n, err := restored.ImportArchive(archiveDir); err != nil || n != 1 {
+		t.Fatalf("ImportArchive imported=%d err=%v", n, err)
+	}
+	if _, resp, err := restored.Get("legacy-exchange"); err != nil || !strings.Contains(resp, "the proof") {
+		t.Fatalf("archived response=%q err=%v, want the recorded one", resp, err)
+	}
+}
+
+// TestImportArchiveReplacesBlobCutShort: a crash may have left only a part of a body
+// under its hash. Restoring an archive that holds the whole body must repair it.
+func TestImportArchiveReplacesBlobCutShort(t *testing.T) {
+	tr, _ := openTraffic(t)
+	const host = "cut-archive.example"
+	body, hash := spilledBody("archived")
+	tr.record(newFlow(host, "GET", "/", nil, body, withRespType("text/plain")))
+	archiveDir := filepath.Join(t.TempDir(), "traffic")
+	if n, err := tr.ExportHosts([]string{host}, archiveDir); err != nil || n != 1 {
+		t.Fatalf("ExportHosts count=%d err=%v", n, err)
+	}
+
+	restored, dir := openTraffic(t)
+	bucket := filepath.Join(dir, "_blobs", "sha256", hash[:2])
+	if err := os.MkdirAll(bucket, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bucket, hash+".bin"), body[:1000], 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := restored.ImportArchive(archiveDir); err != nil || n != 1 {
+		t.Fatalf("ImportArchive imported=%d err=%v", n, err)
+	}
+	assertBlob(t, restored, hash, body)
 }
 
 func insertArchiveRecoveryExchange(t *testing.T, tr *Traffic, id, host string) {

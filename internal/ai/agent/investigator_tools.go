@@ -167,14 +167,9 @@ func (r *investigatorRun) searchTool() actool.CoreTool {
 		// Event kinds are normalized values, not guessed product/sourcetype
 		// names. Do not disguise a misspelled kind as a meaningful zero result.
 		if !q.Remote && q.EventKind != "" && len(r.events) > 0 {
-			kinds := map[string]int{}
-			for _, e := range r.events {
-				if e.EventKind != "" {
-					kinds[e.EventKind]++
-				}
-			}
-			if len(kinds) > 0 && kinds[q.EventKind] == 0 {
-				available, _ := json.Marshal(certCounts(kinds))
+			r.ensureEventIndexLocked()
+			if len(r.eventKinds) > 0 && r.eventKinds[q.EventKind] == 0 {
+				available, _ := json.Marshal(certCounts(r.eventKinds))
 				r.mu.Unlock()
 				return actool.Errorf(fmt.Sprintf(locale.T("保存されたログに、この event_kind の値がありません。実際の種類は %s です。種類のフィルターを外すか、実際の値を使ってください"), string(available))), nil
 			}
@@ -211,10 +206,10 @@ func (r *investigatorRun) searchTool() actool.CoreTool {
 			if err != nil {
 				return actool.Errorf(locale.T("Splunk の検索に失敗しました。接続状態・ログのフィールド・許可範囲を確認してください")), nil
 			}
-			body, err := json.Marshal(c)
+			bodyLen, err := jsonEncodedLen(c)
 			r.mu.Lock()
 			defer r.mu.Unlock()
-			if err != nil || len(c.Events) > investigation.MaxEvents || len(body)+r.evidenceBytes > 24<<20 {
+			if err != nil || len(c.Events) > investigation.MaxEvents || bodyLen+r.evidenceBytes > 24<<20 {
 				return actool.Errorf(locale.T("追加の証跡の保存上限を超えました。より狭い範囲が必要です")), nil
 			}
 			if err := ValidateInvestigationSearch(q.Scope, InvestigationSearch{Scope: c.Scope}); err != nil {
@@ -229,18 +224,23 @@ func (r *investigatorRun) searchTool() actool.CoreTool {
 				}
 			}
 			r.report.Collections = append(r.report.Collections, c)
-			r.evidenceBytes += len(body)
+			r.evidenceBytes += bodyLen
 			r.report.Gaps = certUniqueStrings(append(r.report.Gaps, c.Warnings...))
 			if !c.Complete {
 				r.report.Gaps = certUniqueStrings(append(r.report.Gaps, locale.T("追加の Splunk 検索結果に、収集範囲または切り詰めの警告があります。")))
 			}
+			updated := false
 			for _, e := range c.Events {
 				if e.Ref != "" && r.inScope(e, q.Scope) {
 					r.events[e.Ref] = e
+					updated = true
 					if certMatch(e, q) {
 						selected = append(selected, e)
 					}
 				}
+			}
+			if updated {
+				r.rebuildEventIndexLocked()
 			}
 			if c.Complete && len(r.events) == 0 && q.Scope.Target == base.Target && q.Scope.Start.Equal(base.Start) && q.Scope.End.Equal(base.End) && q.Scope.PathPrefix == base.PathPrefix && q.SourceIP == "" && q.User == "" && q.Session == "" && q.EventKind == "" && q.PathContains == "" {
 				r.emptyCompleteScope = true
@@ -249,12 +249,20 @@ func (r *investigatorRun) searchTool() actool.CoreTool {
 		}
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		for _, e := range r.events {
+		r.ensureEventIndexLocked()
+		total := 0
+		start := q.Offset
+		end := start + 20
+		pageEvents := make([]investigation.Event, 0, 20)
+		for _, e := range r.sortedEvents {
 			if r.inScope(e, q.Scope) && certMatch(e, q) {
-				selected = append(selected, e)
+				if total >= start && total < end {
+					pageEvents = append(pageEvents, e)
+				}
+				total++
 			}
 		}
-		return r.searchResultLocked(q, selected)
+		return r.searchPageLocked(q, pageEvents, total)
 	})
 }
 
@@ -269,6 +277,12 @@ func (r *investigatorRun) searchResultLocked(q InvestigationSearch, selected []i
 		return selected[i].Timestamp.Before(selected[j].Timestamp)
 	})
 	total := len(selected)
+	start := min(q.Offset, total)
+	end := min(start+20, total)
+	return r.searchPageLocked(q, selected[start:end], total)
+}
+
+func (r *investigatorRun) searchPageLocked(q InvestigationSearch, pageEvents []investigation.Event, total int) (actool.Result, error) {
 	page := q
 	page.Offset = 0
 	key, _ := json.Marshal(page)
@@ -278,9 +292,9 @@ func (r *investigatorRun) searchResultLocked(q InvestigationSearch, selected []i
 	r.queryTotals[string(key)] = total
 	start := min(q.Offset, total)
 	end := min(start+20, total)
-	rows := make([]investigation.Event, 0, end-start)
-	refs := make([]string, 0, end-start)
-	for _, e := range selected[start:end] {
+	rows := make([]investigation.Event, 0, len(pageEvents))
+	refs := make([]string, 0, len(pageEvents))
+	for _, e := range pageEvents {
 		r.seen[e.Ref] = true
 		refs = append(refs, e.Ref)
 		e.Raw = ""

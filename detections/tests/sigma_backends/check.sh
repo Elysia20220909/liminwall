@@ -41,11 +41,13 @@ install_step() {
   exit "$install_rc"
 }
 
-install_step pip install --quiet --disable-pip-version-check "sigma-cli==${VERSION}"
-# elasticsearch ships the lucene + eql targets; the others are one plugin each.
-for plugin in splunk elasticsearch loki kusto; do
-  install_step sigma plugin install "$plugin"
-done
+if [ "${LIMINWALL_SIGMA_PREINSTALLED:-0}" != "1" ] || ! command -v sigma >/dev/null 2>&1; then
+  install_step pip install --quiet --disable-pip-version-check "sigma-cli==${VERSION}"
+  # elasticsearch ships the lucene + eql targets; the others are one plugin each.
+  for plugin in splunk elasticsearch loki kusto; do
+    install_step sigma plugin install "$plugin"
+  done
+fi
 
 ENRICH='liminwall-enrich/1.0'
 ATOMICS='/sigma/liminwall_enrich_user_agent.yml /sigma/liminwall_selfupdate_egress.yml /sigma/liminwall_guard_audit_framing.yml /sigma/liminwall_recording_proxy_ca.yml /sigma/destructive_command_hunting.yml'

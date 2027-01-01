@@ -5,6 +5,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -24,20 +25,24 @@ type LogLine struct {
 
 // dbWriteReq carries a log line to the async DB writer.
 type dbWriteReq struct {
-	seq int64
-	ll  LogLine
+	seq  int64
+	slot int
+	ll   LogLine
 }
 
-// logSinkT tees the standard logger into an in-memory ring buffer and fans new
-// lines out to SSE subscribers, so the UI can show a live backend log stream.
+// logSinkT tees the standard logger into a fixed-length circular buffer and fans
+// new lines out to SSE subscribers, so the UI can show a live backend log stream.
 // It still passes everything through to stderr (the terminal keeps working).
 type logSinkT struct {
-	mu   sync.Mutex
-	ring []LogLine
-	cap  int
-	seq  int64
-	subs map[chan LogLine]struct{}
-	out  io.Writer // passthrough (stderr)
+	mu           sync.RWMutex
+	ring         []LogLine // fixed-length circular buffer of length cap
+	head         int       // index of oldest element in ring
+	count        int       // number of valid elements (0..cap)
+	cap          int
+	seq          int64
+	nonMonoUntil int64 // >0 while prepended startup history breaks seq monotonicity
+	subs         map[chan LogLine]struct{}
+	out          io.Writer // passthrough (stderr)
 
 	dbOnce sync.Once
 	dbCh   chan dbWriteReq // buffered async channel; nil until SetDB is called
@@ -58,6 +63,7 @@ func (s *logSinkT) SetDB(ctx context.Context, pg *db.DB) {
 		return
 	}
 	s.dbOnce.Do(func() {
+		// Wire dbCh before the query below: other goroutines keep logging while it runs.
 		ch := make(chan dbWriteReq, 2000)
 		s.mu.Lock()
 		s.dbCh = ch
@@ -78,11 +84,7 @@ func (s *logSinkT) SetDB(ctx context.Context, pg *db.DB) {
 					Text:  l.Text,
 				})
 			}
-			// Prepend history before any in-memory startup logs already in ring.
-			s.ring = append(restored, s.ring...)
-			if len(s.ring) > s.cap {
-				s.ring = s.ring[len(s.ring)-s.cap:]
-			}
+			s.prependLocked(restored)
 			s.mu.Unlock()
 		}
 
@@ -100,21 +102,62 @@ func (s *logSinkT) SetDB(ctx context.Context, pg *db.DB) {
 						_, _ = os.Stderr.Write([]byte("[logsink] db write: " + err.Error() + "\n"))
 						continue
 					}
-					// Stamp DBID back into the ring entry so history pagination works.
-					s.mu.Lock()
-					for i := range s.ring {
-						if s.ring[i].Seq == req.seq {
-							s.ring[i].DBID = id
-							break
-						}
-					}
-					s.mu.Unlock()
+					// Stamp DBID back into the ring entry in O(1) via its slot index.
+					s.stampDBID(req.seq, req.slot, id)
 				case <-ctx.Done():
 					return
 				}
 			}
 		}()
 	})
+}
+
+func (s *logSinkT) ensureRingLocked() {
+	if s.cap <= 0 {
+		s.cap = 3000
+	}
+	if len(s.ring) != s.cap {
+		s.ring = make([]LogLine, s.cap)
+		s.head = 0
+		s.count = 0
+	}
+}
+
+func (s *logSinkT) atLocked(i int) LogLine {
+	return s.ring[(s.head+i)%s.cap]
+}
+
+func (s *logSinkT) isMonotonicLocked() bool {
+	return s.nonMonoUntil == 0 || s.seq >= s.nonMonoUntil
+}
+
+// prependLocked puts as many of the newest restored lines as still fit in front of
+// the ring. Lines already in it keep their slot: queued DB writes refer to it.
+func (s *logSinkT) prependLocked(restored []LogLine) {
+	s.ensureRingLocked()
+	if free := s.cap - s.count; len(restored) > free {
+		restored = restored[len(restored)-free:]
+	}
+	if len(restored) == 0 {
+		return
+	}
+	hadExisting := s.count > 0
+	s.head = (s.head - len(restored) + s.cap) % s.cap
+	for i, l := range restored {
+		s.ring[(s.head+i)%s.cap] = l
+	}
+	s.count += len(restored)
+	if hadExisting {
+		s.nonMonoUntil = s.seq + int64(s.cap)
+	}
+}
+
+func (s *logSinkT) stampDBID(seq int64, slot int, dbID int64) {
+	s.mu.Lock()
+	if slot >= 0 && slot < len(s.ring) && s.ring[slot].Seq == seq {
+		s.ring[slot].DBID = dbID
+	}
+	s.mu.Unlock()
 }
 
 // Write implements io.Writer for the log package: one call per log.Printf line.
@@ -127,25 +170,34 @@ func (s *logSinkT) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (s *logSinkT) add(l LogLine) {
+func (s *logSinkT) add(l LogLine) (int64, int) {
 	s.mu.Lock()
+	s.ensureRingLocked()
 	s.seq++
 	l.Seq = s.seq
-	s.ring = append(s.ring, l)
-	if len(s.ring) > s.cap {
-		s.ring = s.ring[len(s.ring)-s.cap:]
+	var slot int
+	if s.count < s.cap {
+		slot = (s.head + s.count) % s.cap
+		s.count++
+	} else {
+		slot = s.head
+		s.head = (s.head + 1) % s.cap
 	}
+	s.ring[slot] = l
 	ch := s.dbCh
-	subs := make([]chan LogLine, 0, len(s.subs))
-	for sub := range s.subs {
-		subs = append(subs, sub)
+	var subs []chan LogLine
+	if len(s.subs) > 0 {
+		subs = make([]chan LogLine, 0, len(s.subs))
+		for sub := range s.subs {
+			subs = append(subs, sub)
+		}
 	}
 	s.mu.Unlock()
 
 	// Async DB write (non-blocking; drops if channel is full under extreme load).
 	if ch != nil {
 		select {
-		case ch <- dbWriteReq{seq: l.Seq, ll: l}:
+		case ch <- dbWriteReq{seq: l.Seq, slot: slot, ll: l}:
 		default:
 		}
 	}
@@ -156,18 +208,46 @@ func (s *logSinkT) add(l LogLine) {
 		default:
 		}
 	}
+	return l.Seq, slot
 }
 
 // recent returns ring lines with Seq > since (capped to limit), and the latest seq.
 func (s *logSinkT) recent(since int64, limit int) (lines []LogLine, cursor int64) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	cursor = s.seq
+	if s.count == 0 || since >= s.seq {
+		return nil, cursor
+	}
 	if limit <= 0 || limit > s.cap {
 		limit = s.cap
 	}
-	for _, l := range s.ring {
-		if l.Seq > since {
+	if s.isMonotonicLocked() {
+		first := 0
+		if since > 0 {
+			first = sort.Search(s.count, func(i int) bool {
+				return s.atLocked(i).Seq > since
+			})
+		}
+		avail := s.count - first
+		if avail <= 0 {
+			return nil, cursor
+		}
+		if avail > limit {
+			first += avail - limit
+			avail = limit
+		}
+		lines = make([]LogLine, avail)
+		startIdx := (s.head + first) % s.cap
+		firstChunk := min(avail, s.cap-startIdx)
+		copy(lines, s.ring[startIdx:startIdx+firstChunk])
+		if firstChunk < avail {
+			copy(lines[firstChunk:], s.ring[:avail-firstChunk])
+		}
+		return lines, cursor
+	}
+	for i := 0; i < s.count; i++ {
+		if l := s.atLocked(i); l.Seq > since {
 			lines = append(lines, l)
 		}
 	}
@@ -177,19 +257,18 @@ func (s *logSinkT) recent(since int64, limit int) (lines []LogLine, cursor int64
 	return lines, cursor
 }
 
+// subscribe returns a channel of new lines and the function that ends the
+// subscription. The channel is never closed: add sends outside the lock and may
+// still hold it after the subscription ended.
 func (s *logSinkT) subscribe() (<-chan LogLine, func()) {
 	ch := make(chan LogLine, 256)
 	s.mu.Lock()
 	s.subs[ch] = struct{}{}
 	s.mu.Unlock()
-	var once sync.Once
 	return ch, func() {
-		once.Do(func() {
-			s.mu.Lock()
-			delete(s.subs, ch)
-			s.mu.Unlock()
-			close(ch)
-		})
+		s.mu.Lock()
+		delete(s.subs, ch)
+		s.mu.Unlock()
 	}
 }
 

@@ -679,7 +679,7 @@ func handleWithOptions(stopObs <-chan struct{}, conn net.Conn, dataDir string, s
 	useSeccomp := taskID > 0 && hub != nil && !opts.DisableSeccompNotify && SeccompNotifySupported()
 
 	if LandlockExecSupported && (useLandlock || useSeccomp) {
-		exe, exeErr := os.Executable()
+		exe, exeErr := cachedExecutable()
 		if exeErr != nil {
 			send(msg{Kind: kStderr, Data: []byte("【Liminwall】Landlock 実行補助のバイナリを解決できません: " + exeErr.Error() + "\n")})
 			send(msg{Kind: kExit, Code: exitNoRunner})

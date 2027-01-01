@@ -55,10 +55,10 @@ func (s *Server) restoreTaskRuntimes() {
 // agentMaxTurns returns the configured max_turns for an agent key (0 = unlimited,
 // also the fallback when no DB or no row).
 func (s *Server) agentMaxTurns(key string) int {
-	if s.m.pg == nil {
+	if s.m == nil {
 		return 0
 	}
-	a, err := s.m.pg.GetAgentByKey(key)
+	a, err := s.m.GetAgentByKey(key)
 	if err != nil || a == nil {
 		return 0
 	}
@@ -68,10 +68,10 @@ func (s *Server) agentMaxTurns(key string) int {
 // agentRunSeconds returns the configured wall-clock run budget (seconds) for an
 // agent key (0 = unlimited; 1200 fallback when no DB or no row, matching schema).
 func (s *Server) agentRunSeconds(key string) int {
-	if s.m.pg == nil {
+	if s.m == nil {
 		return 1200
 	}
-	a, err := s.m.pg.GetAgentByKey(key)
+	a, err := s.m.GetAgentByKey(key)
 	if err != nil || a == nil {
 		return 1200
 	}
@@ -168,7 +168,7 @@ func (s *Server) reapplyActiveProfile() {
 // web_search flag: the backend/key come from the global config, each agent decides on/off.
 func (s *Server) webSearchFor(key string) agent.WebSearchOpts {
 	o := s.m.WebSearchOpts()
-	if a, err := s.m.pg.GetAgentByKey(key); err != nil || a == nil || !a.WebSearch {
+	if a, err := s.m.GetAgentByKey(key); err != nil || a == nil || !a.WebSearch {
 		o.Enabled = false
 	}
 	return o
@@ -247,6 +247,7 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 	s.cfgMu.Unlock()
 	s.invalidateTaskAgents()
 
+	s.engine.wakeAllWorkers()
 	// wake the active task so a task created while idle starts exploring.
 	if t := s.m.ActiveTask(); t != nil {
 		t.Notify()
@@ -282,8 +283,8 @@ func (s *Server) loadProfileConfig(id int64) (agent.Config, bool) {
 // can't happen (FK ON DELETE SET NULL); an otherwise-invalid one is dropped downstream
 // by loadProfileConfig, letting the caller fall back.
 func (s *Server) effectiveProfileForAgent(agentKey string, pinID *int64) *int64 {
-	if s.m.pg != nil && agentKey != "" {
-		if a, _ := s.m.pg.GetAgentByKey(agentKey); a != nil && a.LLMProfileID != nil {
+	if s.m != nil && agentKey != "" {
+		if a, _ := s.m.GetAgentByKey(agentKey); a != nil && a.LLMProfileID != nil {
 			return a.LLMProfileID
 		}
 	}
@@ -403,7 +404,11 @@ func (s *Server) invalidateProfileAgents() {
 	s.provCacheGen++
 	s.provByProfile = map[int64]*provEntry{}
 	s.provCacheMu.Unlock()
+	if s.m != nil {
+		s.m.InvalidateAllAgents()
+	}
 	s.invalidateTaskAgents()
+	s.engine.wakeAllWorkers()
 }
 
 func (s *Server) chatAgentRef() *agent.ChatAgent {

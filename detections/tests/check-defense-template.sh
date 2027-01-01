@@ -25,23 +25,33 @@
 # suites (PYTHON_IMAGE, SIGMA_CLI_VERSION).
 #
 # Usage:   detections/tests/check-defense-template.sh
-# Env:     PYTHON_IMAGE      (default python:3.12-slim)
-#          SIGMA_CLI_VERSION (default 3.1.0 — the pinned reference version)
+# Env:     PYTHON_IMAGE          (default python:3.12-slim)
+#          LIMINWALL_SIGMA_IMAGE (optional prebuilt image with sigma-cli + 4 backends)
+#          LIMINWALL_PIP_CACHE_DIR (optional host dir mounted as /root/.cache/pip)
+#          SIGMA_CLI_VERSION     (default 3.1.0 — the pinned reference version)
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
 PYTHON_IMAGE="${PYTHON_IMAGE:-python:3.12-slim}"
+IMAGE="${LIMINWALL_SIGMA_IMAGE:-$PYTHON_IMAGE}"
 SIGMA_CLI_VERSION="${SIGMA_CLI_VERSION:-3.1.0}"
 
-# Install the pinned sigma-cli plus the same four backends the sigma_backends suite
-# uses (elasticsearch ships both the lucene and eql targets), then run the checker.
-docker run --rm \
-  -e LIMINWALL_DOCS_DIR=/docs \
-  -e SIGMA_CLI_VERSION="$SIGMA_CLI_VERSION" \
-  -v "$REPO/docs/security:/docs:ro" \
-  -v "$HERE:/src:ro" \
-  "$PYTHON_IMAGE" sh -ec '
+# Use preinstalled sigma-cli + four backends when LIMINWALL_SIGMA_IMAGE provides
+# them, otherwise install the pinned sigma-cli plus the same four backends the
+# sigma_backends suite uses, then run the checker.
+docker_args=(
+  --rm
+  -e LIMINWALL_DOCS_DIR=/docs
+  -e SIGMA_CLI_VERSION="$SIGMA_CLI_VERSION"
+  -v "$REPO/docs/security:/docs:ro"
+  -v "$HERE:/src:ro"
+)
+if [ -n "${LIMINWALL_PIP_CACHE_DIR:-}" ]; then
+  docker_args+=(-v "$LIMINWALL_PIP_CACHE_DIR:/root/.cache/pip")
+fi
+docker run "${docker_args[@]}" \
+  "$IMAGE" sh -ec '
     # Quiet on success; a failed install names the command and prints its output.
     install_step() {
       if install_out="$("$@" 2>&1)"; then return 0; else install_rc=$?; fi
@@ -49,9 +59,11 @@ docker run --rm \
       printf "%s\n" "$install_out" | sed "s/^/    | /" >&2
       exit "$install_rc"
     }
-    install_step pip install --quiet --disable-pip-version-check "sigma-cli==${SIGMA_CLI_VERSION}"
-    for plugin in splunk elasticsearch loki kusto; do
-      install_step sigma plugin install "$plugin"
-    done
+    if [ "${LIMINWALL_SIGMA_PREINSTALLED:-0}" != "1" ] || ! command -v sigma >/dev/null 2>&1; then
+      install_step pip install --quiet --disable-pip-version-check "sigma-cli==${SIGMA_CLI_VERSION}"
+      for plugin in splunk elasticsearch loki kusto; do
+        install_step sigma plugin install "$plugin"
+      done
+    fi
     exec python3 /src/check-defense-template.py
   '

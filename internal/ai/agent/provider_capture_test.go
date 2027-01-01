@@ -1,10 +1,12 @@
 package agent
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Elysia20220909/liminwall/internal/ai/llmrec"
@@ -121,5 +123,88 @@ func TestRoundTripWithoutCaptureIsUnchanged(t *testing.T) {
 	}
 	if string(got) != "ok" {
 		t.Fatalf("body=%q", got)
+	}
+}
+
+type spyRoundTripper struct {
+	status      int
+	body        string
+	closedCount atomic.Int32
+}
+
+func (s *spyRoundTripper) RoundTrip(*http.Request) (*http.Response, error) {
+	status := s.status
+	if status == 0 {
+		status = http.StatusOK
+	}
+	return &http.Response{
+		StatusCode: status,
+		Status:     http.StatusText(status),
+		Body:       io.NopCloser(strings.NewReader(s.body)),
+		Header:     make(http.Header),
+	}, nil
+}
+
+func (s *spyRoundTripper) CloseIdleConnections() {
+	s.closedCount.Add(1)
+}
+
+func TestQuotaAwareTransportSkipsBodySnapshotWithoutCaptureOrOnRetry(t *testing.T) {
+	spy := &spyRoundTripper{status: http.StatusOK, body: `{"ok":true}`}
+	tr := quotaAwareTransport{base: spy}
+
+	var getBodyCalls atomic.Int32
+	newReq := func(ctx context.Context, payload string) *http.Request {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://example.invalid/v1/messages", strings.NewReader(payload))
+		if err != nil {
+			t.Fatalf("NewRequest: %v", err)
+		}
+		req.GetBody = func() (io.ReadCloser, error) {
+			getBodyCalls.Add(1)
+			return io.NopCloser(strings.NewReader(payload)), nil
+		}
+		return req
+	}
+
+	resp, err := tr.RoundTrip(newReq(context.Background(), `{"a":1}`))
+	if err != nil {
+		t.Fatalf("RoundTrip (no capture): %v", err)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if got := getBodyCalls.Load(); got != 0 {
+		t.Fatalf("GetBody called %d times without capture, want 0", got)
+	}
+
+	ctx, capt := llmrec.NewCapture(context.Background())
+	resp1, err := tr.RoundTrip(newReq(ctx, `{"attempt":1}`))
+	if err != nil {
+		t.Fatalf("RoundTrip (attempt 1): %v", err)
+	}
+	_, _ = io.ReadAll(resp1.Body)
+	_ = resp1.Body.Close()
+	if got := getBodyCalls.Load(); got != 1 {
+		t.Fatalf("GetBody called %d times after first captured attempt, want 1", got)
+	}
+	if capt.RawRequest() != `{"attempt":1}` {
+		t.Fatalf("RawRequest() = %q, want %q", capt.RawRequest(), `{"attempt":1}`)
+	}
+
+	resp2, err := tr.RoundTrip(newReq(ctx, `{"attempt":2}`))
+	if err != nil {
+		t.Fatalf("RoundTrip (attempt 2): %v", err)
+	}
+	_, _ = io.ReadAll(resp2.Body)
+	_ = resp2.Body.Close()
+	if got := getBodyCalls.Load(); got != 1 {
+		t.Fatalf("GetBody called %d times on retry with existing request capture, want 1", got)
+	}
+	if len(capt.Attempts()) != 2 {
+		t.Fatalf("captured %d response attempts, want 2", len(capt.Attempts()))
+	}
+
+	tr.CloseIdleConnections()
+	if got := spy.closedCount.Load(); got != 1 {
+		t.Fatalf("CloseIdleConnections forwarded %d times, want 1", got)
 	}
 }

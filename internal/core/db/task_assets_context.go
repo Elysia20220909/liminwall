@@ -23,27 +23,48 @@ context_tasks AS (
 
 const contextCoverageCTE = directTaskContextCTE + `,
 target AS (
-  SELECT DISTINCT a.id, a.type,
+  SELECT a.id, a.type,
+         COALESCE(a.url, a.domain, a.ip, a.app_name, a.root_domain, '') AS label
+  FROM context_tasks ctx
+  JOIN task_scope ts ON ts.task_id=ctx.task_id AND ts.kind='company'
+  JOIN assets a ON a.company_id=ts.company_id
+  WHERE a.company_id IS NOT NULL
+  UNION
+  SELECT a.id, a.type,
+         COALESCE(a.url, a.domain, a.ip, a.app_name, a.root_domain, '') AS label
+  FROM context_tasks ctx
+  JOIN task_scope ts ON ts.task_id=ctx.task_id AND ts.kind='root_domain'
+  JOIN assets a ON a.root_domain=ts.domain
+  WHERE a.root_domain IS NOT NULL
+  UNION
+  SELECT a.id, a.type,
+         COALESCE(a.url, a.domain, a.ip, a.app_name, a.root_domain, '') AS label
+  FROM context_tasks ctx
+  JOIN task_scope ts ON ts.task_id=ctx.task_id AND ts.kind='subdomain'
+  JOIN assets a ON a.domain=ts.domain
+  WHERE a.domain IS NOT NULL
+  UNION
+  SELECT a.id, a.type,
+         COALESCE(a.url, a.domain, a.ip, a.app_name, a.root_domain, '') AS label
+  FROM context_tasks ctx
+  JOIN task_scope ts ON ts.task_id=ctx.task_id AND ts.kind IN ('ip','cidr')
+  JOIN assets a ON a.ip IS NOT NULL AND ts.net >>= try_inet(a.ip)
+  UNION
+  SELECT a.id, a.type,
+         COALESCE(a.url, a.domain, a.ip, a.app_name, a.root_domain, '') AS label
+  FROM context_tasks ctx
+  JOIN task_scope ts ON ts.task_id=ctx.task_id AND ts.kind='icp'
+  JOIN assets a ON (
+       lower(regexp_replace(COALESCE(a.icp,''), '[[:space:]]+', '', 'g')) = ts.value
+       OR lower(regexp_replace(COALESCE(a.app_icp,''), '[[:space:]]+', '', 'g')) = ts.value
+  )
+  UNION
+  SELECT a.id, a.type,
          COALESCE(a.url, a.domain, a.ip, a.app_name, a.root_domain, '') AS label
   FROM assets a
-  JOIN task_scope ts ON (
-       (ts.kind='company'     AND a.company_id = ts.company_id)
-    OR (ts.kind='root_domain' AND a.root_domain = ts.domain)
-    OR (ts.kind='subdomain'   AND a.domain = ts.domain)
-    OR (ts.kind IN ('ip','cidr') AND ts.net >>= try_inet(a.ip))
-    OR (ts.kind='icp' AND (
-         lower(regexp_replace(COALESCE(a.icp,''), '[[:space:]]+', '', 'g')) = ts.value
-         OR lower(regexp_replace(COALESCE(a.app_icp,''), '[[:space:]]+', '', 'g')) = ts.value
-       ))
-  )
-  JOIN context_tasks ctx ON ctx.task_id=ts.task_id
-	UNION
-	SELECT a.id, a.type,
-	       COALESCE(a.url, a.domain, a.ip, a.app_name, a.root_domain, '') AS label
-	FROM assets a
-	JOIN exploration_anchors ea ON ea.asset_id=a.id
-	JOIN exploration_nodes en ON en.id=ea.node_id
-	JOIN context_tasks ctx ON ctx.exploration_id=en.exploration_id
+  JOIN exploration_anchors ea ON ea.asset_id=a.id
+  JOIN exploration_nodes en ON en.id=ea.node_id
+  JOIN context_tasks ctx ON ctx.exploration_id=en.exploration_id
 ),
 tested AS (
   SELECT DISTINCT ea.asset_id
@@ -73,19 +94,37 @@ context_tasks AS (
   WHERE relation.task_id=$1
 ),
 target AS (
-  SELECT DISTINCT a.id
-  FROM assets a
-  JOIN task_scope ts ON (
-       (ts.kind='company'     AND a.company_id = ts.company_id)
-    OR (ts.kind='root_domain' AND a.root_domain = ts.domain)
-    OR (ts.kind='subdomain'   AND a.domain = ts.domain)
-    OR (ts.kind IN ('ip','cidr') AND (ts.net >>= try_inet(a.ip) OR ts.net >>= try_inet(a.domain)))
-    OR (ts.kind='icp' AND (
-         lower(regexp_replace(COALESCE(a.icp,''), '[[:space:]]+', '', 'g')) = ts.value
-         OR lower(regexp_replace(COALESCE(a.app_icp,''), '[[:space:]]+', '', 'g')) = ts.value
-       ))
+  SELECT a.id
+  FROM context_tasks ctx
+  JOIN task_scope ts ON ts.task_id=ctx.task_id AND ts.kind='company'
+  JOIN assets a ON a.company_id=ts.company_id
+  WHERE a.company_id IS NOT NULL
+  UNION
+  SELECT a.id
+  FROM context_tasks ctx
+  JOIN task_scope ts ON ts.task_id=ctx.task_id AND ts.kind='root_domain'
+  JOIN assets a ON a.root_domain=ts.domain
+  WHERE a.root_domain IS NOT NULL
+  UNION
+  SELECT a.id
+  FROM context_tasks ctx
+  JOIN task_scope ts ON ts.task_id=ctx.task_id AND ts.kind='subdomain'
+  JOIN assets a ON a.domain=ts.domain
+  WHERE a.domain IS NOT NULL
+  UNION
+  SELECT a.id
+  FROM context_tasks ctx
+  JOIN task_scope ts ON ts.task_id=ctx.task_id AND ts.kind IN ('ip','cidr')
+  JOIN assets a ON (a.ip IS NOT NULL AND ts.net >>= try_inet(a.ip))
+                OR (a.domain IS NOT NULL AND ts.net >>= try_inet(a.domain))
+  UNION
+  SELECT a.id
+  FROM context_tasks ctx
+  JOIN task_scope ts ON ts.task_id=ctx.task_id AND ts.kind='icp'
+  JOIN assets a ON (
+       lower(regexp_replace(COALESCE(a.icp,''), '[[:space:]]+', '', 'g')) = ts.value
+       OR lower(regexp_replace(COALESCE(a.app_icp,''), '[[:space:]]+', '', 'g')) = ts.value
   )
-  JOIN context_tasks ctx ON ctx.task_id=ts.task_id
 )`
 
 // ListTaskScopeWithSources returns the current task's scope followed by the
@@ -166,31 +205,38 @@ func (s *AssetStore) ListUntestedAssetsWithSources(taskID int64, typ string, lim
 		typeFilter = " AND target.type = $2"
 		args = append(args, typ)
 	}
-	var total int
-	if err := s.db.QueryRow(`WITH `+contextCoverageCTE+`
-SELECT count(*) FROM target WHERE target.id NOT IN (SELECT asset_id FROM tested)`+typeFilter, args...).Scan(&total); err != nil {
-		return nil, 0, err
-	}
 	pageArgs := append(append([]any{}, args...), limit, offset)
 	limitPosition := strconv.Itoa(len(args) + 1)
 	offsetPosition := strconv.Itoa(len(args) + 2)
 	rows, err := s.db.Query(`WITH `+contextCoverageCTE+`
-SELECT target.id, target.type, target.label FROM target
+SELECT target.id, target.type, target.label, COUNT(*) OVER() AS total_count FROM target
 WHERE target.id NOT IN (SELECT asset_id FROM tested)`+typeFilter+`
 ORDER BY target.id LIMIT $`+limitPosition+` OFFSET $`+offsetPosition, pageArgs...)
 	if err != nil {
-		return nil, total, err
+		return nil, 0, err
 	}
 	defer rows.Close()
 	out := []CoverageAsset{}
+	var total int
 	for rows.Next() {
 		var asset CoverageAsset
-		if err := rows.Scan(&asset.ID, &asset.Type, &asset.Label); err != nil {
+		if err := rows.Scan(&asset.ID, &asset.Type, &asset.Label, &total); err != nil {
 			return nil, total, err
 		}
 		out = append(out, asset)
 	}
-	return out, total, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, total, err
+	}
+	// When offset skips past the last row, the window function emits zero rows;
+	// fall back to a count query only in that out-of-range pagination case.
+	if len(out) == 0 && offset > 0 {
+		if err := s.db.QueryRow(`WITH `+contextCoverageCTE+`
+SELECT count(*) FROM target WHERE target.id NOT IN (SELECT asset_id FROM tested)`+typeFilter, args...).Scan(&total); err != nil {
+			return nil, 0, err
+		}
+	}
+	return out, total, nil
 }
 
 // HostsByTaskWithSources resolves exact HTTP host candidates from assets that
@@ -201,28 +247,45 @@ ORDER BY target.id LIMIT $`+limitPosition+` OFFSET $`+offsetPosition, pageArgs..
 func (s *AssetStore) HostsByTaskWithSources(taskID int64) ([]string, error) {
 	rows, err := s.db.Query(`WITH `+directTaskContextCTE+`,
 context_assets AS (
-  SELECT DISTINCT a.id
-  FROM assets a
-  WHERE EXISTS (SELECT 1 FROM context_tasks ctx WHERE ctx.task_id=ANY(a.task_ids))
+  SELECT a.id
+  FROM context_tasks ctx
+  JOIN assets a ON a.task_ids @> ARRAY[ctx.task_id]
   UNION
   SELECT ea.asset_id
   FROM exploration_anchors ea
   JOIN exploration_nodes en ON en.id=ea.node_id
   JOIN context_tasks ctx ON ctx.exploration_id=en.exploration_id
   UNION
-  SELECT DISTINCT a.id
-  FROM assets a
-  JOIN task_scope ts ON (
-       (ts.kind='company'     AND a.company_id=ts.company_id)
-    OR (ts.kind='root_domain' AND a.root_domain=ts.domain)
-    OR (ts.kind='subdomain'   AND a.domain=ts.domain)
-    OR (ts.kind IN ('ip','cidr') AND ts.net >>= try_inet(a.ip))
-    OR (ts.kind='icp' AND (
-         lower(regexp_replace(COALESCE(a.icp,''), '[[:space:]]+', '', 'g')) = ts.value
-         OR lower(regexp_replace(COALESCE(a.app_icp,''), '[[:space:]]+', '', 'g')) = ts.value
-       ))
+  SELECT a.id
+  FROM context_tasks ctx
+  JOIN task_scope ts ON ts.task_id=ctx.task_id AND ts.kind='company'
+  JOIN assets a ON a.company_id=ts.company_id
+  WHERE a.company_id IS NOT NULL
+  UNION
+  SELECT a.id
+  FROM context_tasks ctx
+  JOIN task_scope ts ON ts.task_id=ctx.task_id AND ts.kind='root_domain'
+  JOIN assets a ON a.root_domain=ts.domain
+  WHERE a.root_domain IS NOT NULL
+  UNION
+  SELECT a.id
+  FROM context_tasks ctx
+  JOIN task_scope ts ON ts.task_id=ctx.task_id AND ts.kind='subdomain'
+  JOIN assets a ON a.domain=ts.domain
+  WHERE a.domain IS NOT NULL
+  UNION
+  SELECT a.id
+  FROM context_tasks ctx
+  JOIN task_scope ts ON ts.task_id=ctx.task_id AND ts.kind IN ('ip','cidr')
+  JOIN assets a ON a.ip IS NOT NULL AND ts.net >>= try_inet(a.ip)
+  UNION
+  SELECT a.id
+  FROM context_tasks ctx
+  JOIN task_scope ts ON ts.task_id=ctx.task_id AND ts.kind='icp'
+  JOIN assets a ON (
+       lower(regexp_replace(COALESCE(a.icp,''), '[[:space:]]+', '', 'g')) = ts.value
+       OR lower(regexp_replace(COALESCE(a.app_icp,''), '[[:space:]]+', '', 'g')) = ts.value
   )
-  JOIN context_tasks ctx ON ctx.task_id=ts.task_id
 )
 SELECT COALESCE(a.domain,''), COALESCE(a.ip,''), COALESCE(a.url,'')
 FROM assets a JOIN context_assets ctx ON ctx.id=a.id`, taskID)

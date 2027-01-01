@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -59,9 +61,22 @@ type Result struct {
 	Evaluations []Evaluation   `json:"evaluations"`
 }
 
+type valueKind uint8
+
+const (
+	kindString valueKind = iota
+	kindBool
+	kindNumber
+)
+
 type condition struct {
-	field, op string
-	value     any
+	field, op    string
+	path         []string
+	kind         valueKind
+	strVal       string
+	boolVal      bool
+	numRaw       string
+	numCanonical string
 }
 type event struct {
 	line   int
@@ -91,7 +106,7 @@ func Evaluate(ruleText, targetLogs, controlLogs string) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := &Result{Engine: EngineVersion, Verdict: "pass", Reasons: []string{}, Evaluations: []Evaluation{}}
+	out := &Result{Engine: EngineVersion, Verdict: "pass", Reasons: []string{}, Evaluations: make([]Evaluation, 0, len(target)+len(control))}
 	for _, dataset := range []struct {
 		name    string
 		events  []event
@@ -173,19 +188,34 @@ func parseRule(raw string) ([]condition, error) {
 		if op != "eq" && op != "neq" && op != "contains" {
 			return nil, invalid(locale.T("条件 %d: 対応している演算子は eq、neq、contains のみです"), i+1)
 		}
+		cond := condition{field: field, op: op}
+		if strings.ContainsRune(field, '.') {
+			cond.path = strings.Split(field, ".")
+		}
 		switch value := value.(type) {
 		case string:
 			if len(value) > MaxRuleValueBytes {
 				return nil, invalidMsg(locale.T("条件の値は 4096 バイト以下である必要があります"))
 			}
-		case json.Number, bool:
+			cond.kind = kindString
+			cond.strVal = value
+		case bool:
 			if op == "contains" {
 				return nil, invalidMsg(locale.T("contains 条件の値は文字列である必要があります"))
 			}
+			cond.kind = kindBool
+			cond.boolVal = value
+		case json.Number:
+			if op == "contains" {
+				return nil, invalidMsg(locale.T("contains 条件の値は文字列である必要があります"))
+			}
+			cond.kind = kindNumber
+			cond.numRaw = string(value)
+			cond.numCanonical = canonicalNumber(value)
 		default:
 			return nil, invalidMsg(locale.T("条件の値は null ではない文字列・数値・真偽値である必要があります"))
 		}
-		conditions = append(conditions, condition{field: field, op: op, value: value})
+		conditions = append(conditions, cond)
 	}
 	return conditions, nil
 }
@@ -193,12 +223,15 @@ func parseRule(raw string) ([]condition, error) {
 // A literal dotted key on the event root takes precedence, including a null or
 // incompatible value. Only if that exact key is absent do we traverse nested
 // object keys split on dots. Arrays and mixed dotted/nested paths are not indexed.
-func lookup(fields map[string]any, field string) (any, bool) {
+func lookup(fields map[string]any, field string, path []string) (any, bool) {
 	if value, exists := fields[field]; exists {
 		return value, true
 	}
+	if len(path) == 0 {
+		return nil, false
+	}
 	var value any = fields
-	for _, segment := range strings.Split(field, ".") {
+	for _, segment := range path {
 		object, ok := value.(map[string]any)
 		if !ok {
 			return nil, false
@@ -214,15 +247,13 @@ func lookup(fields map[string]any, field string) (any, bool) {
 
 func evaluateEvent(rule []condition, e event) Evaluation {
 	out := Evaluation{Line: e.line, Outcome: "match", MissingFields: []string{}}
-	missing := map[string]bool{}
 	matched := true
 	for _, c := range rule {
-		actual, found := lookup(e.fields, c.field)
-		conditionMatch, evaluable := compare(actual, c.value, c.op)
+		actual, found := lookup(e.fields, c.field, c.path)
+		conditionMatch, evaluable := compareCondition(actual, c)
 		if !found || !evaluable {
-			if !missing[c.field] {
+			if !slices.Contains(out.MissingFields, c.field) {
 				out.MissingFields = append(out.MissingFields, c.field)
-				missing[c.field] = true
 			}
 		} else if !conditionMatch {
 			matched = false
@@ -236,34 +267,38 @@ func evaluateEvent(rule []condition, e event) Evaluation {
 	return out
 }
 
-func compare(actual, expected any, op string) (bool, bool) {
+func compareCondition(actual any, c condition) (bool, bool) {
 	var equal bool
-	switch expected := expected.(type) {
-	case string:
+	switch c.kind {
+	case kindString:
 		actual, ok := actual.(string)
 		if !ok {
 			return false, false
 		}
-		if op == "contains" {
-			return strings.Contains(actual, expected), true
+		if c.op == "contains" {
+			return strings.Contains(actual, c.strVal), true
 		}
-		equal = actual == expected
-	case bool:
+		equal = actual == c.strVal
+	case kindBool:
 		actual, ok := actual.(bool)
 		if !ok {
 			return false, false
 		}
-		equal = actual == expected
-	case json.Number:
+		equal = actual == c.boolVal
+	case kindNumber:
 		actual, ok := actual.(json.Number)
 		if !ok {
 			return false, false
 		}
-		equal = canonicalNumber(actual) == canonicalNumber(expected)
+		if string(actual) == c.numRaw {
+			equal = true
+		} else {
+			equal = canonicalNumber(actual) == c.numCanonical
+		}
 	default:
 		return false, false
 	}
-	if op == "neq" {
+	if c.op == "neq" {
 		equal = !equal
 	}
 	return equal, true
@@ -279,13 +314,14 @@ func canonicalNumber(value json.Number) string {
 		sign = "-"
 		raw = raw[1:]
 	}
-	exponent := new(big.Int)
+	expStr := ""
 	if i := strings.IndexAny(raw, "eE"); i >= 0 {
-		exponent.SetString(raw[i+1:], 10)
+		expStr = raw[i+1:]
 		raw = raw[:i]
 	}
+	fracLen := 0
 	if i := strings.IndexByte(raw, '.'); i >= 0 {
-		exponent.Sub(exponent, big.NewInt(int64(len(raw)-i-1)))
+		fracLen = len(raw) - i - 1
 		raw = raw[:i] + raw[i+1:]
 	}
 	raw = strings.TrimLeft(raw, "0")
@@ -293,7 +329,23 @@ func canonicalNumber(value json.Number) string {
 		return "0"
 	}
 	trimmed := strings.TrimRight(raw, "0")
-	exponent.Add(exponent, big.NewInt(int64(len(raw)-len(trimmed))))
+	delta := int64(len(raw)-len(trimmed)) - int64(fracLen)
+	if expStr == "" {
+		return sign + trimmed + "e" + strconv.FormatInt(delta, 10)
+	}
+	// Fast int64 path for exponents up to 15 chars (|exp| < 10^15, so adding
+	// |delta| <= MaxNumberBytes cannot overflow int64); falls back to big.Int
+	// for arbitrarily large exponents.
+	if len(expStr) <= 15 {
+		if exp, err := strconv.ParseInt(expStr, 10, 64); err == nil {
+			return sign + trimmed + "e" + strconv.FormatInt(exp+delta, 10)
+		}
+	}
+	exponent := new(big.Int)
+	exponent.SetString(expStr, 10)
+	if delta != 0 {
+		exponent.Add(exponent, big.NewInt(delta))
+	}
 	return sign + trimmed + "e" + exponent.String()
 }
 

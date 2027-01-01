@@ -21,48 +21,90 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, s.settingsPayload())
 }
 
+var settingsPayloadKeys = []string{
+	settingPythonInterp,
+	settingConcurrencyOn,
+	settingConcurrencyLimit,
+	settingAgentTrafficBinding,
+	settingWorkers,
+	settingLLMPoolOn,
+	settingLLMPoolBindFallback,
+	settingConstraintsInjectPlanner,
+	settingConstraintsInjectWorker,
+	settingNoaCompaction,
+	settingNotifyEnabled,
+	settingNotifyPublicBaseURL,
+	settingNotifyDigestMinutes,
+}
+
+func settingMapBool(vals map[string]string, key string, def bool) bool {
+	v, ok := vals[key]
+	if !ok {
+		return def
+	}
+	return v == "true" || v == "1"
+}
+
+func settingMapPositiveInt(vals map[string]string, key string, def int) int {
+	return positiveSettingInt(vals[key], def)
+}
+
+// positiveSettingInt parses a stored setting; an unset (empty), malformed or
+// non-positive value gives def.
+func positiveSettingInt(raw string, def int) int {
+	n, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || n <= 0 {
+		return def
+	}
+	return n
+}
+
 func (s *Server) settingsPayload() map[string]any {
 	on, backend, braveKey, tavilyKey, proxy := s.m.WebSearch()
 	braveUnreadable, tavilyUnreadable := s.m.WebSearchKeysUnreadable()
 	// The proxies are shown with the password masked (RFC 0006).
 	proxy, globalProxy := maskProxyURL(proxy), maskProxyURL(s.m.GlobalProxy())
 	proxyUnreadable, globalProxyUnreadable := s.m.ProxiesUnreadable()
-	pyStored, _, _ := s.m.pg.GetSetting(settingPythonInterp)
-	concOn, concLimit := s.m.ConcurrencyLimit()
-	if concLimit == 0 {
-		concLimit = defaultConcurrencyLimit // 关闭时也回显一个合理默认值给 UI
+	var vals map[string]string
+	if s.m.pg != nil {
+		vals, _ = s.m.pg.GetSettings(settingsPayloadKeys)
+	}
+	concOn := strings.TrimSpace(vals[settingConcurrencyOn]) == "true"
+	concLimit := defaultConcurrencyLimit // 关闭时也回显一个合理默认值给 UI
+	if concOn {
+		concLimit = settingMapPositiveInt(vals, settingConcurrencyLimit, defaultConcurrencyLimit)
 	}
 	return map[string]any{
 		"traffic_capture":          s.m.TrafficEnabled(),
-		"agent_traffic_binding":    s.m.pg.GetBool(settingAgentTrafficBinding, false),
+		"agent_traffic_binding":    settingMapBool(vals, settingAgentTrafficBinding, false),
 		"llm_record":               s.m.LLMRecordEnabled(),
 		"web_search_enabled":       on,
 		"web_search_backend":       backend,
 		"brave_key_set":            strings.TrimSpace(braveKey) != "",
 		"tavily_key_set":           strings.TrimSpace(tavilyKey) != "",
-		"brave_key_unreadable":     braveUnreadable,             // 保存済みのキーを復号できない（RFC 0006）。未設定として扱い、画面が入力し直しを促す
-		"tavily_key_unreadable":    tavilyUnreadable,            // 同上
-		"web_search_proxy":         proxy,                       // 独立出口代理(http/https/socks5)，空=直连
-		"global_proxy":             globalProxy,                 // 全局出口代理(http/https/socks5)，所有目标流量走它，空=直连
-		"python_interpreter":       strings.TrimSpace(pyStored), // 用户/自动设的值(空=用运行时检测)
-		"workers":                  s.m.Workers(),               // 并发工作 agent 数(默认3)；对之后启动的任务生效
-		"task_concurrency_enabled": concOn,                      // 任务并发上限开关(默认关)
-		"task_concurrency_limit":   concLimit,                   // 同时运行任务上限(开启后默认5)
+		"brave_key_unreadable":     braveUnreadable,                                             // 保存済みのキーを復号できない（RFC 0006）。未設定として扱い、画面が入力し直しを促す
+		"tavily_key_unreadable":    tavilyUnreadable,                                            // 同上
+		"web_search_proxy":         proxy,                                                       // 独立出口代理(http/https/socks5)，空=直连
+		"global_proxy":             globalProxy,                                                 // 全局出口代理(http/https/socks5)，所有目标流量走它，空=直连
+		"python_interpreter":       strings.TrimSpace(vals[settingPythonInterp]),                // 用户/自动设的值(空=用运行时检测)
+		"workers":                  settingMapPositiveInt(vals, settingWorkers, defaultWorkers), // 并发工作 agent 数(默认3)；对之后启动的任务生效
+		"task_concurrency_enabled": concOn,                                                      // 任务并发上限开关(默认关)
+		"task_concurrency_limit":   concLimit,                                                   // 同时运行任务上限(开启后默认5)
 		// LLM 轮询(故障转移)。默认关；开启后走全局激活配置的 agent 在当前配置不可用时
 		// 自动切到下一个配置。bind_fallback 仅在轮询开启时有意义(默认关)。
-		"llm_pool_enabled":       s.m.LLMPoolEnabled(),
-		"llm_pool_bind_fallback": s.m.LLMPoolBindFallback(),
+		"llm_pool_enabled":       settingMapBool(vals, settingLLMPoolOn, false),
+		"llm_pool_bind_fallback": settingMapBool(vals, settingLLMPoolBindFallback, false),
 		// 操作约束注入范围(默认都开):把本任务的 allow/deny 约束拼进对应 agent 的系统提示。
-		"constraints_inject_planner": s.constraintInjectPlanner(),
-		"constraints_inject_worker":  s.constraintInjectWorker(),
+		"constraints_inject_planner": settingMapBool(vals, settingConstraintsInjectPlanner, true),
+		"constraints_inject_worker":  settingMapBool(vals, settingConstraintsInjectWorker, true),
 		// 实验功能:noa 模型驱动上下文压缩(默认关)。开启后平台接入的四类 agent 由 noa
 		// 接管上下文压缩,取代内置 compaction;每 run 读一次,对之后启动的 run 生效。
-		"noa_compaction": s.m.NoaCompactionEnabled(),
+		"noa_compaction": settingMapBool(vals, settingNoaCompaction, false),
 		// 漏洞 IM 推送的全局项。渠道本身是独立资源，走 /api/notify/* 管理；
 		// 这里只放「作用于全部渠道」的三项。
-		"notify_enabled":             s.m.pg.GetBool(settingNotifyEnabled, true),
-		"notify_public_base_url":     notifyPublicBaseURL(s.m.pg),
-		"notify_digest_interval_min": notifyDigestIntervalMin(s.m.pg),
+		"notify_enabled":             settingMapBool(vals, settingNotifyEnabled, true),
+		"notify_public_base_url":     vals[settingNotifyPublicBaseURL],
+		"notify_digest_interval_min": settingMapPositiveInt(vals, settingNotifyDigestMinutes, notifyDefaultDigestMinutes),
 
 		// 保存済みの出口プロキシを復号できない（RFC 0006）。値は空だが直結ではない：検索はオフ、対象への通信はつながない
 		"web_search_proxy_unreadable": proxyUnreadable,
@@ -79,15 +121,8 @@ func notifyPublicBaseURL(pg *db.DB) string {
 // notifyDigestIntervalMin 读汇总周期（分钟），非法或未配置时回落到默认值。
 // 回显默认值而不是空串，UI 才能把当前生效值填进输入框。
 func notifyDigestIntervalMin(pg *db.DB) int {
-	v, ok, _ := pg.GetSetting(settingNotifyDigestMinutes)
-	if !ok {
-		return notifyDefaultDigestMinutes
-	}
-	n, err := strconv.Atoi(strings.TrimSpace(v))
-	if err != nil || n <= 0 {
-		return notifyDefaultDigestMinutes
-	}
-	return n
+	v, _, _ := pg.GetSetting(settingNotifyDigestMinutes)
+	return positiveSettingInt(v, notifyDefaultDigestMinutes)
 }
 
 // pgDetectPython re-runs interpreter detection, stores + returns it.

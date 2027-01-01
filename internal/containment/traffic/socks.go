@@ -46,8 +46,11 @@ var serverNetworks = interfaceNetworks
 // lookupIP resolves a target's name. It is a variable so tests can stand in for DNS.
 var lookupIP = net.DefaultResolver.LookupIPAddr
 
+// interfaceAddrs reads this machine's addresses. It is a variable so tests can attach a network.
+var interfaceAddrs = net.InterfaceAddrs
+
 func interfaceNetworks() ([]*net.IPNet, error) {
-	addrs, err := net.InterfaceAddrs()
+	addrs, err := interfaceAddrs()
 	if err != nil {
 		return nil, err
 	}

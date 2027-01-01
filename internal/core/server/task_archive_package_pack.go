@@ -2,6 +2,7 @@ package server
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
@@ -16,6 +17,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	pgdb "github.com/Elysia20220909/liminwall/internal/core/db"
 	"github.com/Elysia20220909/liminwall/internal/core/locale"
@@ -247,6 +249,8 @@ func writeTaskArchivePackage(path, payloadDir string, snapshot *pgdb.TaskArchive
 	return writeTaskArchivePackageWithin(path, payloadDir, snapshot, maxArchivePackBytes)
 }
 
+const archiveIOBufferSize = 256 * 1024
+
 // writeTaskArchivePackageWithin is writeTaskArchivePackage with the byte limit given, so that tests
 // can drive the real path with a small one. Production always passes maxArchivePackBytes.
 func writeTaskArchivePackageWithin(path, payloadDir string, snapshot *pgdb.TaskArchiveSnapshot, maxBytes int64) (originalSize, compressedSize int64, checksum string, err error) {
@@ -256,20 +260,8 @@ func writeTaskArchivePackageWithin(path, payloadDir string, snapshot *pgdb.TaskA
 	if err = os.MkdirAll(filepath.Dir(path), archiveDirMode); err != nil {
 		return 0, 0, "", err
 	}
-	manifestFile, err := os.OpenFile(
-		filepath.Join(payloadDir, "manifest.json"),
-		os.O_CREATE|os.O_TRUNC|os.O_WRONLY,
-		archiveFileMode,
-	)
-	if err != nil {
-		return 0, 0, "", err
-	}
-	encodeErr := json.NewEncoder(manifestFile).Encode(snapshot)
-	var syncErr error
-	if encodeErr == nil {
-		syncErr = manifestFile.Sync()
-	}
-	if err := errors.Join(encodeErr, syncErr, manifestFile.Close()); err != nil {
+	var manifestBuf bytes.Buffer
+	if err := json.NewEncoder(&manifestBuf).Encode(snapshot); err != nil {
 		return 0, 0, "", err
 	}
 	temporary := path + ".partial"
@@ -286,7 +278,8 @@ func writeTaskArchivePackageWithin(path, payloadDir string, snapshot *pgdb.TaskA
 		}
 	}()
 	hasher := sha256.New()
-	multi := io.MultiWriter(file, hasher)
+	bufferedFile := bufio.NewWriterSize(file, archiveIOBufferSize)
+	multi := io.MultiWriter(bufferedFile, hasher)
 	encoder, err := zstd.NewWriter(multi,
 		// SpeedDefault (zstd level 3) is ~8x faster to pack than level 10 (SpeedBestCompression)
 		// on realistic task archives (JSONL transcripts + HTML + binary) for ~2% larger output,
@@ -299,6 +292,11 @@ func writeTaskArchivePackageWithin(path, payloadDir string, snapshot *pgdb.TaskA
 	}
 	tarWriter := tar.NewWriter(encoder)
 	packer := &archivePacker{tw: tarWriter, maxName: archiveNameLimit(path), maxBytes: maxBytes}
+	if err := packer.addManifest(manifestBuf.Bytes(), snapshot.CreatedAt); err != nil {
+		_ = tarWriter.Close()
+		_ = encoder.Close()
+		return 0, 0, "", err
+	}
 	walkErr := packArchiveTree(packer, payloadDir) // task_archive_walk_*.go
 	packer.logSkipped()
 	originalSize = packer.size
@@ -312,6 +310,9 @@ func writeTaskArchivePackageWithin(path, payloadDir string, snapshot *pgdb.TaskA
 		return 0, 0, "", err
 	}
 	if err := encoder.Close(); err != nil {
+		return 0, 0, "", err
+	}
+	if err := bufferedFile.Flush(); err != nil {
 		return 0, 0, "", err
 	}
 	if err := file.Sync(); err != nil {
@@ -356,8 +357,9 @@ type archivePacker struct {
 	entries  int // packed, as restore counts them
 	listed   int // every entry the walk looked at, skipped ones included
 	// skipped holds the first few skipped names, for one log line (logSkipped).
-	skipped      []string
-	skippedCount int
+	skipped         []string
+	skippedCount    int
+	manifestWritten bool
 }
 
 // list counts an entry the walk looks at, whatever becomes of it. The runner can fill folders
@@ -402,8 +404,42 @@ func (p *archivePacker) addDir(name string, info fs.FileInfo) error {
 	return p.tw.WriteHeader(header)
 }
 
+// addManifest streams manifest.json directly from memory into the tar stream so
+// packing avoids writing, syncing, and re-reading manifest.json on disk.
+func (p *archivePacker) addManifest(data []byte, modTime time.Time) error {
+	if err := p.list(); err != nil {
+		return err
+	}
+	size := int64(len(data))
+	if err := p.admit("manifest.json", size); err != nil {
+		return err
+	}
+	if modTime.IsZero() {
+		modTime = time.Now().UTC()
+	}
+	header := &tar.Header{
+		Name:     "manifest.json",
+		Mode:     int64(archiveFileMode),
+		Size:     size,
+		Typeflag: tar.TypeReg,
+		ModTime:  modTime,
+	}
+	if err := p.tw.WriteHeader(header); err != nil {
+		return err
+	}
+	if _, err := p.tw.Write(data); err != nil {
+		return err
+	}
+	p.size += size
+	p.manifestWritten = true
+	return nil
+}
+
 // addFile packs the opened regular file at the size info (its fstat) gives.
 func (p *archivePacker) addFile(name string, input *os.File, info fs.FileInfo) error {
+	if name == "manifest.json" && p.manifestWritten {
+		return nil
+	}
 	if err := p.admit(name, info.Size()); err != nil {
 		return err
 	}

@@ -262,6 +262,7 @@ func (s *Server) fallbackChat(t *Task, msg string) string {
 	switch cmd, text := fallbackCommand(msg); cmd {
 	case "intent":
 		_, _ = t.Store.AddIntent(map[string]any{"summary": text}, 9, nil, "human")
+		t.wakeWorkers()
 		return fallbackIntentInjected + text
 	case "hint":
 		_, _ = t.Store.AddNode(db.KindHint, map[string]any{"text": text}, 0, "active", "human", nil)
@@ -278,6 +279,18 @@ func (s *Server) fallbackChat(t *Task, msg string) string {
 	}
 }
 
+var reportAssetTypes = []string{"root_domain", "ip", "subdomain", "app", "service", "endpoint"}
+
+func reportAssetCounts(all map[string]int) map[string]int {
+	counts := make(map[string]int, len(reportAssetTypes))
+	for _, ty := range reportAssetTypes {
+		if n := all[ty]; n > 0 {
+			counts[ty] = n
+		}
+	}
+	return counts
+}
+
 func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 	t := s.m.ResolveTask(r.URL.Query().Get("task"))
 	if t == nil {
@@ -285,13 +298,8 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	findings, _ := t.Store.ListByKind(db.KindFinding, 1000) // 纯漏洞（事实是独立的 KindFact，不进报告）
-	counts := map[string]int{}
-	for _, ty := range []string{"root_domain", "ip", "subdomain", "app", "service", "endpoint"} {
-		ns, _ := s.m.Assets().QueryByType(ty, 100000, 0)
-		if len(ns) > 0 {
-			counts[ty] = len(ns)
-		}
-	}
+	allCounts, _ := s.m.Assets().CountsByType()
+	counts := reportAssetCounts(allCounts)
 	md := report.Markdown(report.Input{
 		Title: t.Description, Goal: t.Goal, GeneratedAt: time.Now(),
 		AssetCounts: counts, Findings: findings,

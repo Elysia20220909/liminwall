@@ -199,6 +199,48 @@ pub fn eval_ac_batch(
     if n == 0 || patterns.is_empty() || stride == 0 {
         return;
     }
+    let n_states = accept_head.len();
+    let trans_used = n_states.checked_mul(stride);
+    let fast_tables = trans_used.is_some_and(|need| {
+        n_states > 0
+            && need <= trans.len()
+            && n >= need
+            && (char_class.iter().copied().max().unwrap_or(0) as usize) < stride
+            && (trans[..need].iter().copied().max().unwrap_or(0) as usize) < n_states
+    });
+
+    if fast_tables {
+        let mut st: usize = 0;
+        let mut i: usize = 0;
+        while i < n {
+            // SAFETY: upfront validation guarantees:
+            // - b < 256 => char_class[b] < stride
+            // - st < n_states => st * stride + cls < n_states * stride <= trans.len()
+            // - every entry in trans[..n_states*stride] < n_states == accept_head.len()
+            let (next_st, mut ah) = unsafe {
+                let b = *hay.get_unchecked(i) as usize;
+                let cls = *char_class.get_unchecked(b) as usize;
+                let nst = *trans.get_unchecked(st * stride + cls) as usize;
+                (nst, *accept_head.get_unchecked(nst))
+            };
+            st = next_st;
+            while ah >= 0 {
+                let idx = ah as usize;
+                if idx >= accept_pat.len() || idx >= accept_next.len() {
+                    break;
+                }
+                let pat_idx = accept_pat[idx] as usize;
+                ah = accept_next[idx];
+                if pat_idx >= patterns.len() {
+                    continue;
+                }
+                emit_ac_match(hay, n, i, is_ascii, patterns[pat_idx], out_words);
+            }
+            i += 1;
+        }
+        return;
+    }
+
     let mut st: usize = 0;
     for (i, &b) in hay.iter().enumerate() {
         let cls = char_class[b as usize] as usize;
@@ -214,46 +256,57 @@ pub fn eval_ac_batch(
             if pat_idx >= patterns.len() {
                 continue;
             }
-            let p = patterns[pat_idx];
-            let rw = p.rule_word as usize;
-            if rw >= out_words.len() || (out_words[rw] & p.rule_bit) != 0 {
-                continue;
-            }
-            if !is_ascii || p.flags == 0 {
-                out_words[rw] |= p.rule_bit;
-                continue;
-            }
-            let lit_len = p.lit_len as usize;
-            if i + 1 < lit_len {
-                continue;
-            }
-            let abs = i + 1 - lit_len;
-            if (p.flags & AC_FLAG_WORD_LEFT) != 0 && abs > 0 && is_ascii_word_byte(hay[abs - 1]) {
-                continue;
-            }
-            let end = i + 1;
-            if (p.flags & AC_FLAG_WORD_RIGHT) != 0 && end < n && is_ascii_word_byte(hay[end]) {
-                continue;
-            }
-            if (p.flags & AC_FLAG_HAS_FOLLOW) != 0 {
-                if end == n {
-                    if (p.flags & AC_FLAG_FOLLOW_EOF) == 0 {
-                        continue;
-                    }
-                } else {
-                    let nxt = hay[end];
-                    if nxt >= 0x80 {
-                        continue;
-                    }
-                    let mask = if nxt < 64 { p.follow_lo } else { p.follow_hi };
-                    if ((mask >> (nxt & 63)) & 1) == 0 {
-                        continue;
-                    }
-                }
-            }
-            out_words[rw] |= p.rule_bit;
+            emit_ac_match(hay, n, i, is_ascii, patterns[pat_idx], out_words);
         }
     }
+}
+
+#[inline(always)]
+fn emit_ac_match(
+    hay: &[u8],
+    n: usize,
+    i: usize,
+    is_ascii: bool,
+    p: ACPatternDesc,
+    out_words: &mut [u64],
+) {
+    let rw = p.rule_word as usize;
+    if rw >= out_words.len() || (out_words[rw] & p.rule_bit) != 0 {
+        return;
+    }
+    if !is_ascii || p.flags == 0 {
+        out_words[rw] |= p.rule_bit;
+        return;
+    }
+    let lit_len = p.lit_len as usize;
+    if i + 1 < lit_len {
+        return;
+    }
+    let abs = i + 1 - lit_len;
+    if (p.flags & AC_FLAG_WORD_LEFT) != 0 && abs > 0 && is_ascii_word_byte(hay[abs - 1]) {
+        return;
+    }
+    let end = i + 1;
+    if (p.flags & AC_FLAG_WORD_RIGHT) != 0 && end < n && is_ascii_word_byte(hay[end]) {
+        return;
+    }
+    if (p.flags & AC_FLAG_HAS_FOLLOW) != 0 {
+        if end == n {
+            if (p.flags & AC_FLAG_FOLLOW_EOF) == 0 {
+                return;
+            }
+        } else {
+            let nxt = hay[end];
+            if nxt >= 0x80 {
+                return;
+            }
+            let mask = if nxt < 64 { p.follow_lo } else { p.follow_hi };
+            if ((mask >> (nxt & 63)) & 1) == 0 {
+                return;
+            }
+        }
+    }
+    out_words[rw] |= p.rule_bit;
 }
 
 #[cfg(test)]
@@ -265,7 +318,10 @@ mod tests {
         let src = b"def handler(request): return {'status': 'ok'} # curl-like dropna";
         let mut dst = vec![0u8; src.len()];
         assert!(ascii_fold_upper(src, &mut dst));
-        assert_eq!(&dst, b"DEF HANDLER(REQUEST): RETURN {'STATUS': 'OK'} # CURL-LIKE DROPNA");
+        assert_eq!(
+            &dst,
+            b"DEF HANDLER(REQUEST): RETURN {'STATUS': 'OK'} # CURL-LIKE DROPNA"
+        );
         assert!(contains_literal(&dst, b"CURL-LIKE"));
         assert!(!contains_literal(&dst, b"TABLE"));
 

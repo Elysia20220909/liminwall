@@ -82,3 +82,51 @@ func TestDecorateToolInjectsDefaults(t *testing.T) {
 		t.Errorf("limit = %v, want 9 (no override)", seen["limit"])
 	}
 }
+
+func BenchmarkDecorateToolCallNoDefaults(b *testing.B) {
+	base := actool.Build(actool.Spec{
+		Name: "probe", Description: "orig",
+		Run: func(_ context.Context, _ json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+			return actool.Text("ok"), nil
+		},
+	})
+	schema := map[string]any{"type": "object", "properties": map[string]any{
+		"q":      map[string]any{"type": "string"},
+		"target": map[string]any{"type": "string"},
+		"limit":  map[string]any{"type": "integer"},
+	}}
+	dec := DecorateTool(base, "desc", schema)
+	in := json.RawMessage(`{"q":"hello","limit":10}`)
+	ctx := context.Background()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := dec.Call(ctx, in, nil); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkDecorateToolCallWithDefaults(b *testing.B) {
+	base := actool.Build(actool.Spec{
+		Name: "probe", Description: "orig",
+		Run: func(_ context.Context, _ json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+			return actool.Text("ok"), nil
+		},
+	})
+	schema := map[string]any{"type": "object", "properties": map[string]any{
+		"limit":   map[string]any{"type": "integer", "default": float64(20)},
+		"verbose": map[string]any{"type": "boolean", "default": false},
+		"q":       map[string]any{"type": "string"},
+	}}
+	dec := DecorateTool(base, "desc", schema)
+	in := json.RawMessage(`{"q":"hello"}`)
+	ctx := context.Background()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := dec.Call(ctx, in, nil); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

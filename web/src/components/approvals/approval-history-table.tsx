@@ -186,6 +186,10 @@ export function ApprovalHistoryTable({
   const columns = React.useSyncExternalStore(subscribeColumns, visibleColumnCount, serverColumnCount);
   const prefix = React.useId();
   const appliedFocusRef = React.useRef<number | null>(focusId ?? null);
+  const toolInputPreviews = React.useMemo(
+    () => new Map(rows.map((row) => [row.id, JSON.stringify(row.tool_input)])),
+    [rows],
+  );
 
   React.useEffect(() => {
     if (!focusId || focusId === appliedFocusRef.current) return;
@@ -284,7 +288,7 @@ export function ApprovalHistoryTable({
                 </TableCell>
                 <TableCell className="hidden xl:table-cell">
                   <code className="text-muted-foreground block truncate font-mono text-xs">
-                    {JSON.stringify(row.tool_input)}
+                    {toolInputPreviews.get(row.id) ?? ""}
                   </code>
                 </TableCell>
                 <TableCell>

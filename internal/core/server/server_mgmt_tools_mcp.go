@@ -151,16 +151,11 @@ func (s *Server) pgSaveMCP(w http.ResponseWriter, r *http.Request) {
 	// new destination does not get the stored values (RFC 0006, mcp_secrets.go).
 	var current *db.MCPServer
 	if !isNew {
-		all, err := pg.ListMCP()
+		var err error
+		current, err = pg.GetMCP(m.ID)
 		if err != nil {
 			writeErr(w, 500, err.Error())
 			return
-		}
-		for _, c := range all {
-			if c.ID == m.ID {
-				current = c
-				break
-			}
 		}
 		if current == nil {
 			writeErr(w, 404, errMgmtMCPNotFound)
@@ -218,17 +213,10 @@ func (s *Server) pgRefreshMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, _ := pathInt(r, "id")
-	all, err := pg.ListMCP()
+	target, err := pg.GetMCP(id)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
-	}
-	var target *db.MCPServer
-	for _, m := range all {
-		if m.ID == id {
-			target = m
-			break
-		}
 	}
 	if target == nil {
 		writeErr(w, 404, errMgmtMCPNotFound)

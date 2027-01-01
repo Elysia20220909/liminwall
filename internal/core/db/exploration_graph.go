@@ -491,21 +491,17 @@ ORDER BY id`, s.expID, nodeID)
 	if len(nodes) == 0 {
 		return nil, nil, nil
 	}
+	nodeIDs := make([]int64, len(nodes))
+	for i, n := range nodes {
+		nodeIDs[i] = n.ID
+	}
 	// edges among the ancestor set only (the lineage's internal relations).
 	edgeRows, err := s.db.Query(`
-WITH RECURSIVE anc(id) AS (
-    SELECT $2::bigint
-  UNION
-    SELECT e.src_id
-    FROM exploration_edges e
-    JOIN anc ON e.dst_id = anc.id
-    WHERE e.exploration_id = $1
-)
 SELECT src_id, rel, dst_id
 FROM exploration_edges
 WHERE exploration_id = $1
-  AND src_id IN (SELECT id FROM anc)
-  AND dst_id IN (SELECT id FROM anc)`, s.expID, nodeID)
+  AND src_id = ANY($2::bigint[])
+  AND dst_id = ANY($2::bigint[])`, s.expID, nodeIDs)
 	if err != nil {
 		return nil, nil, err
 	}

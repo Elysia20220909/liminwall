@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"log"
 	_ "modernc.org/sqlite"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -53,15 +54,7 @@ func (t *Traffic) Search(host string, page, size int) ([]ExchangeMeta, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []ExchangeMeta
-	for rows.Next() {
-		var m ExchangeMeta
-		if err := rows.Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType, &m.RespLen, &m.Path); err != nil {
-			return nil, err
-		}
-		out = append(out, m)
-	}
-	return out, rows.Err()
+	return scanExchangeMetas(rows)
 }
 
 // ftsFilter builds the SQL condition restricting rows to those whose indexed
@@ -165,12 +158,14 @@ func (t *Traffic) Page(f PageQuery, page, size int) (rows []ExchangeMeta, total 
 	if f.RespMax >= 0 {
 		add("resp_len<=?", f.RespMax)
 	}
+	needsFTS := false
 	if s := strings.TrimSpace(f.Query); s != "" {
 		like := "%" + s + "%"
 		const meta = "host LIKE ? OR url LIKE ? OR url_template LIKE ? OR method LIKE ? OR content_type LIKE ? OR CAST(status AS TEXT) LIKE ?"
 		// Metadata match OR full-text match: one search box, widest recall. Terms
 		// too short for trigram silently fall back to metadata only.
 		if cond, arg, ok := t.ftsFilter(s); ok {
+			needsFTS = true
 			add("(("+meta+") OR "+cond+")", like, like, like, like, like, like, arg)
 		} else {
 			add("("+meta+")", like, like, like, like, like, like)
@@ -182,8 +177,12 @@ func (t *Traffic) Page(f PageQuery, page, size int) (rows []ExchangeMeta, total 
 	// rather than guessed at — the UI hints at the three-character minimum.
 	if b := strings.TrimSpace(f.Body); b != "" {
 		if cond, arg, ok := t.ftsFilter(b); ok {
+			needsFTS = true
 			add(cond, arg)
 		}
+	}
+	if needsFTS {
+		t.syncFTS()
 	}
 	if err = t.db.QueryRow(`SELECT COUNT(*) FROM exchanges`+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
@@ -200,20 +199,18 @@ func (t *Traffic) Page(f PageQuery, page, size int) (rows []ExchangeMeta, total 
 	// total and pagination stable even when the sort column has many ties.
 	sel := `SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,path FROM exchanges` +
 		where + ` ORDER BY ` + col + ` ` + dir + `, id DESC LIMIT ? OFFSET ?`
-	qargs := append(append([]any{}, args...), size, page*size)
+	qargs := make([]any, 0, len(args)+2)
+	qargs = append(qargs, args...)
+	qargs = append(qargs, size, page*size)
 	rs, err := t.db.Query(sel, qargs...)
 	if err != nil {
 		return nil, 0, err
 	}
 	defer rs.Close()
-	for rs.Next() {
-		var m ExchangeMeta
-		if err := rs.Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType, &m.RespLen, &m.Path); err != nil {
-			return nil, 0, err
-		}
-		rows = append(rows, m)
+	if rows, err = scanExchangeMetas(rs); err != nil {
+		return nil, 0, err
 	}
-	return rows, total, rs.Err()
+	return rows, total, nil
 }
 
 // assembleRaw rebuilds one side's raw HTTP text: head, blank line, body. A body
@@ -599,9 +596,11 @@ func (t *Traffic) reclaim() {
 // directory — no exchange body is ever read. Emptied bucket directories are
 // removed as well; the previous file-scanning collector deleted only files and
 // left the buckets behind permanently. Best-effort: walk errors only skip the
-// affected entries. Callers must hold wmu so this never races a concurrent
-// record() writing a fresh blob + reference.
+// affected entries. Callers must hold wmu, so that no reference is added
+// meanwhile; a fresh blob whose reference is still to come is pinned (pinBlob).
 func (t *Traffic) gcBlobs() error {
+	t.blobReadMu.Lock()
+	defer t.blobReadMu.Unlock()
 	refs := make(map[string]struct{})
 	rows, err := t.db.Query(`SELECT DISTINCT hash FROM blob_refs`)
 	if err != nil {
@@ -637,7 +636,11 @@ func (t *Traffic) gcBlobs() error {
 		}
 		h := strings.TrimSuffix(d.Name(), ".bin")
 		if _, ok := refs[h]; !ok {
-			os.Remove(p)
+			t.pinMu.Lock()
+			if t.inflightBlobs[h] == 0 {
+				os.Remove(p)
+			}
+			t.pinMu.Unlock()
 		}
 		return nil
 	}); err != nil {
@@ -650,11 +653,10 @@ func (t *Traffic) gcBlobs() error {
 	for _, b := range buckets {
 		os.Remove(b)
 	}
-	for i := range t.blobDirs {
-		t.blobDirs[i].Store(false)
-	}
 	return nil
 }
+
+var legacyBlobRefRe = regexp.MustCompile(`@blob sha256:([0-9a-f]{64})`)
 
 // legacyBlobRefs adds hashes referenced by pre-SQLite exchanges, whose bodies are
 // still .http files on disk holding "@blob sha256:<hex>" pointers. Without this
@@ -669,7 +671,6 @@ func (t *Traffic) legacyBlobRefs(refs map[string]struct{}) error {
 	if n == 0 {
 		return nil
 	}
-	blobRe := regexp.MustCompile(`@blob sha256:([0-9a-f]{64})`)
 	return filepath.WalkDir(t.dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d == nil {
 			return nil // skip unreadable entries
@@ -688,11 +689,36 @@ func (t *Traffic) legacyBlobRefs(refs map[string]struct{}) error {
 		if err != nil {
 			return nil
 		}
-		for _, m := range blobRe.FindAllSubmatch(b, -1) {
+		for _, m := range legacyBlobRefRe.FindAllSubmatch(b, -1) {
 			refs[string(m[1])] = struct{}{}
 		}
 		return nil
 	})
+}
+
+func appendHostPortFilter(q string, args []any, hostName, port string) (string, []any) {
+	q += ` AND host=?`
+	args = append(args, hostName)
+	if port != "" {
+		// Recorded rows historically store URL.Hostname() (without the port),
+		// so constrain the original URL authority as a compatibility fallback.
+		authority := net.JoinHostPort(hostName, port)
+		q += ` AND (url LIKE ? OR url LIKE ? OR url LIKE ?)`
+		args = append(args, "%://"+authority+"/%", "%://"+authority+"?%", "%://"+authority)
+	}
+	return q, args
+}
+
+func scanExchangeMetas(rows *sql.Rows) ([]ExchangeMeta, error) {
+	var out []ExchangeMeta
+	for rows.Next() {
+		var m ExchangeMeta
+		if err := rows.Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType, &m.RespLen, &m.Path); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
 }
 
 // SeedToolMetas returns the traffic tools built on a ZERO receiver, for seeding the

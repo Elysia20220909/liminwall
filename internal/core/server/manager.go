@@ -71,6 +71,8 @@ type Task struct {
 	quarantineUnsaved atomic.Bool
 
 	notify      chan struct{}
+	wakeMu      sync.Mutex
+	wakeCh      chan struct{}
 	lifecycleMu sync.RWMutex
 	llmMu       sync.RWMutex
 
@@ -101,6 +103,38 @@ type taskLifecycleState struct {
 	CompanyIDs    []int64
 	CategoryID    *int64
 	CategoryName  string
+}
+
+func (t *Task) statusFast() string {
+	if t == nil {
+		return ""
+	}
+	t.lifecycleMu.RLock()
+	status := t.Status
+	t.lifecycleMu.RUnlock()
+	return status
+}
+
+func (t *Task) workerWakeCh() <-chan struct{} {
+	t.wakeMu.Lock()
+	defer t.wakeMu.Unlock()
+	if t.wakeCh == nil {
+		t.wakeCh = make(chan struct{})
+	}
+	return t.wakeCh
+}
+
+func (t *Task) wakeWorkers() {
+	if t == nil {
+		return
+	}
+	t.wakeMu.Lock()
+	ch := t.wakeCh
+	t.wakeCh = make(chan struct{})
+	t.wakeMu.Unlock()
+	if ch != nil {
+		close(ch)
+	}
 }
 
 func (t *Task) lifecycleSnapshot() taskLifecycleState {
@@ -252,6 +286,7 @@ type Manager struct {
 	mu          sync.RWMutex
 	tasks       map[string]*Task
 	active      string
+	agentCache  agentCache
 	listGen     atomic.Uint64
 	listCacheMu sync.Mutex
 	listCached  struct {
@@ -354,15 +389,8 @@ func (m *Manager) SetConcurrency(enabled bool, limit int) error {
 // Workers returns the configured concurrent work-agent count (default 3). Read
 // per-task at engine.Run, so a change applies to tasks started afterwards.
 func (m *Manager) Workers() int {
-	v, ok, err := m.pg.GetSetting(settingWorkers)
-	if err != nil || !ok {
-		return defaultWorkers
-	}
-	n, err := strconv.Atoi(strings.TrimSpace(v))
-	if err != nil || n <= 0 {
-		return defaultWorkers
-	}
-	return n
+	v, _, _ := m.pg.GetSetting(settingWorkers)
+	return positiveSettingInt(v, defaultWorkers)
 }
 
 // errWorkersPositive は、ワークエージェント数の設定（settingWorkers）が 1 未満のとき SetWorkers が

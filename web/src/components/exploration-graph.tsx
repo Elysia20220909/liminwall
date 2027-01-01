@@ -7,10 +7,12 @@ import {
   Background,
   BackgroundVariant,
   Controls,
+  type FitViewOptions,
   Handle,
   MarkerType,
   MiniMap,
   type NodeProps,
+  type OnNodeDrag,
   Panel,
   Position,
   ReactFlow,
@@ -55,6 +57,7 @@ export { relColor };
 
 type ExploreNodeData = {
   node: TaskNode;
+  summary: string;
   highlighted?: boolean;
   dimmed?: boolean;
 };
@@ -80,7 +83,7 @@ function edgeStrokeOpacity(touchesHighlight: boolean, isLiveEdge: boolean): numb
   return isLiveEdge ? 0.9 : 0.65;
 }
 
-function ExploreNode({ data, selected }: NodeProps<ExploreRFNode>) {
+const ExploreNode = React.memo(function ExploreNode({ data, selected }: NodeProps<ExploreRFNode>) {
   const t = useTranslations("explorationGraph");
   const n = data.node;
   const kind = viewKind(n);
@@ -152,7 +155,7 @@ function ExploreNode({ data, selected }: NodeProps<ExploreRFNode>) {
         )}
       </div>
       <div className="line-clamp-3 px-3 pb-2 text-[13px] leading-snug text-muted-foreground [overflow-wrap:anywhere]">
-        {nodeSummary(n) || label}
+        {data.summary || label}
       </div>
       <div className="flex items-center justify-between gap-2 px-3 pb-2.5">
         {footerLeft}
@@ -165,7 +168,7 @@ function ExploreNode({ data, selected }: NodeProps<ExploreRFNode>) {
       />
     </div>
   );
-}
+});
 
 const nodeTypes = { explore: ExploreNode };
 
@@ -195,6 +198,7 @@ function NodeDetailSheet({
   const meta = node ? (typeMeta[viewKind(node)] ?? typeMeta.intent) : null;
   const Icon = meta?.icon;
   const raw = node ? JSON.stringify(node, null, 2) : "";
+  const digestSummary = node?.type === "digest" ? nodeSummary(node) : "";
   const memberIds = node ? digestMemberIds(node) : [];
   const members = memberIds.map((id) => nodesById.get(id)).filter((m): m is TaskNode => !!m);
   const copied = node !== null && copiedId === node.id;
@@ -293,13 +297,13 @@ function NodeDetailSheet({
 
                 {node.type === "digest" && (
                   <>
-                    {nodeSummary(node) && (
+                    {digestSummary && (
                       <section className="border-t pt-3">
                         <h4 className="mb-1.5 text-xs font-medium text-muted-foreground">
                           {t("detail.digestConclusion")}
                         </h4>
                         <p className="text-sm leading-relaxed whitespace-pre-wrap text-foreground [overflow-wrap:anywhere]">
-                          {nodeSummary(node)}
+                          {digestSummary}
                         </p>
                       </section>
                     )}
@@ -373,7 +377,9 @@ function NodeDetailSheet({
 
 // Margin around the graph on the initial fit. @xyflow/react 13 reads a bare number as pixels,
 // so the unit is spelled out.
-const FIT_VIEW_PADDING = "8%";
+const FIT_VIEW_PADDING = "8%" as const;
+const FIT_VIEW_OPTIONS: FitViewOptions = { padding: FIT_VIEW_PADDING };
+const PRO_OPTIONS = { hideAttribution: true };
 
 function ExplorationGraphInner({ nodes, edges, emptyHint }: { nodes: TaskNode[]; edges: Edge[]; emptyHint?: string }) {
   const t = useTranslations("explorationGraph");
@@ -390,6 +396,7 @@ function ExplorationGraphInner({ nodes, edges, emptyHint }: { nodes: TaskNode[];
   const colorMode: ColorMode = usePreferencesStore((s) => s.resolvedThemeMode);
   const nodesById = React.useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
   const { viewNodes, viewEdges } = React.useMemo(() => collapseDigestGraph(nodes, edges), [nodes, edges]);
+  const viewSummaries = React.useMemo(() => new Map(viewNodes.map((n) => [n.id, nodeSummary(n)])), [viewNodes]);
   const layout = React.useMemo(() => computeLayout(viewNodes, viewEdges), [viewNodes, viewEdges]);
   const isEmpty = viewNodes.length === 0;
 
@@ -411,6 +418,7 @@ function ExplorationGraphInner({ nodes, edges, emptyHint }: { nodes: TaskNode[];
           position: keepDragged ?? layout.get(n.id) ?? prevPos.get(n.id) ?? { x: 0, y: 0 },
           data: {
             node: n,
+            summary: viewSummaries.get(n.id) ?? "",
             highlighted: highlightKind !== null && kind === highlightKind,
             dimmed: highlightKind !== null && kind !== highlightKind,
           },
@@ -449,7 +457,36 @@ function ExplorationGraphInner({ nodes, edges, emptyHint }: { nodes: TaskNode[];
         } satisfies RFEdge;
       }),
     );
-  }, [viewNodes, viewEdges, layout, nodesById, colorMode, reducedMotion, highlightKind, setRfNodes, setRfEdges, t]);
+  }, [
+    viewNodes,
+    viewEdges,
+    viewSummaries,
+    layout,
+    nodesById,
+    colorMode,
+    reducedMotion,
+    highlightKind,
+    setRfNodes,
+    setRfEdges,
+    t,
+  ]);
+
+  const handleNodeDragStop = React.useCallback<OnNodeDrag<ExploreRFNode>>((_, node) => {
+    draggedRef.current.add(node.id);
+  }, []);
+
+  const handleNodeClick = React.useCallback((_: React.MouseEvent, node: ExploreRFNode) => {
+    setSelected(node.data.node);
+  }, []);
+
+  const miniMapNodeColor = React.useCallback(
+    (node: RFNode) => {
+      const data = node.data as ExploreNodeData | undefined;
+      const k = data?.node ? viewKind(data.node) : "intent";
+      return (typeMeta[k]?.hex ?? typeMeta.intent.hex)[colorMode];
+    },
+    [colorMode],
+  );
 
   // Fit viewport once when data first arrives (0 -> N).
   React.useEffect(() => {
@@ -470,15 +507,13 @@ function ExplorationGraphInner({ nodes, edges, emptyHint }: { nodes: TaskNode[];
         edges={rfEdges}
         onNodesChange={onNodesChange}
         onEdgesChange={onEdgesChange}
-        onNodeDragStop={(_, node) => {
-          draggedRef.current.add(node.id);
-        }}
-        onNodeClick={(_, node) => setSelected(node.data.node)}
+        onNodeDragStop={handleNodeDragStop}
+        onNodeClick={handleNodeClick}
         nodeTypes={nodeTypes}
         fitView
-        fitViewOptions={{ padding: FIT_VIEW_PADDING }}
+        fitViewOptions={FIT_VIEW_OPTIONS}
         forceColorMode={colorMode}
-        proOptions={{ hideAttribution: true }}
+        proOptions={PRO_OPTIONS}
         onlyRenderVisibleElements
         minZoom={0.1}
         className="!bg-background"
@@ -494,11 +529,7 @@ function ExplorationGraphInner({ nodes, edges, emptyHint }: { nodes: TaskNode[];
           className="!rounded-[8px] !border !border-border !bg-card !shadow-xs"
           maskColor={colorMode === "dark" ? "rgba(9, 11, 14, 0.55)" : "rgba(20, 23, 31, 0.08)"}
           maskStrokeColor="var(--border)"
-          nodeColor={(node) => {
-            const data = node.data as ExploreNodeData | undefined;
-            const k = data?.node ? viewKind(data.node) : "intent";
-            return (typeMeta[k]?.hex ?? typeMeta.intent.hex)[colorMode];
-          }}
+          nodeColor={miniMapNodeColor}
           nodeStrokeWidth={0}
           nodeBorderRadius={4}
         />
