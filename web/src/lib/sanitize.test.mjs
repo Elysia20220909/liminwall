@@ -23,11 +23,14 @@ test("escapeHtml neutralizes HTML tags, event attributes, quotes, and backticks"
   assert.ok(!escaped.includes(">"));
 });
 
-test("sanitizePlainText strips HTML markup, C0/C1 control chars, NUL bytes, and Unicode Bidi overrides", () => {
+test("sanitizePlainText strips HTML markup, nested tag reconstructions, C0/C1 control chars, NUL bytes, and Unicode Bidi overrides", () => {
   const dirty = "Hello\x00\u202E<script>alert(1)</script>\x07World\nLine2\tOK\u2066!";
   assert.equal(sanitizePlainText(dirty), "Helloalert(1)World\nLine2\tOK!");
   assert.equal(sanitizePlainText(dirty, { allowNewlines: false }), "Helloalert(1)World Line2 OK!");
   assert.equal(sanitizePlainText("日本語テスト<b>太字</b>", { maxLength: 6 }), "日本語テスト");
+  assert.equal(sanitizePlainText("<scr<script>ipt>alert(1)</scr</script>ipt>OK"), "alert(1)OK");
+  assert.equal(sanitizePlainText("<!<!-- inner -->-- outer -->Safe"), "Safe");
+  assert.equal(sanitizePlainText(`${"<a".repeat(20_000)}Tail`), `${"a".repeat(20_000)}Tail`);
 });
 
 test("safeJsonForInlineScript prevents </script>, HTML comment, and line-separator breakouts", () => {

@@ -8,7 +8,6 @@ const HTML_ESCAPE_MAP: Record<string, string> = {
 };
 
 const BIDI_CONTROL_RE = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
-const HTML_TAG_RE = /<\/?[A-Za-z!/?][^>]*>/g;
 const CSS_IDENTIFIER_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const CSS_HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
 const CSS_VAR_COLOR_RE = /^var\(--[A-Za-z0-9_-]{1,64}\)$/;
@@ -34,11 +33,57 @@ function isDisallowedControlCode(code: number, allowNewlines: boolean): boolean 
   return (code >= 0x00 && code <= 0x1f) || (code >= 0x7f && code <= 0x9f);
 }
 
+function isHtmlTagStart(first: string | undefined, second: string | undefined): boolean {
+  if (!first) return false;
+  const c1 = first.charCodeAt(0);
+  if ((c1 >= 65 && c1 <= 90) || (c1 >= 97 && c1 <= 122) || c1 === 33 || c1 === 63) {
+    return true;
+  }
+  if (c1 === 47 && second) {
+    const c2 = second.charCodeAt(0);
+    return (c2 >= 65 && c2 <= 90) || (c2 >= 97 && c2 <= 122);
+  }
+  return false;
+}
+
+function stripHtmlMarkup(input: string): string {
+  const stack: string[] = [];
+  const openAngles: number[] = [];
+
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (ch === "<") {
+      openAngles.push(stack.length);
+      stack.push(ch);
+    } else if (ch === ">") {
+      const start = openAngles.pop();
+      if (start !== undefined) {
+        const first = stack[start + 1];
+        const second = stack[start + 2];
+        if (isHtmlTagStart(first, second) || (first === "/" && start + 2 === stack.length)) {
+          stack.length = start;
+        }
+      }
+    } else {
+      stack.push(ch);
+    }
+  }
+
+  const clean: string[] = [];
+  for (let i = 0; i < stack.length; i++) {
+    const ch = stack[i];
+    if (ch !== "<") {
+      clean.push(ch);
+    }
+  }
+  return clean.join("");
+}
+
 export function sanitizePlainText(raw: string, options?: SanitizePlainTextOptions): string {
   if (typeof raw !== "string" || raw.length === 0) return "";
   const allowNewlines = options?.allowNewlines ?? true;
   const normalized = allowNewlines ? raw.replace(/\r\n?/g, "\n") : raw.replace(/[\r\n\t]+/g, " ");
-  const withoutMarkup = normalized.replace(HTML_TAG_RE, "").replace(/[<>]/g, "").replace(BIDI_CONTROL_RE, "");
+  const withoutMarkup = stripHtmlMarkup(normalized).replace(BIDI_CONTROL_RE, "");
 
   const kept: string[] = [];
   for (const ch of withoutMarkup) {
