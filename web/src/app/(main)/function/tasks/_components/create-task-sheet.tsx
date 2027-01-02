@@ -28,6 +28,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/api";
 import type { AssetInterceptRuleInput, Company, LLMProfile, Task, TaskCategory } from "@/lib/types";
+import { secureRandomUUID } from "@/lib/web-crypto";
 
 import { appendUploads, MAX_SOURCE_TASKS } from "./task-helpers";
 import { CategoryPicker, CompanyPicker, SourceTaskPicker } from "./task-pickers";
@@ -81,8 +82,7 @@ export function CreateTaskSheet({
   async function pickFiles(files: FileList | null) {
     if (!files || files.length === 0) return;
     if (!draftIdRef.current) {
-      draftIdRef.current =
-        globalThis.crypto?.randomUUID?.() ?? `d${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+      draftIdRef.current = secureRandomUUID();
     }
     setUploading(true);
     try {
