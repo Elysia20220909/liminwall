@@ -14,9 +14,10 @@ import {
 } from "@/lib/preferences/layout";
 import { PREFERENCE_DEFAULTS, PREFERENCE_PERSISTENCE } from "@/lib/preferences/preferences-config";
 import { THEME_MODE_VALUES } from "@/lib/preferences/theme";
+import { safeJsonForInlineScript } from "@/lib/sanitize";
 
 export function ThemeBootScript() {
-  const persistence = JSON.stringify({
+  const persistence = safeJsonForInlineScript({
     theme_mode: PREFERENCE_PERSISTENCE.theme_mode,
     theme_preset: PREFERENCE_PERSISTENCE.theme_preset,
     font: PREFERENCE_PERSISTENCE.font,
@@ -26,7 +27,7 @@ export function ThemeBootScript() {
     sidebar_collapsible: PREFERENCE_PERSISTENCE.sidebar_collapsible,
   });
 
-  const defaults = JSON.stringify({
+  const defaults = safeJsonForInlineScript({
     theme_mode: PREFERENCE_DEFAULTS.theme_mode,
     theme_preset: "default",
     font: "geist",
@@ -36,7 +37,7 @@ export function ThemeBootScript() {
     sidebar_collapsible: PREFERENCE_DEFAULTS.sidebar_collapsible,
   });
 
-  const allowed = JSON.stringify({
+  const allowed = safeJsonForInlineScript({
     theme_mode: THEME_MODE_VALUES,
     theme_preset: ["default"],
     font: ["geist"],

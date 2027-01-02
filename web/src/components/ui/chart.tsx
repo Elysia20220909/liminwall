@@ -4,6 +4,7 @@ import * as React from "react"
 import * as RechartsPrimitive from "recharts"
 import type { TooltipValueType } from "recharts"
 
+import { sanitizeCssColorValue, sanitizeCssIdentifier } from "@/lib/sanitize"
 import { cn } from "@/lib/utils"
 
 // Format: { THEME_NAME: CSS_SELECTOR }
@@ -57,7 +58,7 @@ function ChartContainer({
   }
 }) {
   const uniqueId = React.useId()
-  const chartId = `chart-${id ?? uniqueId.replace(/:/g, "")}`
+  const chartId = `chart-${id ?? uniqueId.replace(/[^A-Za-z0-9_-]/g, "")}`
 
   return (
     <ChartContext.Provider value={{ config }}>
@@ -82,36 +83,45 @@ function ChartContainer({
 }
 
 const ChartStyle = ({ id, config }: { id: string; config: ChartConfig }) => {
+  const safeId = sanitizeCssIdentifier(id)
+  if (!safeId) {
+    return null
+  }
+
   const colorConfig = Object.entries(config).filter(
-    ([, config]) => config.theme ?? config.color
+    ([key, itemConfig]) =>
+      sanitizeCssIdentifier(key) !== null && Boolean(itemConfig.theme ?? itemConfig.color)
   )
 
   if (!colorConfig.length) {
     return null
   }
 
-  return (
-    <style
-      dangerouslySetInnerHTML={{
-        __html: Object.entries(THEMES)
-          .map(
-            ([theme, prefix]) => `
-${prefix} [data-chart=${id}] {
-${colorConfig
-  .map(([key, itemConfig]) => {
-    const color =
-      itemConfig.theme?.[theme as keyof typeof itemConfig.theme] ??
-      itemConfig.color
-    return color ? `  --color-${key}: ${color};` : null
-  })
-  .join("\n")}
-}
-`
-          )
-          .join("\n"),
-      }}
-    />
-  )
+  const cssText = Object.entries(THEMES)
+    .map(([theme, prefix]) => {
+      const declarations = colorConfig
+        .map(([key, itemConfig]) => {
+          const safeKey = sanitizeCssIdentifier(key)
+          const rawColor =
+            itemConfig.theme?.[theme as keyof typeof itemConfig.theme] ?? itemConfig.color
+          const safeColor = rawColor ? sanitizeCssColorValue(rawColor) : null
+          return safeKey && safeColor ? `  --color-${safeKey}: ${safeColor};` : null
+        })
+        .filter((line): line is string => line !== null)
+
+      if (!declarations.length) {
+        return null
+      }
+      return `\n${prefix} [data-chart=${safeId}] {\n${declarations.join("\n")}\n}\n`
+    })
+    .filter((block): block is string => block !== null)
+    .join("\n")
+
+  if (!cssText) {
+    return null
+  }
+
+  return <style dangerouslySetInnerHTML={{ __html: cssText }} />
 }
 
 const ChartTooltip = RechartsPrimitive.Tooltip

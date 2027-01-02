@@ -3,6 +3,8 @@
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
+import { sanitizeMarkdownUrl } from "@/lib/sanitize";
+
 // Tailwind-styled element overrides (no typography plugin in this project).
 // Heading levels shift down by one (h1 -> h2 ... h4 -> h5) so rendered markdown
 // never introduces a duplicate page-level h1 inside transcripts or detail panes.
@@ -21,7 +23,7 @@ const components: Components = {
     <a
       className="text-primary focus-visible:ring-ring rounded-[2px] [overflow-wrap:anywhere] underline underline-offset-2 focus-visible:ring-2 focus-visible:outline-none"
       target="_blank"
-      rel="noreferrer"
+      rel="noopener noreferrer"
       {...p}
     />
   ),
@@ -67,7 +69,7 @@ const components: Components = {
 export function Markdown({ text }: { text: string }) {
   return (
     <div className="min-w-0 space-y-1.5 text-sm [overflow-wrap:anywhere] [&>*:first-child]:mt-0">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+      <ReactMarkdown remarkPlugins={[remarkGfm]} urlTransform={sanitizeMarkdownUrl} components={components}>
         {text}
       </ReactMarkdown>
     </div>

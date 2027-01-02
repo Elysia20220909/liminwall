@@ -26,6 +26,7 @@ import { fmtBytes, fmtDurationMs, fmtTokens } from "@/lib/format";
 import { toneClasses, toneDot } from "@/lib/status";
 import type { Activity, IntentAsset, Session, SessionStatus, TaskLLMResolution, TaskNode } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { secureRandomUUID } from "@/lib/web-crypto";
 
 export { fmtBytes, fmtDurationMs as fmtDuration, fmtTokens };
 
@@ -43,10 +44,7 @@ export const STREAM_WINDOW_MS = 5000; // "live" = activity seen within this wind
 export const MAX_WORKER_MESSAGE_CHARS = 4000;
 
 export function newWorkerMessageRequestID(): string {
-  return (
-    globalThis.crypto?.randomUUID?.() ??
-    `worker-message-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`
-  );
+  return secureRandomUUID();
 }
 
 export function workerMessageCharCount(value: string): number {
